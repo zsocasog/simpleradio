@@ -5,8 +5,59 @@ const vm = require('node:vm');
 const test = require('node:test');
 
 const source = readFileSync(path.join(__dirname, '../../data/wifi.js'), 'utf8');
+const firmware = readFileSync(path.join(__dirname, '../../src/wifi/wifi_manager.cpp'), 'utf8');
+
+test('boot tries fixed and saved networks, then actually opens setup if all attempts fail', () => {
+  const body = firmware.match(/void WifiManager::begin\(\) \{([^]*?)\n\}/)[1].split('rememberHostname(automaticName);')[1];
+  const fixed = ['Home','old'];
+  for (const [withFixed, saved, available, expected] of [
+    [true, [], '', ['Home/old', 'setup']],
+    [true, [['Guest','new']], 'Home/old', ['Home/old']],
+    [true, [['Guest','new']], 'Guest/new', ['Home/old','Guest/new']],
+    [true, [fixed,['Home','changed']], 'Home/changed', ['Home/old','Home/changed']],
+    [true, [fixed,['Guest','new']], '', ['Home/old','Guest/new','setup']],
+    [false, [['Guest','new']], 'Guest/new', ['Guest/new']],
+    [false, [], '', ['setup']]
+  ]) {
+    const calls = [];
+    const context = vm.createContext({ creds:saved.map(([ssid,pass])=>({ssid,pass})),credCount:saved.length,
+      loadCredentials(){}, hostname:()=>'', WiFi:{setHostname(){},persistent(){},mode(){},setSleep(){},setAutoReconnect(){}},
+      FIXED_WIFI_SSID:fixed[0], FIXED_WIFI_PASS:fixed[1], WIFI_STA:1, WifiRunMode:{STA_OK:'sta',AP_CONFIG:'ap'},
+      tryNetwork(ssid,pass){const key=ssid+'/'+pass;calls.push(key);return key===available;},
+      startConfigPortal(){assert.equal(context._mode,'ap');calls.push('setup');}
+    });
+    const code = body.replace(/#if defined\(SIMPLE_RADIO_FIXED_WIFI\)\r?\n([^]*?)#endif/g, (_, fixedCode)=>withFixed?fixedCode:'')
+      .replaceAll('.c_str()','').replaceAll('WifiRunMode::','WifiRunMode.').replace(/\b(?:bool|size_t) /g,'let ');
+    vm.runInContext('(function(){'+code+'})()',context);
+    assert.deepEqual(calls,expected);assert.equal(context._mode,available?'sta':'ap');
+    assert.deepEqual(context.creds.map(n=>[n.ssid,n.pass]),saved);
+  }
+});
+
+test('the LCD advertises the setup AP until the selected network has a saved DHCP address', () => {
+  const start = firmware.match(/void WifiManager::startConfigPortal\(\) \{([^]*?)\n\}/)[1];
+  assert.match(start,/WiFi\.softAP\("ESP32-WebRadio"\)/);
+  assert.match(start,/Display::instance\(\)\.render\(DisplayPresenter::build\(ps\)\)/);
+  const presenter = readFileSync(path.join(__dirname,'../../src/display/display_presenter.cpp'),'utf8');
+  assert.match(presenter,/setupLanAddress\(\)[^]*?joined \? IPAddress\(joined\) : WiFi\.softAPIP\(\)/);
+  assert.match(presenter,/m\.setupNetwork = joined \? WiFi\.SSID\(\) : String\("ESP32-WebRadio"\)/);
+  const display = readFileSync(path.join(__dirname,'../../src/display/display.cpp'),'utf8');
+  assert.match(display,/drawUiText\("http:\/\/" \+ m\.ip,/);
+});
+
+test('setup and player share one listener through the AP-to-LAN transition', () => {
+  const main = readFileSync(path.join(__dirname, '../../src/main.cpp'), 'utf8');
+  const web = readFileSync(path.join(__dirname, '../../src/web/web_server.cpp'), 'utf8');
+  assert.equal(main.match(/webServerBegin\(\);/g).length, 1);
+  assert.match(main, /wifi\.begin\(\);\s*webServerBegin\(\);/);
+  assert.match(main, /audioPlayer\.begin\(\);[^]*?webServerRadioReady\(\);/);
+  assert.match(web, /registerSetupRoutes\(server\);\s*server\.addHandler\(new RadioStartupHandler\(\)\);[^]*?server\.addHandler\(&ws\);[^]*?server\.begin\(\);/);
+  assert.match(firmware, /wifiServer\.on\("\/", HTTP_GET,[^]*?"\/wifi\.html"[^]*?setFilter\(setupApRequest\)/);
+  assert.doesNotMatch(firmware, /wifiServer\.(begin|end)\(/);
+});
+
 // Run the shipped page handlers with deterministic scan, association and reachability events.
-function setup({ scans = [[]], statuses = [{ state: 'idle' }], reachable = true, acknowledge = 204 } = {}) {
+function setup({ scans = [[]], statuses = [{ state: 'idle' }], reachable = true, acknowledge = 204, setupUrl = 'http://192.168.4.1/' } = {}) {
   function element() {
     const attributes = new Map();
     return {
@@ -24,7 +75,7 @@ function setup({ scans = [[]], statuses = [{ state: 'idle' }], reachable = true,
   field('setupLanguages').querySelectorAll = () => field('languageOptions').children.map(label => label.children[0]);
   const response = (code, data) => ({ status: code, ok: code < 400, json: async () => data, headers: new Headers() });
   const next = list => list.length > 1 ? list.shift() : list[0];
-  const location = { href: 'http://192.168.4.1/', replace: url => visits.push(url) };
+  const location = Object.assign(new URL(setupUrl), { replace: url => visits.push(url) });
   const context = {
     window: {}, location, URL, URLSearchParams, AbortController,
     document: { getElementById: field, createElement: element, addEventListener() {}, head: element(), body: element() },
@@ -118,6 +169,20 @@ test('an unreachable radio leaves a usable address without navigating', async ()
   assert.deepEqual(page.visits, []);
   assert.equal(page.field('radioLink').href, 'http://192.168.1.27/');
   assert.equal(page.field('handoff').hidden, false);
+});
+
+test('the displayed link, readiness probe and redirect use the radio HTTP address', async () => {
+  for (const setupUrl of ['https://192.168.4.1:8443/', 'https://192.168.4.1/', 'http://192.168.4.1:8080/']) {
+    const state = { ...connected, ip: '192.168.0.199', ssid: 'Home & Guest' };
+    const page = setup({ setupUrl, statuses: [state] });
+    await page.ready;
+    const url = 'http://192.168.0.199/';
+    assert.equal(page.field('radioIp').textContent, url);
+    assert.equal(page.field('radioLink').href, url);
+    assert.ok(page.field('intro').textContent.includes(state.ssid));
+    assert.equal(page.probes[0].origin, new URL(url).origin);
+    assert.deepEqual(page.visits, [url]);
+  }
 });
 
 test('setup offers the installed packs and submits the successfully loaded choice with the entered network details', async () => {

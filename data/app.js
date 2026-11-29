@@ -6,6 +6,7 @@ let stations = [];
 let stationListRevision = 0;
 let currentStationId = -1;
 let playing = false;
+let pendingPlayback = null;
 let renderedStationId = null;
 let renderedStationCount = -1;
 let renderedStationFilter = "";
@@ -360,6 +361,7 @@ function clampNumber(value, min, max, fallback = min) {
 }
 
 function showDisconnectedState(message = t("status.connecting", "Kapcsolódás...")) {
+  clearPendingPlayback();
   playing = false;
   updatePlayButtons();
   setText("playState", "STOP");
@@ -732,12 +734,24 @@ function irKey(action) {
   return `ir${action.charAt(0).toUpperCase()}${action.slice(1)}`;
 }
 
+function clearPendingPlayback() {
+  if (pendingPlayback) clearTimeout(pendingPlayback.timer);
+  pendingPlayback = null;
+}
+
 function togglePlay() {
-  if (!playing && currentStationId < 0) {
+  const next = !(pendingPlayback?.play ?? playing);
+  if (next && currentStationId < 0) {
     setText("meta", t("state.chooseStation", "Állomás kiválasztása"));
     return;
   }
-  sendCommand({ play: !playing });
+  if (!sendCommand({ play: next })) return;
+  clearPendingPlayback();
+  pendingPlayback = { play: next, stationId: currentStationId, timer: setTimeout(() => {
+    clearPendingPlayback();
+    updatePlayButtons();
+  }, 2500) };
+  updatePlayButtons();
 }
 
 function setVolume(v, preview = false) {
@@ -2786,8 +2800,10 @@ function updateCover(state) {
   cacheArtworkViaBrowser(state);
 }
 
-function updatePlayButtons() {
-  const text = playing ? t("player.stop", "Megállítás") : t("player.play", "Lejátszás");
+function updatePlayButtons(receivedState = false) {
+  if (receivedState && pendingPlayback && (pendingPlayback.play === playing || pendingPlayback.stationId !== currentStationId)) clearPendingPlayback();
+  const showStop = pendingPlayback?.play ?? playing;
+  const text = showStop ? t("player.stop", "Megállítás") : t("player.play", "Lejátszás");
   const chip = $("playState");
   setText("playState", playing ? t("status.playing", "Lejátszás") : t("status.stopped", "Megállítva"));
   if (chip) chip.classList.toggle("is-playing", playing);
@@ -2798,7 +2814,7 @@ function updatePlayButtons() {
     button.setAttribute("aria-label", text);
     button.title = text;
     if (id === "playButtonSmall" && !window.SRUI?.ready) button.textContent = text;
-    button.classList.toggle("is-playing", playing);
+    button.classList.toggle("is-playing", showStop);
   });
 }
 
@@ -2822,7 +2838,7 @@ function updateUI(state) {
   playing = !!state.playing;
   currentStationId = state.stationId;
   const stationSelectionChanged = previousStationId !== currentStationId;
-  updatePlayButtons();
+  updatePlayButtons(true);
 
   setText("connectionInfo", state.station || t("state.noStation", "Nincs állomás"));
   const shownVolume = sliderIsProtected("volume") ? numberValue("volume", state.volume) : state.volume;

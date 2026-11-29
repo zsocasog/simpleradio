@@ -3,6 +3,7 @@
 #include <ESPAsyncWebServer.h>
 
 void webServerBegin();
+void webServerRadioReady();
 void webServerLoop();
 bool queuePlayerCommand(const JsonDocument& cmd);
 void requestStateSave();

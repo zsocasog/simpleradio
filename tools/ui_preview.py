@@ -111,7 +111,7 @@ class Handler(BaseHTTPRequestHandler):
                 body={'state':SETUP['state'], 'themeAccent':CONFIG['themeAccent'], 'language':CONFIG['language'],
                       'availableLanguages':CONFIG['availableLanguages'], **NETWORK_NAME}
                 if CONFIG['themeAccent']=='custom': body['themeCustomColor']=CONFIG['themeCustomColor']
-                if body['state']=='connected': body.update(ip='127.0.0.1', id='d3a01234')
+                if body['state']=='connected': body.update(ip='127.0.0.1', id='d3a01234', ssid=SETUP['ssid'])
             return self.reply(body)
         if path == '/setup/ready.gif':
             if not SETUP['finished'] or time.monotonic()<SETUP['ready_at'] or parse_qs(url.query).get('id')!=['d3a01234']:
@@ -156,7 +156,7 @@ class Handler(BaseHTTPRequestHandler):
                 if SETUP['state']=='connecting': return self.reply({},code=409)
                 valid=network['open'] or submitted.get('pass')==['simpleradio-demo']
                 SETUP.update(state='connecting', ready_at=time.monotonic()+1.4, hostname=name.lower() or DEFAULT_HOSTNAME, language=language,
-                             outcome='connected' if valid else 'join_failed', finished=False)
+                             ssid=network['ssid'], outcome='connected' if valid else 'join_failed', finished=False)
             return self.reply({'state':'connecting'},code=202)
         if path=='/setup/finish':
             with LOCK:

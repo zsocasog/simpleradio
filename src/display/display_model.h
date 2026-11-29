@@ -6,6 +6,7 @@ struct DisplayModel {
   bool apMode = false;
   bool networkConnected = false;
   String ip;
+  String setupNetwork;
 
   bool playing = false;
   StreamConnectionState streamConnectionState = StreamConnectionState::Idle;
@@ -32,6 +33,7 @@ struct DisplayModel {
     return apMode == o.apMode &&
            networkConnected == o.networkConnected &&
            ip == o.ip &&
+           setupNetwork == o.setupNetwork &&
            playing == o.playing &&
            streamConnectionState == o.streamConnectionState &&
            streamConnectFailures == o.streamConnectFailures &&

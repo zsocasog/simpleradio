@@ -255,20 +255,32 @@ test('status frames keep mute accessible and preserve a partially typed percenta
   assert.equal(stored['simpleradio.lastAudibleVolume'], '57');
 });
 
-test('repeated playback status frames preserve mounted transport icons', () => {
-  const { context, U } = ui(); const writes = { playButton: 0, playButtonSmall: 0 };
-  const nodes = Object.fromEntries(Object.keys(writes).map(name => [name, {
-    set innerHTML(value) { writes[name]++; this.content = value; }
-  }]));
-  context.document.getElementById = name => nodes[name];
-  context.document.querySelectorAll = () => [];
-  context.playing = true;
-  U.transport(); U.transport(); U.transport();
-  assert.deepEqual(writes, { playButton: 1, playButtonSmall: 1 });
-  assert.match(nodes.playButton.content, /#player-stop/);
-  context.playing = false; U.transport();
-  assert.deepEqual(writes, { playButton: 2, playButtonSmall: 2 });
-  assert.match(nodes.playButton.content, /#player-play/);
+test('both play buttons respond on send, reconcile acknowledgements and recover from a dropped command', () => {
+  const app = read('data/app.js'), buttons = {}, sent = [];
+  for (const id of ['playButton', 'playButtonSmall', 'playState']) {
+    const b = buttons[id] = { classList: { toggle(_, value) { b.active = value; } }, setAttribute() {},
+      set innerHTML(_) { assert.fail('state changes must keep the mounted icons'); } };
+  }
+  let timeout, connected = true;
+  const c = vm.createContext({ playing:false, pendingPlayback:null, currentStationId:3, window:{SRUI:{ready:true}},
+    $:id=>buttons[id], t:key=>key, setText(){}, setTimeout:fn=>(timeout=fn,1), clearTimeout:()=>{timeout=null;},
+    sendCommand:cmd=>{if(connected) sent.push(cmd.play); return connected;} });
+  for (const name of ['clearPendingPlayback','togglePlay','updatePlayButtons','showDisconnectedState']) {
+    vm.runInContext(app.match(new RegExp('function '+name+'\\([^]*?\\n\\}'))[0], c);
+  }
+  const actions = value => {
+    for (const b of [buttons.playButton,buttons.playButtonSmall]) {
+      assert.equal(b.active,value); assert.equal(b.title,value?'player.stop':'player.play');
+    }
+  };
+  c.togglePlay(); actions(true);
+  c.updatePlayButtons(true); actions(true); // A status broadcast still carries the old state.
+  c.togglePlay(); actions(false); assert.deepEqual(sent,[true,false]);
+  c.updatePlayButtons(true); assert.equal(c.pendingPlayback,null);
+  c.togglePlay(); timeout(); actions(false);
+  c.togglePlay(); c.playing=true; c.updatePlayButtons(true); actions(true); assert.equal(timeout,null);
+  c.togglePlay(); c.showDisconnectedState('offline'); actions(false); assert.equal(timeout,null);
+  connected=false; c.togglePlay(); actions(false); assert.equal(c.pendingPlayback,null);
 });
 
 test('station activity waits for audio connection and follows stop/resume without rebuilding controls', () => {
@@ -283,7 +295,7 @@ test('station activity waits for audio connection and follows stop/resume withou
   U.lastPlayer.streamConnectionState = 'playing';
   U.transport(); assert.equal(indicator.hidden, false);
   U.transport(); assert.equal(indicator.hidden, false);
-  assert.equal(writes, 2, 'status updates must retain the mounted transport and activity bars');
+  assert.equal(writes, 0, 'status updates must retain the mounted transport and activity bars');
   context.playing = false;
   U.transport(); assert.equal(indicator.hidden, true);
   context.playing = true;

@@ -81,7 +81,8 @@ void setup() {
   WifiManager& wifi = WifiManager::instance();
   display.showBootProgress(30);
   wifi.begin();
-  
+  webServerBegin();
+
   if (wifi.mode() == WifiRunMode::STA_OK) startRadioServices();
 
   display.showBootProgress(100);
@@ -100,9 +101,6 @@ static void startRadioServices() {
   display.showBootProgress(70);
   StateStorage::instance().load();
   Serial.println("[setup] state loaded");
-  display.showBootProgress(76);
-  webServerBegin();
-  Serial.println("[setup] web started");
   display.showBootProgress(84);
   MqttController::instance().begin();
   Serial.println("[setup] mqtt started");
@@ -113,6 +111,7 @@ static void startRadioServices() {
   audioPlayer.begin();
   Serial.println("[setup] audio started");
   display.showBootProgress(98);
+  webServerRadioReady();
   broadcastState();
   Serial.println("[setup] initial state broadcast");
 }

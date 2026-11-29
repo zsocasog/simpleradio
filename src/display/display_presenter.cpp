@@ -69,9 +69,13 @@ DisplayModel DisplayPresenter::build(const PlayerState& s) {
 
   m.apMode = WifiManager::instance().mode() == WifiRunMode::AP_CONFIG;
   m.networkConnected = WifiManager::instance().isConnected();
-  m.ip = m.apMode
-           ? WiFi.softAPIP().toString()
-           : WiFi.localIP().toString();
+  if (m.apMode) {
+    const uint32_t joined = WifiManager::instance().setupLanAddress();
+    m.ip = (joined ? IPAddress(joined) : WiFi.softAPIP()).toString();
+    m.setupNetwork = joined ? WiFi.SSID() : String("ESP32-WebRadio");
+  } else {
+    m.ip = WiFi.localIP().toString();
+  }
 
   m.playing = state.playing;
   m.streamConnectionState = state.streamConnectionState;

@@ -2197,11 +2197,42 @@ void webServerLoop() {
   processRebootRequest();
 }
 
+// Keep the HTTP listener bound across AP shutdown. Player routes become usable
+// only after the main loop has initialized the services they call.
+static std::atomic<bool> radioHttpReady{false};
+
+class RadioStartupHandler final : public AsyncWebHandler {
+public:
+  bool canHandle(AsyncWebServerRequest*) const override { return !radioHttpReady.load(); }
+
+  void handleRequest(AsyncWebServerRequest* request) override {
+    if (request->isHTTP() && request->method() == HTTP_GET && ON_STA_FILTER(request)) {
+      const bool landing = request->url() == "/" || request->url() == "/index.html";
+      const bool probe = request->url() == "/setup/ready.gif" && request->hasParam("id") &&
+          WifiManager::instance().matchesSetupHandoff(request->getParam("id")->value());
+      if (landing || probe) WifiManager::instance().acknowledgeSetupAddress(uint32_t(request->client()->localIP()));
+      if (landing) {
+        auto* response = request->beginResponse(200, "text/html; charset=utf-8",
+            "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+            "<meta http-equiv=refresh content='2'><title>SimpleRadio</title><p>SimpleRadio…</p>");
+        response->addHeader("Cache-Control", "no-store");
+        request->send(response);
+        return;
+      }
+    }
+    request->send(503);
+  }
+};
+
+void webServerRadioReady() { radioHttpReady.store(true); }
+
 void webServerBegin() {
   Serial.println("[web] begin");
   if (!startStationSaveWorker()) Serial.println("[web] station save worker unavailable");
   ArtworkRevision::beginHttpSession();
   WebUiCompatibility::refresh();
+  WifiManager::instance().registerSetupRoutes(server);
+  server.addHandler(new RadioStartupHandler());
   ws.onEvent(onWsEvent);
   server.addHandler(&ws);
   server.on("/setup/ready.gif", HTTP_GET, [](AsyncWebServerRequest* request) {

@@ -19,7 +19,6 @@
 #include "../state/player_state.h"
 
 static const char* WIFI_FILE = "/wifi.json";
-static AsyncWebServer wifiServer(80);
 
 struct WifiCred {
   String ssid;
@@ -63,6 +62,18 @@ WifiManager& WifiManager::instance() {
 
 WifiRunMode WifiManager::mode() const {
   return _mode;
+}
+
+uint32_t WifiManager::setupLanAddress() const {
+  return portalPhase.load() == PortalPhase::Connected ? portalAddress.load() : 0;
+}
+
+void WifiManager::acknowledgeSetupAddress(uint32_t address) {
+  if (address && address == setupLanAddress()) acknowledgedAddress = address;
+}
+
+static bool setupApRequest(AsyncWebServerRequest* request) {
+  return portalPhase.load() != PortalPhase::Off && request->client()->localIP() == WiFi.softAPIP();
 }
 
 bool WifiManager::validHostname(const String& name) {
@@ -148,35 +159,22 @@ bool WifiManager::loadCredentials() {
   return credCount > 0;
 }
 
-bool WifiManager::tryConnect() {
-  WiFi.persistent(false);
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
-  WiFi.setAutoReconnect(true);
-
-  for (size_t i = 0; i < credCount; ++i) {
-    Serial.print("Connecting to WiFi: ");
-    Serial.println(creds[i].ssid);
-
-    WiFi.begin(creds[i].ssid.c_str(), creds[i].pass.c_str());
-    unsigned long start = millis();
-
-    while (millis() - start < 8000) {
-      if (WiFi.status() == WL_CONNECTED) {
-        WiFi.setSleep(false);
-        WiFi.setAutoReconnect(true);
-        Serial.print("WiFi connected, IP: ");
-        Serial.println(WiFi.localIP());
-        return true;
-      }
-      delay(200);
+static bool tryNetwork(const char* ssid, const char* pass) {
+  if (!ssid[0]) return false;
+  Serial.printf("Connecting to WiFi: %s\n", ssid);
+  WiFi.begin(ssid, pass);
+  const unsigned long start = millis();
+  while (millis() - start < 8000) {
+    if (WiFi.status() == WL_CONNECTED && WiFi.SSID() == ssid && uint32_t(WiFi.localIP()) != 0) {
+      WiFi.setAutoReconnect(true);
+      Serial.print("WiFi connected, IP: ");
+      Serial.println(WiFi.localIP());
+      return true;
     }
-
-    WiFi.disconnect(false);
     delay(200);
   }
-
-  Serial.println("WiFi connect failed");
+  WiFi.disconnect(false);
+  delay(200);
   return false;
 }
 
@@ -201,10 +199,13 @@ void WifiManager::startConfigPortal() {
   ps.title = I18n::current().WIFI_CONNECT_PROMPT;
   ps.bitrate = ip.toString();
   Display::instance().render(DisplayPresenter::build(ps));
+}
 
+void WifiManager::registerSetupRoutes(AsyncWebServer& wifiServer) {
+  if (_mode != WifiRunMode::AP_CONFIG) return;
   wifiServer.on("/", HTTP_GET, [](AsyncWebServerRequest* r) {
     r->send(LittleFS, "/wifi.html", "text/html");
-  }).setFilter(ON_AP_FILTER);
+  }).setFilter(setupApRequest);
 
   wifiServer.on("/scan", HTTP_GET, [](AsyncWebServerRequest* r) {
     if (!acceptingNetwork(portalPhase.load())) { r->send(409); return; }
@@ -235,7 +236,7 @@ void WifiManager::startConfigPortal() {
     String out;
     serializeJson(doc, out);
     r->send(200, "application/json", out);
-  }).setFilter(ON_AP_FILTER);
+  }).setFilter(setupApRequest);
 
   wifiServer.on("/save", HTTP_POST, [](AsyncWebServerRequest* r) {
     if (!acceptingNetwork(portalPhase.load()) || WiFi.scanComplete() == WIFI_SCAN_RUNNING) {
@@ -255,7 +256,7 @@ void WifiManager::startConfigPortal() {
     pendingNetwork = {ssid, pass};
     portalPhase = PortalPhase::Queued;
     r->send(202, "application/json", "{\"state\":\"connecting\"}");
-  }).setFilter(ON_AP_FILTER);
+  }).setFilter(setupApRequest);
 
   wifiServer.on("/setup/status", HTTP_GET, [](AsyncWebServerRequest* r) {
     JsonDocument doc;
@@ -269,6 +270,7 @@ void WifiManager::startConfigPortal() {
       case PortalPhase::Connected:
         doc["state"] = "connected";
         doc["ip"] = IPAddress(portalAddress.load()).toString();
+        doc["ssid"] = WiFi.SSID();
         doc["id"] = handoffId;
         break;
       case PortalPhase::Queued:
@@ -282,7 +284,7 @@ void WifiManager::startConfigPortal() {
     auto* response = r->beginResponse(200, "application/json", body);
     response->addHeader("Cache-Control", "no-store");
     r->send(response);
-  }).setFilter(ON_AP_FILTER);
+  }).setFilter(setupApRequest);
   wifiServer.on("/setup/finish", HTTP_POST, [](AsyncWebServerRequest* r) {
     IPAddress received;
     if (portalPhase != PortalPhase::Connected || !r->hasParam("ip", true) ||
@@ -291,7 +293,7 @@ void WifiManager::startConfigPortal() {
     }
     acknowledgedAddress = uint32_t(received);
     r->send(204);
-  }).setFilter(ON_AP_FILTER);
+  }).setFilter(setupApRequest);
 
   wifiServer.on("/i18n.js", HTTP_GET, [](AsyncWebServerRequest* r) {
     const auto* langParam = r->getParam("lang");
@@ -300,11 +302,10 @@ void WifiManager::startConfigPortal() {
     auto* reply = r->beginResponse(LittleFS, pack ? pack->webPath : I18n::dictionaryPath(), "application/javascript");
     reply->addHeader("Cache-Control", "no-store");
     r->send(reply);
-  }).setFilter(ON_AP_FILTER);
+  }).setFilter(setupApRequest);
   for (const char* asset : {"/wifi.css", "/wifi.js", "/theme.js", "/i18n-catalog.js", "/favicon.svg", "/icons.svg"}) {
-    wifiServer.serveStatic(asset, LittleFS, asset).setFilter(ON_AP_FILTER);
+    wifiServer.serveStatic(asset, LittleFS, asset).setFilter(setupApRequest);
   }
-  wifiServer.begin();
 }
 
 void WifiManager::begin() {
@@ -314,20 +315,21 @@ void WifiManager::begin() {
   rememberHostname(automaticName);
   loadCredentials();
   WiFi.setHostname(hostname().c_str());
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(false);
+  bool joined = false;
 #if defined(SIMPLE_RADIO_FIXED_WIFI)
-  credCount = 1;
-  creds[0] = {FIXED_WIFI_SSID, FIXED_WIFI_PASS};
-  if (tryConnect()) {
-    _mode = WifiRunMode::STA_OK;
-    _lastConnected = true;
-    return;
+  joined = tryNetwork(FIXED_WIFI_SSID, FIXED_WIFI_PASS);
+#endif
+  for (size_t i = 0; !joined && i < credCount; ++i) {
+#if defined(SIMPLE_RADIO_FIXED_WIFI)
+    if (creds[i].ssid == FIXED_WIFI_SSID && creds[i].pass == FIXED_WIFI_PASS) continue;
+#endif
+    joined = tryNetwork(creds[i].ssid.c_str(), creds[i].pass.c_str());
   }
-
-  Serial.println("Fixed WiFi test mode failed; retrying STA without AP portal");
-  _mode = WifiRunMode::AP_CONFIG;
-  return;
-#else
-  if (credCount && tryConnect()) {
+  if (joined) {
     _mode = WifiRunMode::STA_OK;
     _lastConnected = true;
     return;
@@ -335,7 +337,6 @@ void WifiManager::begin() {
 
   _mode = WifiRunMode::AP_CONFIG;
   startConfigPortal();
-#endif
 }
 
 bool WifiManager::isConnected() const {
@@ -383,9 +384,8 @@ static bool advancePortal() {
         acknowledgedAddress = 0;
         portalAddress = uint32_t(address);
         phaseStarted = now;
-        PlayerState::instance().setBitrate(address.toString());
-        Display::instance().render(DisplayPresenter::build(PlayerState::instance()));
         portalPhase = PortalPhase::Connected;
+        Display::instance().render(DisplayPresenter::build(PlayerState::instance()));
       } else if (now - phaseStarted >= 25000) {
         WiFi.disconnect(false);
         pendingNetwork.pass = "";
@@ -397,20 +397,20 @@ static bool advancePortal() {
       const IPAddress current = WiFi.localIP();
       if (WiFi.status() != WL_CONNECTED || !uint32_t(current)) {
         portalPhase = PortalPhase::JoinFailed;
+        acknowledgedAddress = 0;
+        Display::instance().render(DisplayPresenter::build(PlayerState::instance()));
         break;
       }
       if (uint32_t(current) != portalAddress.load()) {
         acknowledgedAddress = 0;
         portalAddress = uint32_t(current);
         phaseStarted = now;
-        PlayerState::instance().setBitrate(current.toString());
         Display::instance().render(DisplayPresenter::build(PlayerState::instance()));
       }
       // Give the browser time to receive the LAN address. Continue unattended
       // too, in case the phone left the setup network during the channel change.
       if (acknowledgedAddress.load() != uint32_t(current) && now - phaseStarted < 75000) break;
       if (!WiFi.mode(WIFI_STA)) break;
-      wifiServer.end();
       WiFi.setSleep(false);
       WiFi.setAutoReconnect(true);
       PlayerState::instance().clearStation(false);

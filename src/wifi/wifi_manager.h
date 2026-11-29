@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+class AsyncWebServer;
 
 enum class WifiRunMode {
   STA_OK,
@@ -13,6 +14,9 @@ public:
     bool loop();
     bool isConnected() const;
     WifiRunMode mode() const;
+    void registerSetupRoutes(AsyncWebServer& server);
+    uint32_t setupLanAddress() const;
+    void acknowledgeSetupAddress(uint32_t address);
     bool matchesSetupHandoff(const String& id) const;
     String hostname() const;
     bool discoveryReady() const;
@@ -23,7 +27,6 @@ public:
 private:
     WifiManager() = default;
     bool loadCredentials();
-    bool tryConnect();
     void startConfigPortal();
     void handleReconnect();
 

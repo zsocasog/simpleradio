@@ -200,12 +200,14 @@
   async function openRadio(result) {
     const ip = String(result.ip || "");
     if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip) || ip === "0.0.0.0" || ip.split(".").some(v => Number(v) > 255) || !/^[0-9a-f]{1,8}$/i.test(result.id)) throw Error();
-    const dest = new URL("/", location.href);
-    dest.hostname = ip;
+    const dest = new URL("http://" + ip + "/");
+    if (location.protocol === "http:" && location.hostname === ip) dest.port = location.port;
     phase = "connected"; sync(); form.hidden = true; pass.value = "";
     byId("title").textContent = t("wifi.connectedTitle", "A rádió csatlakozott");
-    byId("intro").textContent = t("wifi.joinSame", "Az automatikus megnyitáshoz a telefonod vagy számítógéped is a rádióval azonos hálózatra csatlakozzon.");
-    byId("radioIp").textContent = dest.host; byId("radioLink").href = dest.href; byId("handoff").hidden = false;
+    byId("intro").textContent = result.ssid
+      ? t("wifi.joinNamed", "A rádiót a(z) „{ssid}” Wi-Fi-hálózaton érheted el.", { ssid: result.ssid })
+      : t("wifi.joinSame", "Az automatikus megnyitáshoz a telefonod vagy számítógéped is a rádióval azonos hálózatra csatlakozzon.");
+    byId("radioIp").textContent = dest.href; byId("radioLink").href = dest.href; byId("handoff").hidden = false;
     byId("joinedHostname").hidden = !result.hostname;
     if (result.hostname) byId("joinedHostname").textContent = result.hostname + ".local";
     message("wifi.opening", "A webfelület megnyitása…");

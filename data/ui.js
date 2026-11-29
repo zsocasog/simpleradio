@@ -34,7 +34,11 @@
     const head = make("header", "dialog-head"); const h = make("h2", "", title); h.id = name + "Title";
     n.setAttribute("aria-labelledby", h.id); head.append(h, button(tr("ui.close", "Bezárás"), "x", () => n.close(), "ui-icon-button"));
     const body = make("div", "dialog-body"); n.append(head, body); document.body.appendChild(n);
-    n.addEventListener("click", e => { if (n.dataset.dismissOnBackdrop !== "false" && e.target === n && e.clientX < n.getBoundingClientRect().left) n.close(); });
+    n.addEventListener("click", e => {
+      if (e.target !== n || n.dataset.dismissOnBackdrop === "false") return;
+      const { left, right, top, bottom } = n.getBoundingClientRect();
+      if (e.clientX < left || e.clientX >= right || e.clientY < top || e.clientY >= bottom) n.close();
+    });
     return n;
   }
   function openDialog(n) {
@@ -355,13 +359,13 @@
     const sections = {};
     const labels = { overview: ["ui.overview", "Áttekintés"], connections: ["ui.integrations", "Integrációk"], update: ["ui.update", "Szoftverfrissítés"] };
     for (const [name, [key, text]] of Object.entries(labels)) {
-      const b = button(tr(key, text), "", () => U.systemTab(name)); b.id = "systemLocal-" + name;
+      const b = button(tr(key, text), "", () => U.systemTab(name, true)); b.id = "systemLocal-" + name;
       b.setAttribute("role", "tab"); b.setAttribute("aria-controls", "systemSection-" + name);
       b.addEventListener("keydown", e => {
         const names = Object.keys(labels); let i = names.indexOf(name);
         if (e.key === "ArrowRight") i = (i + 1) % names.length; else if (e.key === "ArrowLeft") i = (i + names.length - 1) % names.length;
         else if (e.key === "Home") i = 0; else if (e.key === "End") i = names.length - 1; else return;
-        e.preventDefault(); U.systemTab(names[i]); id("systemLocal-" + names[i]).focus();
+        e.preventDefault(); U.systemTab(names[i], true); id("systemLocal-" + names[i]).focus({ preventScroll: true });
       });
       tabs.appendChild(b); sections[name] = systemSection(name);
     }
@@ -431,7 +435,6 @@
     startup.querySelector("header small").remove();
     startup.appendChild(retry.querySelector(".settings-fields")); retry.remove();
     U.ledDialog = dialog("ledSettingsDialog", ledTitle);
-    U.ledDialog.dataset.dismissOnBackdrop = "false";
     const ledStatus = button(tr("ui.allSaved", "Minden módosítás mentve"), "", () => { if (U.lastSaveState === "error") saveConfigNow(); }, "config-save-status");
     ledStatus.setAttribute("aria-live", "polite");
     const ledMeta = make("div", "led-dialog-meta"); ledMeta.append(id("frontLedHardwareBadge"), ledStatus);
@@ -471,10 +474,11 @@
     const oldSurface = root.querySelector(":scope > .settings-surface"); oldSurface?.remove();
     buildUpdater(ota); U.systemTab(U.localTab);
   }
-  U.systemTab = name => {
+  U.systemTab = (name, fromNavigation = false) => {
     if (!U.sections || !U.sections[name]) return;
     U.localTab = name;
     Object.entries(U.sections).forEach(([key, n]) => { visible(n, key === name); const b = id("systemLocal-" + key); b.classList.toggle("active", key === name); b.setAttribute("aria-selected", String(key === name)); b.tabIndex = key === name ? 0 : -1; });
+    if (fromNavigation) window.scrollTo({ top: 0, behavior: "instant" });
   };
   U.openLed = async () => {
     if (!configLoaded) { try { await loadConfig(); } catch (_) { return; } }
@@ -802,9 +806,11 @@
       else window.addEventListener("resize", watchTransport);
     }
     id("headerTransport").setAttribute("aria-label", tr("ui.playbackControls", "Lejátszásvezérlés"));
-    const station = make("small", "player-station-name"); station.id = "playerStationName"; station.setAttribute("data-user-content", ""); copy.prepend(station);
-    const artist = make("p", "player-artist"); artist.id = "playerArtist"; artist.setAttribute("data-user-content", ""); id("current-station").after(artist);
-    id("current-station").setAttribute("data-user-content", "");
+    const metadata = make("div", "player-metadata"), detail = make("div", "player-detail");
+    const station = make("small", "player-station-name"); station.id = "playerStationName"; station.setAttribute("data-user-content", "");
+    const artist = make("p", "player-artist"); artist.id = "playerArtist"; artist.setAttribute("data-user-content", "");
+    const title = id("current-station"); title.setAttribute("data-user-content", "");
+    copy.prepend(metadata); metadata.append(station, title, detail); detail.append(artist, id("meta"));
     const volume = document.querySelector(".volume-label");
     U.muteButton = button(tr("ui.mute", "Némítás"), "volume", () => U.toggleMute(), "mute-button");
     volume.replaceWith(U.muteButton);
@@ -1062,10 +1068,6 @@
     if (!U.ready) return;
     const active = playing && !(U.lastPlayer && streamConnectionMessage(U.lastPlayer));
     document.querySelectorAll("#stations .station-playing").forEach(n => { n.hidden = !active; });
-    if (U.transportPlaying === playing) return;
-    U.transportPlaying = playing;
-    const main = id("playButton"); main.innerHTML = U.icon(playing ? "player-stop" : "player-play");
-    const small = id("playButtonSmall"); small.innerHTML = U.icon(playing ? "player-stop" : "player-play");
   };
   U.state = state => {
     U.lastPlayer = state; if (!U.ready) return;
@@ -1073,9 +1075,11 @@
     const hasSong = state.playing && !connection && (state.title || state.artist);
     id("headerTrack").textContent = hasSong ? state.title || state.artist : "";
     id("playerStationName").textContent = hasSong ? state.station || "" : "";
-    visible(id("playerStationName"), !!hasSong);
+    id("playerStationName").title = id("playerStationName").textContent;
     id("current-station").textContent = hasSong ? state.title || state.station || tr("state.noStation", "Nincs állomás") : state.station || tr("state.chooseStation", "Állomás kiválasztása");
     id("playerArtist").textContent = hasSong ? state.artist || "" : ""; visible(id("playerArtist"), !!id("playerArtist").textContent);
+    id("current-station").title = id("current-station").textContent;
+    id("playerArtist").title = id("playerArtist").textContent;
     id("meta").textContent = connection || (!state.playing ? tr("state.playbackPaused", "Lejátszás megállítva") : hasSong ? "" : tr("state.noMetadata", "Nincs számadat"));
     visible(id("meta"), !!id("meta").textContent);
     id("playState").textContent = connection ? tr("status.connecting", "Kapcsolódás…") : state.playing ? tr("status.playing", "Lejátszás") : tr("status.stopped", "Megállítva");
@@ -1112,7 +1116,10 @@
         closeMenus();
       }
     });
-    document.querySelectorAll(".transport").forEach(group => group.querySelectorAll("button").forEach((n, i) => iconButton(n, ["player-skip-back", "player-play", "player-skip-forward"][i])));
+    document.querySelectorAll(".transport").forEach(group => group.querySelectorAll("button").forEach((n, i) => {
+      iconButton(n, ["player-skip-back", "player-play", "player-skip-forward"][i]);
+      if (i === 1) n.insertAdjacentHTML("beforeend", U.icon("player-stop"));
+    }));
     document.querySelectorAll(".volume-step").forEach((n, i) => iconButton(n, i ? "plus" : "minus"));
     U.ready = true; document.body.classList.add("ui-ready"); document.body.dataset.view = "player"; applyLanguage(); renderStations(true);
     U.view("player"); U.otaStatus("");

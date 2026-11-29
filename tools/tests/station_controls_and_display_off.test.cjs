@@ -32,15 +32,17 @@ test('play/stop labels and icons update without rebuilding rows or logos',()=>{
 });
 
 test('editing ignores backdrop clicks; explicit Cancel closes and discards only the draft',()=>{
-  const code=ui.match(/n.addEventListener\("click", e => ([^\n]+)\);/)[1];let closes=0;
-  const dialog={dataset:{dismissOnBackdrop:'false'},getBoundingClientRect:()=>({left:800}),close:()=>closes++};
+  const code=body(ui,'n.addEventListener("click", e =>');let closes=0;
+  const dialog={dataset:{dismissOnBackdrop:'false'},getBoundingClientRect:()=>({left:800,right:1200,top:0,bottom:700}),close:()=>closes++};
   const click=new Function('n','e',code);
   click(dialog,{target:dialog,clientX:200});assert.equal(closes,0);
   dialog.dataset.dismissOnBackdrop='true';click(dialog,{target:dialog,clientX:200});assert.equal(closes,1);
+  click(dialog,{target:dialog,clientX:820,clientY:50});assert.equal(closes,1);
+  click(dialog,{target:dialog,clientX:820,clientY:730});assert.equal(closes,2);
   let resets=0;const editor={open:true};
   const cancel=new Function('clearStationForm','$','window',body(app,'function cancelStationEdit('));
   cancel(open=>{assert.equal(open,false);resets++;},()=>editor,{SRUI:{stationDialog:dialog}});
-  assert.equal(resets,1);assert.equal(editor.open,false);assert.equal(closes,2);
+  assert.equal(resets,1);assert.equal(editor.open,false);assert.equal(closes,3);
   assert.match(read('data/index.html'),/onclick="cancelStationEdit\(\)" data-i18n="action.cancel">Mégse/);
 });
 

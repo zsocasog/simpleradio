@@ -2335,9 +2335,10 @@ static void drawApMode(const DisplayModel& m) {
   setUiFont(3);
   drawUiText(fitText(I18n::current().WIFI_SETUP_TITLE, SCREEN_W - sx(32)), SCREEN_W / 2, sy(96), *currentUiFont, cText, cBg, middle_center);
   setUiFont(2);
-  drawUiText("ESP32-WebRadio", SCREEN_W / 2, sy(150), *currentUiFont, cAccent, cBg, middle_center);
+  drawUiText(fitText(m.setupNetwork, SCREEN_W - sx(32)), SCREEN_W / 2, sy(150), *currentUiFont, cAccent, cBg, middle_center);
   drawCenteredWrappedText(I18n::current().WIFI_SETUP_HINT, SCREEN_W / 2, sy(196), SCREEN_W - sx(32), 1, cMuted, 2, cBg, lcd);
-  drawUiText(m.ip, SCREEN_W / 2, sy(242), *currentUiFont, cMuted, cBg, middle_center);
+  setUiFont(2);
+  drawUiText("http://" + m.ip, SCREEN_W / 2, sy(248), *currentUiFont, cText, cBg, middle_center);
 }
 
 static void drawStationPicker(int selectedId) {
