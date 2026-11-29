@@ -1100,7 +1100,7 @@ static void drawArtPlaceholder(const ArtSurface& box, const DisplayModel& m) {
   uint16_t placeholderLine = blend565(cAccent, cLine, 96);
   drawArtFrame(box, placeholderBg, placeholderLine);
 
-  String label = m.station.length() ? m.station : I18n::SIMPLE_RADIO;
+  String label = m.station.length() ? m.station : I18n::current().SIMPLE_RADIO;
   label = lcdSafeText(label);
   label.trim();
   const int32_t textWidth = box.side - sx(24);
@@ -1780,30 +1780,30 @@ static void drawVuMeter(const DisplayModel& m, bool forceFull = false) {
 static void displayTitleArtist(const DisplayModel& m, String& title, String& artist) {
   if (m.playing) {
     if (!m.networkConnected || m.streamConnectionState == StreamConnectionState::WaitingForNetwork) {
-      title = m.station.length() ? m.station : I18n::SIMPLE_RADIO;
-      artist = I18n::WIFI_CONNECTION_LOST;
+      title = m.station.length() ? m.station : I18n::current().SIMPLE_RADIO;
+      artist = I18n::current().WIFI_CONNECTION_LOST;
     } else if (m.streamConnectionState == StreamConnectionState::Connecting) {
-      title = m.station.length() ? m.station : I18n::SIMPLE_RADIO;
-      artist = I18n::STREAM_CONNECTING;
+      title = m.station.length() ? m.station : I18n::current().SIMPLE_RADIO;
+      artist = I18n::current().STREAM_CONNECTING;
     } else if (m.streamConnectionState == StreamConnectionState::RetryWaiting) {
-      title = m.station.length() ? m.station : I18n::SIMPLE_RADIO;
-      artist = I18n::STREAM_RETRYING;
+      title = m.station.length() ? m.station : I18n::current().SIMPLE_RADIO;
+      artist = I18n::current().STREAM_RETRYING;
       if (m.streamConnectFailures > 0) {
         artist += " (" + String(m.streamConnectFailures) + ")";
       }
     } else if (m.streamConnectionState == StreamConnectionState::Failed) {
-      title = m.station.length() ? m.station : I18n::SIMPLE_RADIO;
-      artist = I18n::STREAM_FAILED;
+      title = m.station.length() ? m.station : I18n::current().SIMPLE_RADIO;
+      artist = I18n::current().STREAM_FAILED;
     } else if (m.title.length() || m.artist.length()) {
-      title = m.title.length() ? m.title : (m.station.length() ? m.station : I18n::SIMPLE_RADIO);
+      title = m.title.length() ? m.title : (m.station.length() ? m.station : I18n::current().SIMPLE_RADIO);
       artist = m.artist;
     } else {
-      title = m.station.length() ? m.station : I18n::SIMPLE_RADIO;
+      title = m.station.length() ? m.station : I18n::current().SIMPLE_RADIO;
       artist = "";
     }
   } else {
-    title = m.station.length() ? m.station : I18n::SIMPLE_RADIO;
-    artist = I18n::PLAYBACK_PAUSED;
+    title = m.station.length() ? m.station : I18n::current().SIMPLE_RADIO;
+    artist = I18n::current().PLAYBACK_PAUSED;
   }
 }
 
@@ -2236,7 +2236,7 @@ static void drawStationFooter(const DisplayModel& m) {
   drawPlayerSurfaceRegion(FOOTER_REGION_X, FOOTER_REGION_Y, FOOTER_REGION_W, FOOTER_REGION_H);
   resetRenderedVuMeter();
 
-  String station = lcdSafeText(m.station.length() ? m.station : I18n::NO_STATION);
+  String station = lcdSafeText(m.station.length() ? m.station : I18n::current().NO_STATION);
   setUiFont(3);
   drawUiText(fitText(station, SCREEN_W - sx(44)),
              SCREEN_W / 2,
@@ -2260,7 +2260,7 @@ static int32_t footerDateTimeMinuteStamp(const struct tm& timeinfo, bool haveTim
 }
 
 static String footerDateTimeText(const struct tm& timeinfo, bool haveTime) {
-  if (!haveTime) return I18n::TIME_SYNC;
+  if (!haveTime) return I18n::current().TIME_SYNC;
 
   int year = constrain(timeinfo.tm_year + 1900, 0, 9999);
   int month = constrain(timeinfo.tm_mon + 1, 1, 12);
@@ -2269,7 +2269,7 @@ static String footerDateTimeText(const struct tm& timeinfo, bool haveTime) {
   int minute = constrain(timeinfo.tm_min, 0, 59);
   char out[28];
 
-  if (strcmp(I18n::LANGUAGE_CODE, "hu") == 0) {
+  if (strcmp(I18n::current().LANGUAGE_CODE, "hu") == 0) {
     snprintf(out, sizeof(out), "%04d.%02d.%02d.  %02d:%02d", year, month, day, hour, minute);
   } else {
     snprintf(out, sizeof(out), "%04d-%02d-%02d  %02d:%02d", year, month, day, hour, minute);
@@ -2334,12 +2334,11 @@ static void drawFooterRegion(const DisplayModel& m) {
 static void drawApMode(const DisplayModel& m) {
   lcd.fillScreen(cBg);
   setUiFont(3);
-  drawUiText(I18n::WIFI_SETUP_TITLE, SCREEN_W / 2, sy(96), *currentUiFont, cText, cBg, middle_center);
+  drawUiText(fitText(I18n::current().WIFI_SETUP_TITLE, SCREEN_W - sx(32)), SCREEN_W / 2, sy(96), *currentUiFont, cText, cBg, middle_center);
   setUiFont(2);
   drawUiText("ESP32-WebRadio", SCREEN_W / 2, sy(150), *currentUiFont, cAccent, cBg, middle_center);
-  setUiFont(1);
-  drawUiText(I18n::WIFI_SETUP_HINT, SCREEN_W / 2, sy(196), *currentUiFont, cMuted, cBg, middle_center);
-  drawUiText(m.ip, SCREEN_W / 2, sy(222), *currentUiFont, cMuted, cBg, middle_center);
+  drawCenteredWrappedText(I18n::current().WIFI_SETUP_HINT, SCREEN_W / 2, sy(196), SCREEN_W - sx(32), 1, cMuted, 2, cBg, lcd);
+  drawUiText(m.ip, SCREEN_W / 2, sy(242), *currentUiFont, cMuted, cBg, middle_center);
 }
 
 static void drawStationPicker(int selectedId) {
@@ -2367,10 +2366,10 @@ static void drawStationPicker(int selectedId) {
   lcd.drawRoundRect(boxX, boxY, boxW, boxH, ss(5), cAccent);
 
   setUiFont(2);
-  drawUiText(I18n::STATIONS_TITLE, boxX + sx(16), boxY + sy(14), *currentUiFont, cAccent, cPanel);
+  drawUiText(I18n::current().STATIONS_TITLE, boxX + sx(16), boxY + sy(14), *currentUiFont, cAccent, cPanel);
 
   setUiFont(1);
-  String hint = I18n::STATION_PICKER_HINT_SHORT;
+  String hint = I18n::current().STATION_PICKER_HINT_SHORT;
   drawUiText(hint, boxX + boxW - sx(16), boxY + sy(20), *currentUiFont, cMuted, cPanel, top_right);
 
   for (int row = 0; row < visibleRows; ++row) {
@@ -2752,14 +2751,18 @@ static void drawStationPickerPagedPage(int selectedId, int windowStart) {
   lcd.fillScreen(cBg);
   lgfx::LGFX_Sprite* frame = pickerCanvas();
   if (frame) frame->fillSprite(cBg);
-  pickerText(frame, I18n::STATIONS_TITLE, sx(28), sy(18), *uiFontForSize(2), cText, cBg);
-  pickerText(frame, String(stationCount) + I18n::STATIONS_SAVED_SUFFIX, SCREEN_W - sx(28), sy(24),
-             *uiFontForSize(1), blend565(cMuted, cBg, 180), cBg, top_right);
+  const auto& titleFont = *uiFontForSize(2);
+  const auto& detailFont = *uiFontForSize(1);
+  const int headerWidth = SCREEN_W - sx(56);
+  const String saved = fitTextForFont(String(stationCount) + I18n::current().STATIONS_SAVED_SUFFIX, headerWidth / 2, detailFont);
+  const int titleWidth = headerWidth - uiTextWidth(saved, detailFont) - sx(12);
+  pickerText(frame, fitTextForFont(I18n::current().STATIONS_TITLE, titleWidth, titleFont), sx(28), sy(18), titleFont, cText, cBg);
+  pickerText(frame, saved, SCREEN_W - sx(28), sy(24), detailFont, blend565(cMuted, cBg, 180), cBg, top_right);
   if (frame) presentPickerCanvas(*frame, 0, PICKER_ROW_Y);
   const int hintY = SCREEN_H - sy(32);
   if (frame) frame->fillSprite(cBg);
-  pickerText(frame, I18n::STATION_PICKER_HINT_FULL, SCREEN_W / 2,
-             SCREEN_H - sy(20) - (frame ? hintY : 0), *uiFontForSize(1), cMuted, cBg, top_center);
+  pickerText(frame, fitTextForFont(I18n::current().STATION_PICKER_HINT_FULL, SCREEN_W - sx(24), detailFont), SCREEN_W / 2,
+             SCREEN_H - sy(20) - (frame ? hintY : 0), detailFont, cMuted, cBg, top_center);
   if (frame) presentPickerCanvas(*frame, hintY, SCREEN_H - hintY);
 
   drawStationPickerViewport(selectedId, start, start, -1);
@@ -2811,7 +2814,7 @@ static void drawVolumePopup(uint8_t volume) {
   lcd.fillRoundRect(boxX, boxY, boxW, boxH, ss(6), popupBg);
   lcd.drawRoundRect(boxX, boxY, boxW, boxH, ss(6), cAccent);
   setUiFont(2);
-  drawUiText(lcdSafeText(String(I18n::VOLUME_TITLE) + " " + String(volume) + "%"), boxX + 22, boxY + 14, *currentUiFont, cText, popupBg);
+  drawUiText(lcdSafeText(String(I18n::current().VOLUME_TITLE) + " " + String(volume) + "%"), boxX + 22, boxY + 14, *currentUiFont, cText, popupBg);
 
   lcd.fillRoundRect(barX, barY, barW, sy(10), ss(5), track);
   int fill = map(volume, 0, 100, 0, barW);
@@ -3279,7 +3282,7 @@ static void drawVolumePopupModern(uint8_t volume, bool playing) {
   resetVolumeMeterAnimation(volume);
 
   setUiFont(3);
-  drawUiText(I18n::VOLUME_TITLE, SCREEN_W / 2, VOLUME_TITLE_Y, *currentUiFont, volumeTextColor(), bg, top_center);
+  drawUiText(fitText(I18n::current().VOLUME_TITLE, SCREEN_W - sx(32)), SCREEN_W / 2, VOLUME_TITLE_Y, *currentUiFont, volumeTextColor(), bg, top_center);
   drawVolumeScreenValue(volume);
   drawVolumeMeter(volume, playing);
 }
@@ -3377,10 +3380,8 @@ static String clockDateLine(const struct tm& timeinfo) {
   int month = constrain(timeinfo.tm_mon + 1, 1, 12);
   int day = constrain(timeinfo.tm_mday, 1, 31);
   char date[16];
-  snprintf(date, sizeof(date), "%04d.%02d.%02d.",
-           year,
-           month,
-           day);
+  const bool hungarian = strcmp(I18n::current().LANGUAGE_CODE, "hu") == 0;
+  snprintf(date, sizeof(date), hungarian ? "%04d.%02d.%02d." : "%04d-%02d-%02d", year, month, day);
 
   return String(date);
 }
@@ -3506,7 +3507,7 @@ static void drawClockLabel(const String& text, int x, int y, int maxWidth,
                            textdatum_t datum = middle_center) {
   const LcdFont* font = uiFontForSize(2);
   if (uiTextWidth(text, *font) > maxWidth) font = &kLcdFontSmall;
-  drawClockText(text, x, y, *font, cText, datum);
+  drawClockText(fitTextForFont(text, maxWidth, *font), x, y, *font, cText, datum);
 }
 
 static void drawClockBrand(int centerX, int centerY) {
@@ -3516,8 +3517,8 @@ static void drawClockBrand(int centerX, int centerY) {
 
 static void drawDigitalClockText(const struct tm& timeinfo, bool haveTime) {
   drawClockSurfaceRegion(0, sy(32), SCREEN_W, sy(170));
-  const String date = haveTime ? clockDateLine(timeinfo) : String(I18n::TIME_SYNC);
-  const String weekday = haveTime ? String(I18n::weekday(timeinfo.tm_wday % 7)) : String("");
+  const String date = haveTime ? clockDateLine(timeinfo) : String(I18n::current().TIME_SYNC);
+  const String weekday = haveTime ? String(I18n::current().weekday(timeinfo.tm_wday % 7)) : String("");
   drawClockLabel(date, sx(32), sy(58), sx(236), middle_left);
   drawClockLabel(weekday, SCREEN_W - sx(32), sy(58), sx(160), middle_right);
   String timeText = haveTime
@@ -3797,13 +3798,13 @@ static void drawAnalogClockCaption(const struct tm& timeinfo, bool haveTime) {
   const int centerX = x + width / 2;
   drawClockSurfaceRegion(x, sy(72), SCREEN_W - x, sy(204));
   const String yearMonth = haveTime
-    ? String(timeinfo.tm_year + 1900) + " " + I18n::month(constrain(timeinfo.tm_mon, 0, 11))
-    : String(I18n::TIME_SYNC);
+    ? String(timeinfo.tm_year + 1900) + " " + I18n::current().month(constrain(timeinfo.tm_mon, 0, 11))
+    : String(I18n::current().TIME_SYNC);
   drawClockLabel(yearMonth, centerX, sy(100), width);
   const LcdFont& font = COMPACT_LCD ? kClockFontDayCompact : kClockFontDay;
   drawClockText(haveTime ? String(timeinfo.tm_mday) : String("--"),
                 centerX, sy(160), font, haveTime ? cAccent : cMuted);
-  if (haveTime) drawClockLabel(I18n::weekday(timeinfo.tm_wday % 7), centerX, sy(217), width);
+  if (haveTime) drawClockLabel(I18n::current().weekday(timeinfo.tm_wday % 7), centerX, sy(217), width);
   drawClockBrand(centerX, sy(252));
 }
 
@@ -3904,6 +3905,7 @@ void Display::begin() {
 
   AppConfig& config = AppConfig::instance();
   lastThemeAccent = config.themeAccent;
+  lastLanguage = I18n::current().LANGUAGE_CODE;
   lastThemeCustomColor = config.themeCustomColor;
   applyPalette(false, lastThemeAccent);
 
@@ -4010,7 +4012,9 @@ void Display::applyConfigNow() {
 
   bool themeChanged = config.themeAccent != lastThemeAccent ||
                       config.themeCustomColor != lastThemeCustomColor;
-  if (config.displayInvert != lastInvert || themeChanged) {
+  const bool languageChanged = lastLanguage != I18n::current().LANGUAGE_CODE;
+  if (config.displayInvert != lastInvert || themeChanged || languageChanged) {
+    lastLanguage = I18n::current().LANGUAGE_CODE;
     lastInvert = config.displayInvert;
     lastThemeAccent = config.themeAccent;
     lastThemeCustomColor = config.themeCustomColor;

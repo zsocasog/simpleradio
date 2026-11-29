@@ -1,4 +1,5 @@
 #include "app_config.h"
+#include "../i18n/i18n.h"
 #include "../artwork/artwork_json.h"
 
 #include <LittleFS.h>
@@ -166,6 +167,8 @@ void AppConfig::applyTimeZone() const {
 void AppConfig::load() {
   JsonDocument doc;
   readJsonWithBackup(CONFIG_FILE, doc);
+  I18n::begin(doc["language"] | "");
+  doc.remove("language");  // An older OTA may have offered a different set of packs.
   // A saved broker configuration wins as a whole, including intentionally empty
   // credentials for an anonymous broker. Otherwise seed the initial form from
   // local build flags; supplying credentials does not enable MQTT by itself.
@@ -212,12 +215,15 @@ void AppConfig::load() {
 }
 
 bool AppConfig::save() {
+  const I18n::Pack& language = pendingLanguage ? *pendingLanguage : I18n::active();
+  pendingLanguage = nullptr;
   SR_PERF_SPAN(ConfigSave);
   SR_ACTIVITY(SettingsSave);
   const int profile = IrRemotePolicy::profileIndex(irRemoteProfile.c_str());
   captureIrRemoteCodes(profile >= 0 ? profile : 0);
   ArtworkJson::Allocator jsonAllocator;
   JsonDocument doc(&jsonAllocator);
+  doc["language"] = language.strings.LANGUAGE_CODE;
   doc["irRemoteProfile"] = irRemoteProfile;
   doc["irRemoteCustom"] = irRemoteCustom;
   for (size_t p = 0; p < IrRemotePolicy::PROFILES.size(); ++p) {
@@ -321,8 +327,26 @@ bool AppConfig::save() {
 
   if (doc.overflowed()) return false; // Never replace settings with a partial document.
   if (!writeJsonAtomic(CONFIG_FILE, doc, true)) return false;
+  I18n::select(language);
   configurationRevision.fetch_add(1, std::memory_order_release);
   return true;
+}
+
+bool AppConfig::saveLanguage(const I18n::Pack& language) {
+  pendingLanguage = &language;
+  return save();
+}
+
+void AppConfig::writeLanguageOptions(JsonDocument& doc) {
+  doc["language"] = I18n::current().LANGUAGE_CODE;
+  JsonArray languages = doc["availableLanguages"].to<JsonArray>();
+  for (size_t i = 0; i < I18n::count(); ++i) {
+    if (const auto* pack = I18n::installed(i)) {
+      JsonObject entry = languages.add<JsonObject>();
+      entry["code"] = pack->strings.LANGUAGE_CODE;
+      entry["name"] = pack->strings.LANGUAGE_NAME;
+    }
+  }
 }
 
 String AppConfig::toJson() const {
@@ -330,6 +354,7 @@ String AppConfig::toJson() const {
   ArtworkJson::Allocator jsonAllocator;
   JsonDocument doc(&jsonAllocator);
   doc["configurationRevision"] = revision();
+  writeLanguageOptions(doc);
   doc["irRemoteProfilesVersion"] = 1;
   doc["irRemoteProfile"] = irRemoteProfile;
   doc["irRemoteCustom"] = irRemoteCustom;
@@ -474,6 +499,8 @@ bool AppConfig::validFrontLedVolume(const JsonDocument& doc) const {
 }
 
 bool AppConfig::applyJson(const JsonDocument& doc) {
+  const I18n::Pack* language = I18n::find(doc["language"].as<const char*>());
+  if (!doc["language"].isUnbound() && !language) return false;
   if (!validFrontLedVolume(doc)) return false;
   FrontLedPolicy::Hardware ledHardware;
   if (!readFrontLedHardware(doc, ledHardware)) return false;
@@ -491,6 +518,7 @@ bool AppConfig::applyJson(const JsonDocument& doc) {
   if (doc["irRemoteCodeMap"].is<const char*>() &&
       deserializeJson(incomingCodes, doc["irRemoteCodeMap"].as<String>(), DeserializationOption::NestingLimit(1))) return false;
   const int oldProfile = IrRemotePolicy::profileIndex(irRemoteProfile.c_str());
+  pendingLanguage = language;
 
   if (doc["displayInvert"].is<bool>()) displayInvert = doc["displayInvert"];
   if (doc["brightness"].is<int>()) brightness = constrain(doc["brightness"].as<int>(), 0, 255);

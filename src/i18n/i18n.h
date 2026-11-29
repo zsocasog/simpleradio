@@ -1,18 +1,19 @@
 #pragma once
 
-#include "../config/hardware_config.h"
+#include <stddef.h>
+#include "radio_language_strings.h"
 
-#ifndef UI_LANGUAGE
-  #ifdef SIMPLE_RADIO_LANGUAGE
-    #define UI_LANGUAGE SIMPLE_RADIO_LANGUAGE
-  #else
-    #define UI_LANGUAGE hu
-  #endif
-#endif
-
-#define SR_I18N_STRINGIFY2(value) #value
-#define SR_I18N_STRINGIFY(value) SR_I18N_STRINGIFY2(value)
-#define SR_I18N_HEADER2(lang) lang_##lang.h
-#define SR_I18N_HEADER(lang) SR_I18N_HEADER2(lang)
-
-#include SR_I18N_STRINGIFY(SR_I18N_HEADER(UI_LANGUAGE))
+namespace I18n {
+struct Pack {
+  const char* webPath;
+  Language strings;
+};
+void begin(const char* savedCode);
+size_t count();
+const Pack* installed(size_t index);
+const Pack* find(const char* code);
+const Pack& active();
+void select(const Pack& pack);
+const char* dictionaryPath();
+inline const Language& current() { return active().strings; }
+}

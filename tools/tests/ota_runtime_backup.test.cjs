@@ -84,7 +84,7 @@ test('backup limits and duplicate paths refuse capture rather than silently drop
 test('OTA refuses to unmount or erase if the complete settings/logo snapshot cannot be captured',()=>{
  const events=[],request={attributes:{},setAttribute(k,v){this.attributes[k]=v;},getAttribute(k){return this.attributes[k]||'';},hasParam:()=>true,getParam:()=>({value:()=> '1'})};
  const c=vm.createContext({otaUploadActive:false,storedReadInProgress:{load:()=>false},vTaskDelay(){},otaRuntimeBackupReady:false,otaUploadLastMs:0,otaUploadGeneration:0,OTA_UPLOAD_STALE_MS:30000,
-  millis:()=>100,otaRequestPassword:()=> 'test',SIMPLE_RADIO_OTA_PASSWORD:'test',I18n:{OTA_BACKUP_FAILED:'backup failed'},
+  millis:()=>100,otaRequestPassword:()=> 'test',SIMPLE_RADIO_OTA_PASSWORD:'test',I18n:{current:()=>({OTA_BACKUP_FAILED:'backup failed'})},
   stopPlaybackForMaintenance:()=>events.push('stop'),backupOtaRuntimeFiles:()=>false,clearOtaRuntimeBackups(){},
   LittleFS:{end:()=>events.push('unmount')},Update:{begin:()=>{events.push('erase');return true;}},Serial:{printf(){}},String});
  const begin=body(web,'static bool beginOtaUpload(').replace(/->/g,'.').replace(/I18n::/g,'I18n.').replace(/const uint32_t /g,'const ').replace('1000U','1000').replace(/String\(\+\+otaUploadGeneration\).c_str\(\)/,'String(++otaUploadGeneration)');

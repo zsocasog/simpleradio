@@ -1,6 +1,96 @@
 /* Translate dictionary values only; keep keys and {placeholders}. */
 (function () {
+  // PlatformIO reads this JSON object to build the LCD and firmware translations.
+  const radio = {
+    "code": "en",
+    "name": "English",
+    "strings": {
+      "SIMPLE_RADIO": "SimpleRadio",
+      "VOLUME_LOWER_PREFIX": "volume ",
+      "VOLUME_TITLE": "Volume",
+      "PLAYBACK_PAUSED": "Playback paused",
+      "NO_STATION": "No station",
+      "WIFI_SETUP_TITLE": "WiFi setup",
+      "WIFI_SETUP_HINT": "Open the AP and configure WiFi",
+      "WIFI_NO_SAVED_NETWORK": "No saved WiFi network",
+      "WIFI_CONNECT_PROMPT": "Connect to ESP32-WebRadio",
+      "WIFI_MISSING_SSID": "Missing SSID",
+      "WIFI_SAVE_FAILED": "Failed to save WiFi",
+      "WIFI_SAVED_REBOOTING": "Saved. Rebooting...",
+      "WIFI_CONNECTION_LOST": "WiFi lost - reconnecting...",
+      "STREAM_CONNECTING": "Connecting to station...",
+      "STREAM_RETRYING": "Failed - retrying",
+      "STREAM_FAILED": "Station unavailable",
+      "STATIONS_TITLE": "Stations",
+      "STATIONS_SAVED_SUFFIX": " saved",
+      "STATION_PICKER_HINT_SHORT": "turn: choose  press: play",
+      "STATION_PICKER_HINT_FULL": "turn/up-down: choose  play/press: start",
+      "TIME_SYNC": "Syncing time...",
+      "OTA_FAILED": "OTA update failed",
+      "OTA_BUSY": "Another OTA upload is still running",
+      "OTA_MISSING_CONFIRM": "Missing OTA confirmation",
+      "OTA_BAD_PASSWORD": "Invalid OTA password",
+      "OTA_EMPTY_FILE": "Empty OTA file",
+      "OTA_BEGIN_FAILED": "Cannot start OTA update",
+      "OTA_END_FAILED": "OTA finalization failed",
+      "OTA_LITTLEFS_REMOUNT_FAILED": "LittleFS remount failed",
+      "OTA_NOT_FIRMWARE_BIN": "This does not look like a firmware .bin",
+      "OTA_WRITE_FAILED": "OTA write failed",
+      "OTA_UPLOAD_INCOMPLETE": "OTA upload did not finish",
+      "OTA_BACKUP_FAILED": "Cannot preserve settings and logos; filesystem update has not started",
+      "OTA_RESTORE_FAILED": "Cannot restore settings or logos; retry the filesystem update without rebooting",
+      "RESET_POWERON": "Power-on reset",
+      "RESET_EXTERNAL": "External reset",
+      "RESET_SOFTWARE": "Software reset",
+      "RESET_PANIC": "Panic / exception",
+      "RESET_INT_WDT": "Interrupt watchdog",
+      "RESET_TASK_WDT": "Task watchdog",
+      "RESET_WDT": "Watchdog",
+      "RESET_DEEP_SLEEP": "Deep sleep wake",
+      "RESET_BROWNOUT": "Brownout",
+      "RESET_SDIO": "SDIO reset",
+      "RESET_USB": "USB reset",
+      "RESET_UNKNOWN": "Unknown",
+      "MQTT_CONNECTION_TIMEOUT_TEXT": "Connection timeout",
+      "MQTT_CONNECTION_LOST_TEXT": "Connection lost",
+      "MQTT_CONNECT_FAILED_TEXT": "Connection failed",
+      "MQTT_DISCONNECTED_TEXT": "Disconnected",
+      "MQTT_CONNECTED_TEXT": "Connected",
+      "MQTT_BAD_PROTOCOL_TEXT": "Unsupported protocol",
+      "MQTT_BAD_CLIENT_ID_TEXT": "Invalid client ID",
+      "MQTT_UNAVAILABLE_TEXT": "Broker unavailable",
+      "MQTT_BAD_CREDENTIALS_TEXT": "Invalid credentials",
+      "MQTT_UNAUTHORIZED_TEXT": "Unauthorized",
+      "MQTT_UNKNOWN_TEXT": "Unknown state"
+    },
+    "months": [
+      "January",
+      "February",
+      "March",
+      "April",
+      "May",
+      "June",
+      "July",
+      "August",
+      "September",
+      "October",
+      "November",
+      "December"
+    ],
+    "weekdays": [
+      "Sunday",
+      "Monday",
+      "Tuesday",
+      "Wednesday",
+      "Thursday",
+      "Friday",
+      "Saturday"
+    ]
+  };
   const dict = {
+    "system.language": "Language",
+    "wifi.languageLoadFailed": "Could not load the language. Please try again.",
+    "system.languageHelp": "Language for the web interface and the radio display.",
     "player.volumePercent": "Volume percentage (0–100)",
     "sound.output": "Audio output",
     "sound.stereo": "Stereo",
@@ -662,7 +752,7 @@
     "remote.busy": "Wait for the current save to finish, then try again.",
     "remote.empty": "Empty layout"
 };
-  window.SR_I18N = { lang: "en", dict };
+  window.SR_I18N = { lang: radio.code, dict };
   function formatText(text, vars) {
     return String(text).replace(/\{([a-zA-Z0-9_]+)\}/g, (_, key) =>
       vars && Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : `{${key}}`);

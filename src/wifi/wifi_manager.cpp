@@ -44,6 +44,7 @@ static std::atomic<uint32_t> acknowledgedAddress{0};
 static String handoffId;
 static WifiCred pendingNetwork;
 static String pendingHostname;
+static const I18n::Pack* pendingLanguage = nullptr;
 static uint32_t phaseStarted = 0;
 
 static bool acceptingNetwork(PortalPhase phase) {
@@ -195,9 +196,9 @@ void WifiManager::startConfigPortal() {
 
   PlayerState& ps = PlayerState::instance();
   ps.playing = false;
-  ps.station = I18n::WIFI_SETUP_TITLE;
-  ps.artist = I18n::WIFI_NO_SAVED_NETWORK;
-  ps.title = I18n::WIFI_CONNECT_PROMPT;
+  ps.station = I18n::current().WIFI_SETUP_TITLE;
+  ps.artist = I18n::current().WIFI_NO_SAVED_NETWORK;
+  ps.title = I18n::current().WIFI_CONNECT_PROMPT;
   ps.bitrate = ip.toString();
   Display::instance().render(DisplayPresenter::build(ps));
 
@@ -245,7 +246,11 @@ void WifiManager::startConfigPortal() {
     if (!ssid.length() || ssid.length() > 32 || pass.length() > 64) { r->send(400); return; }
     String name = r->hasParam("hostname", true) ? r->getParam("hostname", true)->value() : WifiManager::instance().hostname();
     if (!WifiManager::validHostname(name)) { r->send(400); return; }
+    const auto* langParam = r->getParam("language", true);
+    const auto* language = langParam ? I18n::find(langParam->value().c_str()) : nullptr;
+    if (langParam && !language) { r->send(400); return; }
     name.toLowerCase();
+    pendingLanguage = language;
     pendingHostname = name.length() ? name : String(automaticName);
     pendingNetwork = {ssid, pass};
     portalPhase = PortalPhase::Queued;
@@ -255,6 +260,7 @@ void WifiManager::startConfigPortal() {
   wifiServer.on("/setup/status", HTTP_GET, [](AsyncWebServerRequest* r) {
     JsonDocument doc;
     const AppConfig& config = AppConfig::instance();
+    AppConfig::writeLanguageOptions(doc);
     doc["themeAccent"] = config.themeAccent;
     doc["hostname"] = WifiManager::instance().hostname();
     doc["defaultHostname"] = automaticName;
@@ -287,7 +293,15 @@ void WifiManager::startConfigPortal() {
     r->send(204);
   }).setFilter(ON_AP_FILTER);
 
-  for (const char* asset : {"/wifi.css", "/wifi.js", "/theme.js", "/i18n-catalog.js", "/i18n.js", "/favicon.svg", "/icons.svg"}) {
+  wifiServer.on("/i18n.js", HTTP_GET, [](AsyncWebServerRequest* r) {
+    const auto* langParam = r->getParam("lang");
+    const auto* pack = langParam ? I18n::find(langParam->value().c_str()) : nullptr;
+    if (langParam && !pack) { r->send(404); return; }
+    auto* reply = r->beginResponse(LittleFS, pack ? pack->webPath : I18n::dictionaryPath(), "application/javascript");
+    reply->addHeader("Cache-Control", "no-store");
+    r->send(reply);
+  }).setFilter(ON_AP_FILTER);
+  for (const char* asset : {"/wifi.css", "/wifi.js", "/theme.js", "/i18n-catalog.js", "/favicon.svg", "/icons.svg"}) {
     wifiServer.serveStatic(asset, LittleFS, asset).setFilter(ON_AP_FILTER);
   }
   wifiServer.begin();
@@ -357,7 +371,8 @@ static bool advancePortal() {
     case PortalPhase::Connecting: {
       const IPAddress address = WiFi.localIP();
       if (WiFi.status() == WL_CONNECTED && WiFi.SSID() == pendingNetwork.ssid && uint32_t(address) != 0) {
-        const bool saved = saveJoinedNetwork();
+        // Persist the language before credentials can make the next boot leave setup.
+        const bool saved = (!pendingLanguage || AppConfig::instance().saveLanguage(*pendingLanguage)) && saveJoinedNetwork();
         pendingNetwork.pass = "";
         if (!saved) {
           WiFi.disconnect(false);

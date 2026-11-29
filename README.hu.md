@@ -20,7 +20,7 @@ A referencia-összeállítás egy **ESP32-S3 N16R8** modulra, egy **ILI9488 480�
 
 1. A [hardware_config.h](src/config/hardware_config.h) fájlban állítsd be a bekötésednek megfelelő lábkiosztást és kijelzőprofilt. A [secrets.example.ini](secrets.example.ini) mintát másold át egy helyi `secrets.ini` fájlba.
 2. PlatformIO-ban töltsd fel a firmware-t a `pio run -t upload`, a webfelületet pedig a `pio run -t uploadfs` paranccsal. Első telepítéskor mindkettő szükséges.
-3. Ha még nincs beállítva a Wi-Fi, csatlakozz a rádió **ESP32-WebRadio** hálózatához. A későbbi frissítéseket a webfelület **Rendszer → Frissítés** oldalán indíthatod.
+3. Az első beállításhoz csatlakozz a rádió **ESP32-WebRadio** hálózatához. A beállítóoldalon válassz nyelvet, majd csatlakoztasd a rádiót a saját Wi-Fi-hálózatodhoz. Később a webfelület **Rendszer → Szoftverfrissítés** oldalán frissíthetsz.
 
 A webfelületen indított LittleFS-frissítés megőrzi a beállításokat, az állomáslistát és a mentett állomáslogókat.
 
@@ -30,7 +30,7 @@ A Wi-Fi beállításakor adhatsz a rádiónak hálózati nevet. Például a `kon
 
 ## Útmutatók
 
-- [Nyelvek és fordítási sablonok](docs/languages.md) · A magyar és az angol nyelv fordításkor választható. Az LCD-hez és a webfelülethez saját fordítást is készíthetsz.
+- Az LCD és a webfelület nyelve a **Rendszer → Áttekintés → Nyelv** menüben választható. Új nyelv felvételéhez egy fordítási fájl elég. [Fordítási útmutató](docs/languages.md)
 - [Home Assistant beállítása](docs/home-assistant.md) · [Előlapi RGB-világítás](docs/front-led.hu.md)
 
 ## Képernyőképek

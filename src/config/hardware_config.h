@@ -6,8 +6,8 @@
 // ---------------------------------------------------------------------------
 // Language
 // ---------------------------------------------------------------------------
-// Compile-time UI language. Built-in values: hu, en. Alias: eng.
-// To add a new language, copy src/i18n/lang_template.h and data/i18n/template.js.
+// Default UI language until one is saved under System. Built-ins: hu, en (alias eng).
+// To add a new language, translate a copy of data/i18n/template.js.
 #ifndef UI_LANGUAGE
 #define UI_LANGUAGE hu
 #endif

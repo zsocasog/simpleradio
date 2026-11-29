@@ -20,7 +20,7 @@ The reference build uses an **ESP32-S3 N16R8**, an **ILI9488 480×320 SPI LCD** 
 
 1. Match the pins and display profile to your wiring in [hardware_config.h](src/config/hardware_config.h). Copy [secrets.example.ini](secrets.example.ini) to a local `secrets.ini`.
 2. In PlatformIO, upload the firmware with `pio run -t upload` and the web interface with `pio run -t uploadfs`. The first install needs both.
-3. If Wi-Fi is not configured, join the radio’s **ESP32-WebRadio** setup network. For later updates, use **System → Update** in the web interface.
+3. For initial Wi-Fi setup, join the radio’s **ESP32-WebRadio** network. Choose your language on the setup page, then connect the radio to your Wi-Fi. For later updates, use **System → Software update** in the web interface.
 
 LittleFS updates through the web interface preserve settings, stations and saved station logos.
 
@@ -30,7 +30,7 @@ During Wi-Fi setup you can give the radio a network name. For example, `kitchen-
 
 ## Guides
 
-- [Languages and translation templates](docs/languages.md) · Choose English or Hungarian at build time, or create a translation for the LCD and the web interface.
+- Choose the LCD and web interface language under **System → Overview → Language**. A single translation file adds a new choice on the next build. [Translation guide](docs/languages.md)
 - [Home Assistant setup](docs/home-assistant.md) · [Front-panel RGB lighting (Hungarian)](docs/front-led.hu.md)
 
 ## Screenshots

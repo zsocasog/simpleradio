@@ -14,18 +14,20 @@ function setup({ scans = [[]], statuses = [{ state: 'idle' }], reachable = true,
       setAttribute(k, v) { attributes.set(k, v); }, removeAttribute(k) { attributes.delete(k); },
       querySelector() { return element(); }, replaceChildren() { this.children = []; },
       append(...nodes) { this.children.push(...nodes); }, appendChild(node) { this.children.push(node); },
-      focus() {}
+      focus() {}, remove() {}
     };
   }
   const nodes = new Map(), calls = [], probes = [], visits = [];
   const field = id => { if (!nodes.has(id)) nodes.set(id, element()); return nodes.get(id); };
   field('setupHostnameField').hidden = true;
+  field('setupLanguages').hidden = true;
+  field('setupLanguages').querySelectorAll = () => field('languageOptions').children.map(label => label.children[0]);
   const response = (code, data) => ({ status: code, ok: code < 400, json: async () => data, headers: new Headers() });
   const next = list => list.length > 1 ? list.shift() : list[0];
   const location = { href: 'http://192.168.4.1/', replace: url => visits.push(url) };
   const context = {
     window: {}, location, URL, URLSearchParams, AbortController,
-    document: { getElementById: field, createElement: element, addEventListener() {} },
+    document: { getElementById: field, createElement: element, addEventListener() {}, head: element(), body: element() },
     setTimeout(fn, ms) { if (ms < 2200) queueMicrotask(fn); return 1; }, clearTimeout() {},
     Image: class { set src(url) { probes.push(new URL(url)); queueMicrotask(() => reachable ? this.onload() : this.onerror()); } },
     fetch: async (url, opts) => {
@@ -42,7 +44,7 @@ function setup({ scans = [[]], statuses = [{ state: 'idle' }], reachable = true,
   };
   vm.runInNewContext(source.replace('  init();', '  window.ready = init();'), context);
   const settle = () => new Promise(resolve => setImmediate(resolve));
-  return { ready: context.window.ready, field, calls, probes, visits, settle };
+  return { ready: context.window.ready, field, calls, probes, visits, settle, context };
 }
 
 test('an empty or failed scan can be retried and duplicate networks keep their strongest entry', async () => {
@@ -116,6 +118,49 @@ test('an unreachable radio leaves a usable address without navigating', async ()
   assert.deepEqual(page.visits, []);
   assert.equal(page.field('radioLink').href, 'http://192.168.1.27/');
   assert.equal(page.field('handoff').hidden, false);
+});
+
+test('setup offers the installed packs and submits the successfully loaded choice with the entered network details', async () => {
+  const packs = [{ code: 'hu', name: 'Magyar' }, { code: 'de', name: 'Deutsch' }];
+  const page = setup({ scans: [[{ ssid: 'Home', open: false }]],
+    statuses: [{ state: 'idle', language: 'hu', availableLanguages: packs, defaultHostname: 'radio', hostname: 'radio' }, connected] });
+  await page.ready;
+  const { field, context } = page;
+  const labels = field('languageOptions').children;
+  assert.deepEqual(labels.map(label => label.children[1].textContent), ['Magyar', 'Deutsch']);
+  field('networks').children[0].onclick();
+  field('pass').value = 'fixture-password';
+  field('setupHostname').value = 'kitchen';
+  const german = labels[1].children[0];
+  german.checked = true;
+  german.onchange();
+  assert.equal(field('connect').disabled, true);
+  context.document.head.children.at(-1).onerror();
+  assert.equal(labels[0].children[0].checked, true);
+  assert.equal(german.checked, false);
+  german.checked = true;
+  german.onchange();
+  const script = context.document.head.children.at(-1);
+  assert.equal(script.src, '/i18n.js?lang=de');
+  context.window.SR_I18N = { lang: 'de' };
+  script.onload();
+  assert.equal(field('connect').disabled, false);
+  field('setupForm').onsubmit({ preventDefault() {} });
+  await page.settle();
+  assert.deepEqual(Object.fromEntries(page.calls.find(c => c.url === '/save').body),
+    { ssid: 'Home', pass: 'fixture-password', hostname: 'kitchen', language: 'de' });
+});
+
+test('single-language and legacy firmware still allow setup without displaying a redundant picker', async () => {
+  for (const info of [{ language: 'en', availableLanguages: [{ code: 'en', name: 'English' }] }, {}]) {
+    const page = setup({ scans: [[{ ssid: 'Guest', open: true }]], statuses: [{ state: 'idle', ...info }, connected] });
+    await page.ready;
+    assert.equal(page.field('setupLanguages').hidden, true);
+    page.field('networks').children[0].onclick();
+    page.field('setupForm').onsubmit({ preventDefault() {} });
+    await page.settle();
+    assert.equal(page.calls.find(c => c.url === '/save').body.get('language'), info.language || null);
+  }
 });
 
 test('a changed address or a lost link before acknowledgement returns to the join flow', async () => {

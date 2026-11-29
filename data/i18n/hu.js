@@ -1,6 +1,96 @@
 /* Translate dictionary values only; keep keys and {placeholders}. */
 (function () {
+  // PlatformIO reads this JSON object to build the LCD and firmware translations.
+  const radio = {
+    "code": "hu",
+    "name": "Magyar",
+    "strings": {
+      "SIMPLE_RADIO": "SimpleRadio",
+      "VOLUME_LOWER_PREFIX": "hangerő ",
+      "VOLUME_TITLE": "Hangerő",
+      "PLAYBACK_PAUSED": "Lejátszás szünetel",
+      "NO_STATION": "Nincs állomás",
+      "WIFI_SETUP_TITLE": "WiFi beállítás",
+      "WIFI_SETUP_HINT": "Nyisd meg az AP-t és állítsd be a WiFi-t",
+      "WIFI_NO_SAVED_NETWORK": "Nincs mentett WiFi hálózat",
+      "WIFI_CONNECT_PROMPT": "Csatlakozz az ESP32-WebRadio AP-hez",
+      "WIFI_MISSING_SSID": "Hiányzó SSID",
+      "WIFI_SAVE_FAILED": "WiFi mentés sikertelen",
+      "WIFI_SAVED_REBOOTING": "Mentve. Újraindítás...",
+      "WIFI_CONNECTION_LOST": "Nincs WiFi kapcsolat - újracsatlakozás...",
+      "STREAM_CONNECTING": "Kapcsolódás az adóhoz...",
+      "STREAM_RETRYING": "Sikertelen - újrapróbálkozás",
+      "STREAM_FAILED": "Az adó nem érhető el",
+      "STATIONS_TITLE": "Állomások",
+      "STATIONS_SAVED_SUFFIX": " mentett",
+      "STATION_PICKER_HINT_SHORT": "teker: választ  nyom: indít",
+      "STATION_PICKER_HINT_FULL": "teker/fel-le: választ  nyom: indít",
+      "TIME_SYNC": "Idő szinkronizálás...",
+      "OTA_FAILED": "OTA frissítés sikertelen",
+      "OTA_BUSY": "Másik OTA feltöltés még folyamatban van",
+      "OTA_MISSING_CONFIRM": "Hiányzó OTA megerősítés",
+      "OTA_BAD_PASSWORD": "Hibás OTA jelszó",
+      "OTA_EMPTY_FILE": "Üres OTA fájl",
+      "OTA_BEGIN_FAILED": "Nem lehet elkezdeni az OTA frissítést",
+      "OTA_END_FAILED": "OTA lezárás sikertelen",
+      "OTA_LITTLEFS_REMOUNT_FAILED": "LittleFS visszacsatolás sikertelen",
+      "OTA_NOT_FIRMWARE_BIN": "Ez nem firmware .bin fájlnak tűnik",
+      "OTA_WRITE_FAILED": "OTA írási hiba",
+      "OTA_UPLOAD_INCOMPLETE": "OTA feltöltés nem fejeződött be",
+      "OTA_BACKUP_FAILED": "A beállítások és logók mentése nem sikerült; a data frissítés nem indult el",
+      "OTA_RESTORE_FAILED": "A beállítások vagy logók visszaállítása nem sikerült; próbáld újra a data frissítést újraindítás nélkül",
+      "RESET_POWERON": "Bekapcsolás",
+      "RESET_EXTERNAL": "Külső újraindítás",
+      "RESET_SOFTWARE": "Szoftveres újraindítás",
+      "RESET_PANIC": "Végzetes hiba / kivétel",
+      "RESET_INT_WDT": "Megszakítás időtúllépése",
+      "RESET_TASK_WDT": "Feladat időtúllépése",
+      "RESET_WDT": "Felügyeleti időtúllépés",
+      "RESET_DEEP_SLEEP": "Ébredés mélyalvásból",
+      "RESET_BROWNOUT": "Tápfeszültség-esés",
+      "RESET_SDIO": "SDIO újraindítás",
+      "RESET_USB": "USB újraindítás",
+      "RESET_UNKNOWN": "Ismeretlen",
+      "MQTT_CONNECTION_TIMEOUT_TEXT": "Kapcsolódási időtúllépés",
+      "MQTT_CONNECTION_LOST_TEXT": "Kapcsolat megszakadt",
+      "MQTT_CONNECT_FAILED_TEXT": "Kapcsolódás sikertelen",
+      "MQTT_DISCONNECTED_TEXT": "Nincs kapcsolat",
+      "MQTT_CONNECTED_TEXT": "Csatlakozva",
+      "MQTT_BAD_PROTOCOL_TEXT": "Nem támogatott protokoll",
+      "MQTT_BAD_CLIENT_ID_TEXT": "Hibás kliens azonosító",
+      "MQTT_UNAVAILABLE_TEXT": "Broker nem elérhető",
+      "MQTT_BAD_CREDENTIALS_TEXT": "Hibás hitelesítés",
+      "MQTT_UNAUTHORIZED_TEXT": "Nincs jogosultság",
+      "MQTT_UNKNOWN_TEXT": "Ismeretlen állapot"
+    },
+    "months": [
+      "január",
+      "február",
+      "március",
+      "április",
+      "május",
+      "június",
+      "július",
+      "augusztus",
+      "szeptember",
+      "október",
+      "november",
+      "december"
+    ],
+    "weekdays": [
+      "vasárnap",
+      "hétfő",
+      "kedd",
+      "szerda",
+      "csütörtök",
+      "péntek",
+      "szombat"
+    ]
+  };
   const dict = {
+    "system.language": "Nyelv",
+    "wifi.languageLoadFailed": "A nyelvet nem sikerült betölteni. Próbáld újra.",
+    "system.languageHelp": "A webfelület és a rádió kijelzőjének nyelve.",
     "player.volumePercent": "Hangerő százalékban (0–100)",
     "sound.output": "Hangkimenet",
     "sound.stereo": "Sztereó",
@@ -662,7 +752,7 @@
     "remote.busy": "Várd meg a folyamatban lévő mentést, majd próbáld újra.",
     "remote.empty": "Üres elrendezés"
 };
-  window.SR_I18N = { lang: "hu", dict };
+  window.SR_I18N = { lang: radio.code, dict };
   function formatText(text, vars) {
     return String(text).replace(/\{([a-zA-Z0-9_]+)\}/g, (_, key) =>
       vars && Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : `{${key}}`);

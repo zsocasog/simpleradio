@@ -86,6 +86,7 @@ private:
   int16_t lastBrightness = -1;
   bool lastInvert = false;
   String lastThemeAccent;
+  const char* lastLanguage = nullptr;
   String lastThemeCustomColor;
   bool stationPickerActive = false;
   int stationPickerSelectedId = -1;

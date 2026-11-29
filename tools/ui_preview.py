@@ -17,10 +17,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from project_versions import read_versions
+from language_packs import language_packs
 
 ROOT = Path(__file__).resolve().parents[1] / 'data'
 VERSIONS = read_versions(ROOT.parent / 'src/config/version.h')
 WEB_BUILD = json.loads((ROOT / 'build-info.json').read_text(encoding='utf-8'))
+LANGUAGES = language_packs(ROOT.parent)
 LOCK = threading.Lock()
 REQUESTS = []
 SETUP_NETWORKS = [
@@ -34,6 +36,7 @@ def valid_hostname(name):
     return name == '' or re.fullmatch(r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,29}[a-zA-Z0-9])?', name) is not None
 
 CONFIG = dict(configurationRevision=1, displayInvert=False, brightness=230, displayIdleEnabled=True,
+    language='hu', availableLanguages=[dict(code=code, name=pack['name']) for code,pack in LANGUAGES.items()],
     displayIdleBlank=False, displayIdleSeconds=30, displayIdleBrightness=38,
     displayClockEnabled=True, displayClockStyle='digital', displayFooterMode='spectrum',
     displayArtworkMode='album', displayVuStyle='symmetric',
@@ -102,8 +105,11 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 if SETUP['state']=='connecting' and time.monotonic()>=SETUP['ready_at']:
                     SETUP['state']=SETUP['outcome']
-                    if SETUP['state']=='connected': NETWORK_NAME['hostname']=SETUP['hostname']
-                body={'state':SETUP['state'], 'themeAccent':CONFIG['themeAccent'], **NETWORK_NAME}
+                    if SETUP['state']=='connected':
+                        NETWORK_NAME['hostname']=SETUP['hostname']
+                        CONFIG['language']=SETUP['language']
+                body={'state':SETUP['state'], 'themeAccent':CONFIG['themeAccent'], 'language':CONFIG['language'],
+                      'availableLanguages':CONFIG['availableLanguages'], **NETWORK_NAME}
                 if CONFIG['themeAccent']=='custom': body['themeCustomColor']=CONFIG['themeCustomColor']
                 if body['state']=='connected': body.update(ip='127.0.0.1', id='d3a01234')
             return self.reply(body)
@@ -119,9 +125,13 @@ class Handler(BaseHTTPRequestHandler):
         file=(ROOT / (path.lstrip('/') or 'index.html')).resolve()
         if ROOT.resolve() not in file.parents or not file.is_file(): return self.reply({'error':'Not found'},code=404)
         content=file.read_bytes()
-        if file.name in ('index.html','wifi.html'):
-            language=parse_qs(url.query).get('lang',['hu'])[0]
-            if language not in ('hu','en','template'):language='hu'
+        if path=='/i18n.js':
+            language=parse_qs(url.query,keep_blank_values=True).get('lang',[CONFIG['language']])[0]
+            if language not in LANGUAGES:return self.reply({},code=404)
+            content=(ROOT/'i18n'/(language+'.js')).read_bytes()
+        if file.name in ('index.html','wifi.html') and 'lang' in parse_qs(url.query):
+            language=parse_qs(url.query)['lang'][0]
+            if language not in LANGUAGES:language=CONFIG['language']
             content=content.replace(b'src="i18n.js?',('src="i18n/'+language+'.js?').encode())
         self.reply(content,mimetypes.guess_type(file.name)[0] or 'application/octet-stream')
     def do_POST(self):
@@ -140,10 +150,12 @@ class Handler(BaseHTTPRequestHandler):
             if not network: return self.reply({}, code=400)
             name=submitted.get('hostname',[NETWORK_NAME['hostname']])[0]
             if not valid_hostname(name): return self.reply({},code=400)
+            language=submitted.get('language',[CONFIG['language']])[0]
+            if language not in LANGUAGES: return self.reply({},code=400)
             with LOCK:
                 if SETUP['state']=='connecting': return self.reply({},code=409)
                 valid=network['open'] or submitted.get('pass')==['simpleradio-demo']
-                SETUP.update(state='connecting', ready_at=time.monotonic()+1.4, hostname=name.lower() or DEFAULT_HOSTNAME,
+                SETUP.update(state='connecting', ready_at=time.monotonic()+1.4, hostname=name.lower() or DEFAULT_HOSTNAME, language=language,
                              outcome='connected' if valid else 'join_failed', finished=False)
             return self.reply({'state':'connecting'},code=202)
         if path=='/setup/finish':
@@ -184,9 +196,11 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             REQUESTS.append({'path':path,'data':data})
             if path=='/api/config/save':
+                if 'language' in data and data['language'] not in LANGUAGES:
+                    return self.reply(b'Unknown language','text/plain',400)
                 previous=CONFIG['irRemoteProfile']
                 for key,value in data.items():
-                    if key in CONFIG:
+                    if key in CONFIG and key != 'availableLanguages':
                         original=CONFIG[key]
                         CONFIG[key]=(value=='1') if isinstance(original,bool) else int(value) if isinstance(original,int) else value
                 if CONFIG['frontLedType']=='neopixel':

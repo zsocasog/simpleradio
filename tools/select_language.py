@@ -13,21 +13,28 @@ TARGET_PATH = DATA_DIR / "i18n.js"
 BUILD_INFO_PATH = DATA_DIR / "build-info.json"
 sys.path.insert(0, str(PROJECT_DIR / "tools"))
 from project_versions import generate_web_metadata
+from language_packs import generate_languages
 from web_assets import prepare_web_assets
 
 
 def selected_language():
+    for define in env.ParseFlags(env.get("BUILD_FLAGS", [])).get("CPPDEFINES", []):
+        if isinstance(define, (list, tuple)) and len(define) == 2 and define[0] == "UI_LANGUAGE":
+            return {"eng": "en"}.get(define[1], define[1])
     if not CONFIG_PATH.exists():
         return "hu"
     text = CONFIG_PATH.read_text(encoding="utf-8", errors="ignore")
-    match = re.search(r"^\s*#\s*define\s+UI_LANGUAGE\s+([A-Za-z0-9_]+)\s*$", text, re.MULTILINE)
+    match = re.search(r"^\s*#\s*define\s+UI_LANGUAGE\s+([A-Za-z0-9_-]+)\s*$", text, re.MULTILINE)
     if not match:
         match = re.search(r"^\s*#\s*define\s+SIMPLE_RADIO_LANGUAGE\s+([A-Za-z0-9_]+)\s*$", text, re.MULTILINE)
-    lang = match.group(1).strip().lower() if match else "hu"
+    lang = match.group(1) if match else "hu"
     return {"eng": "en"}.get(lang, lang)
 
 
 lang = selected_language()
+generated = Path(env.subst("$BUILD_DIR")) / "languages"
+generate_languages(PROJECT_DIR, generated, lang)
+env.Append(CPPPATH=[str(generated)])
 source_path = I18N_DIR / f"{lang}.js"
 
 if not source_path.exists():

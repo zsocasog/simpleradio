@@ -337,7 +337,7 @@ static void remountLittleFsAfterFailedOta() {
 static String otaErrorText(const String& fallback) {
   const char* updateError = Update.errorString();
   if (Update.hasError() && updateError && updateError[0]) return String(updateError);
-  return fallback.length() ? fallback : I18n::OTA_FAILED;
+  return fallback.length() ? fallback : I18n::current().OTA_FAILED;
 }
 
 static void failOtaUpload(AsyncWebServerRequest* request, const String& error) {
@@ -372,11 +372,11 @@ static bool beginOtaUpload(AsyncWebServerRequest* request, size_t total, int com
 
   request->setAttribute("otaAccepted", "0");
   if (otaUploadActive) {
-    request->setAttribute("error", I18n::OTA_BUSY);
+    request->setAttribute("error", I18n::current().OTA_BUSY);
     return false;
   }
   if (!filesystemTarget && otaRuntimeBackupReady) {
-    request->setAttribute("error", I18n::OTA_RESTORE_FAILED);
+    request->setAttribute("error", I18n::current().OTA_RESTORE_FAILED);
     return false;
   }
 
@@ -390,19 +390,19 @@ static bool beginOtaUpload(AsyncWebServerRequest* request, size_t total, int com
   request->setAttribute("otaOk", "0");
 
   if (!request->hasParam("confirm") || request->getParam("confirm")->value() != "1") {
-    request->setAttribute("error", I18n::OTA_MISSING_CONFIRM);
+    request->setAttribute("error", I18n::current().OTA_MISSING_CONFIRM);
     otaUploadFailed = true;
     return false;
   }
 
   if (otaRequestPassword(request) != SIMPLE_RADIO_OTA_PASSWORD) {
-    request->setAttribute("error", I18n::OTA_BAD_PASSWORD);
+    request->setAttribute("error", I18n::current().OTA_BAD_PASSWORD);
     otaUploadFailed = true;
     return false;
   }
 
   if (total == 0) {
-    request->setAttribute("error", I18n::OTA_EMPTY_FILE);
+    request->setAttribute("error", I18n::current().OTA_EMPTY_FILE);
     otaUploadFailed = true;
     return false;
   }
@@ -412,7 +412,7 @@ static bool beginOtaUpload(AsyncWebServerRequest* request, size_t total, int com
   while (storedReadInProgress.load()) {
     if (millis() - storedReadWaitStarted >= 1000U) {
       otaUploadActive = false;
-      request->setAttribute("error", I18n::OTA_BUSY);
+      request->setAttribute("error", I18n::current().OTA_BUSY);
       return false;
     }
     vTaskDelay(1);
@@ -423,7 +423,7 @@ static bool beginOtaUpload(AsyncWebServerRequest* request, size_t total, int com
     if (!backupOtaRuntimeFiles()) {
       otaUploadFailed = true;
       otaUploadActive = false;
-      request->setAttribute("error", I18n::OTA_BACKUP_FAILED);
+      request->setAttribute("error", I18n::current().OTA_BACKUP_FAILED);
       return false;
     }
     LittleFS.end();
@@ -433,7 +433,7 @@ static bool beginOtaUpload(AsyncWebServerRequest* request, size_t total, int com
   }
 
   if (!Update.begin(total, command)) {
-    failOtaUpload(request, I18n::OTA_BEGIN_FAILED);
+    failOtaUpload(request, I18n::current().OTA_BEGIN_FAILED);
     return false;
   }
 
@@ -453,20 +453,20 @@ static void finishOtaUpload(AsyncWebServerRequest* request) {
   }
 
   if (!Update.end(true)) {
-    failOtaUpload(request, I18n::OTA_END_FAILED);
+    failOtaUpload(request, I18n::current().OTA_END_FAILED);
     return;
   }
 
   if (otaFilesystemTarget) {
     if (!LittleFS.begin(false)) {
-      failOtaUpload(request, I18n::OTA_LITTLEFS_REMOUNT_FAILED);
+      failOtaUpload(request, I18n::current().OTA_LITTLEFS_REMOUNT_FAILED);
       return;
     }
     otaFilesystemUnmounted = false;
     if (!restoreOtaRuntimeFiles()) {
       otaUploadFailed = true;
       otaUploadActive = false;
-      request->setAttribute("error", I18n::OTA_RESTORE_FAILED);
+      request->setAttribute("error", I18n::current().OTA_RESTORE_FAILED);
       return; // Retain PSRAM originals for a subsequent filesystem retry.
     }
     WebUiCompatibility::refresh();
@@ -498,12 +498,12 @@ static void handleOtaChunk(AsyncWebServerRequest* request,
 
   otaUploadLastMs = millis();
   if (!filesystemTarget && index == 0 && len && data[0] != 0xE9) {
-    failOtaUpload(request, I18n::OTA_NOT_FIRMWARE_BIN);
+    failOtaUpload(request, I18n::current().OTA_NOT_FIRMWARE_BIN);
     return;
   }
 
   if (len && Update.write(data, len) != len) {
-    failOtaUpload(request, I18n::OTA_WRITE_FAILED);
+    failOtaUpload(request, I18n::current().OTA_WRITE_FAILED);
     return;
   }
 
@@ -521,18 +521,18 @@ static void processRebootRequest() {
 
 static const char* resetReasonText(esp_reset_reason_t reason) {
   switch (reason) {
-    case ESP_RST_POWERON: return I18n::RESET_POWERON;
-    case ESP_RST_EXT: return I18n::RESET_EXTERNAL;
-    case ESP_RST_SW: return I18n::RESET_SOFTWARE;
-    case ESP_RST_PANIC: return I18n::RESET_PANIC;
-    case ESP_RST_INT_WDT: return I18n::RESET_INT_WDT;
-    case ESP_RST_TASK_WDT: return I18n::RESET_TASK_WDT;
-    case ESP_RST_WDT: return I18n::RESET_WDT;
-    case ESP_RST_DEEPSLEEP: return I18n::RESET_DEEP_SLEEP;
-    case ESP_RST_BROWNOUT: return I18n::RESET_BROWNOUT;
-    case ESP_RST_SDIO: return I18n::RESET_SDIO;
-    case ESP_RST_USB: return I18n::RESET_USB;
-    default: return I18n::RESET_UNKNOWN;
+    case ESP_RST_POWERON: return I18n::current().RESET_POWERON;
+    case ESP_RST_EXT: return I18n::current().RESET_EXTERNAL;
+    case ESP_RST_SW: return I18n::current().RESET_SOFTWARE;
+    case ESP_RST_PANIC: return I18n::current().RESET_PANIC;
+    case ESP_RST_INT_WDT: return I18n::current().RESET_INT_WDT;
+    case ESP_RST_TASK_WDT: return I18n::current().RESET_TASK_WDT;
+    case ESP_RST_WDT: return I18n::current().RESET_WDT;
+    case ESP_RST_DEEPSLEEP: return I18n::current().RESET_DEEP_SLEEP;
+    case ESP_RST_BROWNOUT: return I18n::current().RESET_BROWNOUT;
+    case ESP_RST_SDIO: return I18n::current().RESET_SDIO;
+    case ESP_RST_USB: return I18n::current().RESET_USB;
+    default: return I18n::current().RESET_UNKNOWN;
   }
 }
 
@@ -1610,7 +1610,7 @@ static void queueStoredFileRead(AsyncWebServerRequest* request, const char* path
   if (otaUploadActive || rebootPending) { request->send(503); return; }
   auto* job = new (std::nothrow) StoredFileReadJob;
   if (!job) { request->send(503); return; }
-  job->path = path;
+  job->path = path && strcmp(path, "/i18n.js") == 0 ? I18n::dictionaryPath() : path;
   job->type = type;
   job->asset = asset;
   job->request = request->pause();
@@ -2790,7 +2790,7 @@ void webServerBegin() {
         return;
       }
       if (request->getAttribute("otaOk") != "1") {
-        request->send(400, "application/json", jsonErrorResponse(I18n::OTA_UPLOAD_INCOMPLETE));
+        request->send(400, "application/json", jsonErrorResponse(I18n::current().OTA_UPLOAD_INCOMPLETE));
         return;
       }
       request->send(200, "application/json", "{\"ok\":true,\"rebooting\":true}");
@@ -2812,7 +2812,7 @@ void webServerBegin() {
         return;
       }
       if (request->getAttribute("otaOk") != "1") {
-        request->send(400, "application/json", jsonErrorResponse(I18n::OTA_UPLOAD_INCOMPLETE));
+        request->send(400, "application/json", jsonErrorResponse(I18n::current().OTA_UPLOAD_INCOMPLETE));
         return;
       }
       request->send(200, "application/json", "{\"ok\":true,\"rebooting\":true}");
@@ -2877,6 +2877,7 @@ void webServerBegin() {
     setString("themeAccent");
     setString("themeCustomColor");
     setString("timeZone");
+    setString("language");
     setBool("autoBrightness");
     setBool("solarBrightness");
     setBool("monoOutput");

@@ -306,6 +306,49 @@
       }
     };
   }
+  function buildLanguageSelector(section) {
+    const panel = id("systemLanguagePanel"), select = id("systemLanguage"), status = id("languageStatus");
+    section.appendChild(panel);
+    let saved = "", saving = false;
+    U.languageConfig = config => {
+      const packs = config.availableLanguages;
+      panel.hidden = !Array.isArray(packs) || !packs.length;
+      if (panel.hidden) return;
+      if (!select.options.length) {
+        for (const { code, name } of packs) {
+          const option = new Option(name, code);
+          option.lang = code;
+          select.add(option);
+        }
+      }
+      saved = config.language;
+      if (!saving) select.value = saved;
+      select.disabled = saving || packs.length < 2;
+      if (history.state?.returnToLanguage) {
+        history.replaceState({ ...history.state, returnToLanguage: false }, "");
+        showView("system");
+        select.focus();
+      }
+    };
+    select.onchange = async () => {
+      if (saving || select.value === saved) return;
+      const choice = select.value;
+      saving = select.disabled = true;
+      status.textContent = tr("save.busy", "Mentés…");
+      try {
+        const response = await fetch("/api/config/save", { method: "POST", body: new URLSearchParams({ language: choice }) });
+        if (!response.ok || (await response.json()).language !== choice) throw Error();
+        const url = new URL(location.href);
+        url.searchParams.delete("lang");
+        history.replaceState({ ...history.state, returnToLanguage: true }, "", url);
+        location.reload();
+      } catch {
+        saving = select.disabled = false;
+        select.value = saved;
+        status.textContent = tr("ui.saveFailed", "A mentés nem sikerült. Próbáld újra.");
+      }
+    };
+  }
   function buildSystem() {
     const root = id("systemView"); root.querySelector(".page-head [data-config-save]")?.remove();
     const tabs = make("nav", "system-local-tabs"); tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", tr("ui.systemSections", "Rendszer nézetei"));
@@ -345,6 +388,7 @@
     }
     const versions = make("dl", "version-grid"); versions.innerHTML = '<div><dt>Firmware</dt><dd id="overviewFirmware">—</dd></div><div><dt>' + esc(tr("ui.webInterface", "Webfelület")) + '</dt><dd id="overviewWebui">—</dd></div><div><dt>' + esc(tr("ui.device", "Eszköz")) + '</dt><dd id="overviewChip">—</dd></div><div><dt>' + esc(tr("ui.uptime", "Futásidő")) + '</dt><dd id="overviewUptime">—</dd></div>'; status.after(versions);
     buildHostnameEditor(sections.overview);
+    buildLanguageSelector(sections.overview);
     const serviceButton = (kind, label) => {
       const settings = button(label, "chevron-right", () => kind === "led" ? U.openLed() : U.openConnection(kind));
       settings.setAttribute("aria-haspopup", "dialog");
@@ -848,6 +892,19 @@
     U.moreDialog.addEventListener("close", () => document.body.classList.remove("has-dialog"));
     U.moreDialog.addEventListener("click", e => { const r = U.moreDialog.getBoundingClientRect(); if (e.target === U.moreDialog && e.clientY < r.top) U.moreDialog.close(); });
     document.querySelector(".app-shell").appendChild(nav);
+    let measuredWidth = 0;
+    function fitMobileNavigation() {
+      const width = nav.clientWidth;
+      if (width !== measuredWidth) {
+        measuredWidth = width;
+        nav.classList.remove("long-labels");
+        if (width && nav.scrollWidth > width) nav.classList.add("long-labels");
+      }
+      if (width) document.documentElement.style.setProperty("--mobile-nav-height", nav.offsetHeight + "px");
+    }
+    fitMobileNavigation();
+    if (window.ResizeObserver) new ResizeObserver(fitMobileNavigation).observe(nav);
+    else window.addEventListener("resize", fitMobileNavigation);
     window.matchMedia("(max-width: 760px)").addEventListener("change", e => { if (!e.matches && U.moreDialog.open) U.moreDialog.close(); });
   }
   U.syncConditional = () => {
@@ -881,6 +938,7 @@
   U.configuration = config => {
     U.lastConfiguration = config;
     if (!U.ready) return;
+    U.languageConfig?.(config);
     if (typeof config.solarBrightness === "boolean") {
       const lat = config.solarLatitudeE2 / 100, lon = config.solarLongitudeE2 / 100;
       const location = lat === 47.50 && lon === 19.04 ? "Budapest" : lat.toFixed(2) + "°, " + lon.toFixed(2) + "°";
@@ -1030,6 +1088,12 @@
       window.scrollTo({ top: 0, behavior: "instant" });
     }
     document.body.dataset.view = view;
+    const tab = id(view + "Tab"), strip = tab?.parentElement;
+    if (strip?.clientWidth && strip.scrollWidth > strip.clientWidth) {
+      const bounds = strip.getBoundingClientRect(), item = tab.getBoundingClientRect();
+      if (item.left < bounds.left) strip.scrollLeft += item.left - bounds.left;
+      else if (item.right > bounds.right) strip.scrollLeft += item.right - bounds.right;
+    }
     const active = ["player", "stations", "sound"].includes(view) ? view : "more";
     Object.entries(U.mobileButtons || {}).forEach(([key, n]) => { n.classList.toggle("active", key === active); if (key === active) n.setAttribute("aria-current", "page"); else n.removeAttribute("aria-current"); });
     U.moreDialog?.querySelectorAll("[data-mobile-destination]").forEach(n => { n.classList.toggle("active", n.dataset.mobileDestination === view); });

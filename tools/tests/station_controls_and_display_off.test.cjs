@@ -64,20 +64,20 @@ function lcd() {
     lastModel:{playing:false,apMode:false},lastActivityMs:1000,stationPickerActive:false,
     volumePopupUntil:0,isVolumeScreenActive:()=>false,panelSleeping:false,idleBlanked:false,idleClockActive:false,
     idleGuardBlanked:false,idleGuardLastMs:0,idleGuardRestoreMs:0,IDLE_LCD_GUARD_MS:600000,IDLE_LCD_GUARD_BLACK_MS:450,
-    lastBrightness:-1,lastInvert:false,lastThemeAccent:'amber',lastThemeCustomColor:'',lastClockStamp:-1,lastClockMinuteStamp:-1,
+    lastBrightness:-1,lastInvert:false,lastThemeAccent:'amber',lastThemeCustomColor:'',lastLanguage:'hu',lastClockStamp:-1,lastClockMinuteStamp:-1,
     lastClockStyle:'',hasRenderedModel:true,TFT_BLACK:0,TFT_BL:14,
     lcd:{wakeup:()=>calls.push('wake'),sleep:()=>calls.push('sleep'),fillScreen:()=>calls.push('black'),invertDisplay(){}},
     pdMS_TO_TICKS:ms=>ms,vTaskDelay:ms=>calls.push(['settle',ms]),
     ledcWrite:(_pin,value)=>calls.push(['brightness',value]),
     renderCurrent:()=>calls.push('redraw'),renderIdleClock:()=>calls.push('clock'),applyPalette(){},
-    DisplayClockStyle:{Analog:'analog'},getLocalTime:()=>false,
+    DisplayClockStyle:{Analog:'analog'},I18n:{current:()=>({LANGUAGE_CODE:'hu'})},getLocalTime:()=>false,
     StatusLed:{instance:()=>({setDisplayBacklight(){}})}});
   let code=body(display,'void Display::applyConfigNow(')
     .replace('AppConfig& config = AppConfig::instance();','const config = configRef;')
     .replace(/static_cast<unsigned long>\(([^)]+)\)/g,'Number($1)')
     .replace(/\b(?:const )?(?:bool|uint8_t|uint16_t|unsigned long|String) /g,'let ')
     .replace('struct tm timeinfo;','const timeinfo = {};').replace('getLocalTime(&timeinfo, 5)','getLocalTime(timeinfo,5)')
-    .replace(/DisplayClockStyle::/g,'DisplayClockStyle.').replace(/StatusLed::/g,'StatusLed.')
+    .replace(/DisplayClockStyle::/g,'DisplayClockStyle.').replace(/StatusLed::/g,'StatusLed.').replace(/I18n::/g,'I18n.')
     .replace(/(\d+)UL/g,'$1').replace(/^#(?:if|endif).*$/gm,'');
   vm.runInContext('function apply() '+code,c);
   return {c,config,calls,run:()=>c.apply()};

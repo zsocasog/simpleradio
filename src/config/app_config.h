@@ -6,6 +6,8 @@
 #include "ir_remote_policy.h"
 #include "../led/front_led_policy.h"
 
+namespace I18n { struct Pack; }
+
 enum class DisplayClockStyle : uint8_t {
   Digital = 0,
   Analog = 1
@@ -32,6 +34,8 @@ public:
 
   void load();
   bool save();
+  bool saveLanguage(const I18n::Pack& language);
+  static void writeLanguageOptions(JsonDocument& doc);
   uint32_t revision() const;
   void applyTimeZone() const;
 
@@ -143,6 +147,7 @@ public:
   FrontLedPolicy::Hardware frontLedHardware() const;
 
 private:
+  const I18n::Pack* pendingLanguage = nullptr;
   AppConfig() = default;
   bool readFrontLedHardware(const JsonDocument& doc, FrontLedPolicy::Hardware& hardware) const;
   bool validFrontLedVolume(const JsonDocument& doc) const;

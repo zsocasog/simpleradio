@@ -9,9 +9,55 @@
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   let networks = [], selected = null, active = -1, phase = "loading";
   let prefix = "", lastType = 0;
-  function message(text, error = false) {
-    status.textContent = text;
+  let language = "", loadingLanguage = false, currentMessage = null;
+  const languages = byId("setupLanguages");
+  function message(key, fallback, vars, error = false) {
+    currentMessage = [key, fallback, vars, error];
+    status.textContent = t(key, fallback, vars);
     status.classList.toggle("error", error);
+  }
+  function showLanguages(result) {
+    if (!result.availableLanguages?.some(pack => pack.code === result.language)) return;
+    language = result.language;
+    if (result.availableLanguages.length < 2) return;
+    const options = byId("languageOptions");
+    for (const { code, name } of result.availableLanguages) {
+      const label = document.createElement("label"), input = document.createElement("input");
+      input.type = "radio"; input.name = "setupLanguage"; input.value = code;
+      input.checked = code === language;
+      const text = document.createElement("span");
+      text.lang = code; text.textContent = name;
+      label.append(input, text); options.appendChild(label);
+      input.onchange = () => changeLanguage(input);
+    }
+    languages.hidden = false;
+  }
+  function changeLanguage(input) {
+    if (loadingLanguage || !input.checked || input.value === language) return;
+    loadingLanguage = true;
+    sync();
+    const script = document.createElement("script");
+    script.src = "/i18n.js?lang=" + encodeURIComponent(input.value);
+    const finish = ok => {
+      script.remove();
+      if (ok && window.SR_I18N?.lang === input.value) {
+        language = input.value;
+        renderNetworks(networks);
+        passwordVisibility(pass.type === "text");
+        if (!byId("setupHostnameField").hidden) byId("setupHostname").title = t("wifi.hostnameRules", "Legfeljebb 31 ékezet nélküli betű, szám vagy belső kötőjel.");
+        if (currentMessage) message(...currentMessage);
+      } else {
+        status.textContent = t("wifi.languageLoadFailed", "A nyelvet nem sikerült betölteni. Próbáld újra.");
+        status.classList.toggle("error", true);
+      }
+      for (const radio of languages.querySelectorAll("input")) radio.checked = radio.value === language;
+      loadingLanguage = false;
+      sync();
+      if (document.activeElement === document.body) languages.querySelector(":checked")?.focus();
+    };
+    script.onload = () => finish(true);
+    script.onerror = () => finish(false);
+    document.head.appendChild(script);
   }
   function passwordVisibility(show) {
     pass.type = show ? "text" : "password";
@@ -22,13 +68,14 @@
   }
   function sync() {
     const idle = phase === "idle";
+    languages.disabled = loadingLanguage || phase === "connecting" || phase === "connected";
     picker.disabled = !idle || !networks.length;
     byId("rescan").disabled = !idle;
     byId("passwordField").hidden = selected?.open === true;
     pass.disabled = !idle || !selected || selected.open === true;
     byId("showPassword").disabled = pass.disabled;
     byId("setupHostname").disabled = !idle;
-    byId("connect").disabled = !idle || !selected || (selected.open === false && !pass.value);
+    byId("connect").disabled = !idle || loadingLanguage || !selected || (selected.open === false && !pass.value);
   }
   function closeList() {
     list.hidden = true;
@@ -111,7 +158,7 @@
         tick.style.height = (4 + bar * 3) + "px";
         tick.classList.toggle("dim", bar >= level); signal.appendChild(tick);
       }
-      const name = document.createElement("span"); name.className = "network-name"; name.textContent = network.ssid;
+      const name = document.createElement("span"); name.className = "network-name"; name.setAttribute("data-user-content", ""); name.textContent = network.ssid;
       row.append(signal, name);
       if (network.open) {
         const tag = document.createElement("span"); tag.className = "network-open"; tag.textContent = t("wifi.openNetwork", "Nyílt"); row.appendChild(tag);
@@ -125,19 +172,20 @@
     finally { clearTimeout(timer); }
   }
   async function scan() {
-    phase = "scanning"; closeList(); sync(); message(t("wifi.scanning", "Hálózatok keresése…"));
+    phase = "scanning"; closeList(); sync(); message("wifi.scanning", "Hálózatok keresése…");
     try {
       for (let i = 0; i < 24; i++) {
         const response = await request("/scan?details=1" + (i === 0 ? "&fresh=1" : ""));
         if (response.status === 202) { await wait(500); continue; }
         if (!response.ok) throw Error();
         renderNetworks(await response.json());
-        message(networks.length ? t("wifi.networksFound", "{count} hálózat található", { count: networks.length }) : t("wifi.noNetworks", "Nem találtam hálózatot"));
+        if (networks.length) message("wifi.networksFound", "{count} hálózat található", { count: networks.length });
+        else message("wifi.noNetworks", "Nem találtam hálózatot");
         return;
       }
       throw Error();
     } catch {
-      renderNetworks([]); message(t("wifi.scanFailed", "Keresés sikertelen"), true);
+      renderNetworks([]); message("wifi.scanFailed", "Keresés sikertelen", null, true);
     } finally { phase = "idle"; sync(); }
   }
   function probe(url) {
@@ -154,13 +202,13 @@
     if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip) || ip === "0.0.0.0" || ip.split(".").some(v => Number(v) > 255) || !/^[0-9a-f]{1,8}$/i.test(result.id)) throw Error();
     const dest = new URL("/", location.href);
     dest.hostname = ip;
-    phase = "connected"; form.hidden = true; pass.value = "";
+    phase = "connected"; sync(); form.hidden = true; pass.value = "";
     byId("title").textContent = t("wifi.connectedTitle", "A rádió csatlakozott");
     byId("intro").textContent = t("wifi.joinSame", "Az automatikus megnyitáshoz a telefonod vagy számítógéped is a rádióval azonos hálózatra csatlakozzon.");
     byId("radioIp").textContent = dest.host; byId("radioLink").href = dest.href; byId("handoff").hidden = false;
     byId("joinedHostname").hidden = !result.hostname;
     if (result.hostname) byId("joinedHostname").textContent = result.hostname + ".local";
-    message(t("wifi.opening", "A webfelület megnyitása…"));
+    message("wifi.opening", "A webfelület megnyitása…");
     // The radio may close the setup AP before the acknowledgement response arrives.
     const ack = await request("/setup/finish", { method: "POST", body: new URLSearchParams({ ip }) }).catch(() => null);
     if (ack?.status === 409) {
@@ -175,7 +223,7 @@
       }
       await wait(1000);
     }
-    message(t("wifi.useLink", "Azonos hálózaton a fenti címről nyithatod meg a rádiót."));
+    message("wifi.useLink", "Azonos hálózaton a fenti címről nyithatod meg a rádiót.");
     return true;
   }
   async function followJoin() {
@@ -187,28 +235,30 @@
         if (res.ok) state = await res.json();
       } catch { /* A channel switch can briefly interrupt the setup network. */ }
       if (state?.state === "connected" && await openRadio(state)) return;
-      if (state?.state === "join_failed") throw Error(t("wifi.joinFailed", "Nem sikerült csatlakozni. Ellenőrizd a hálózatot és a jelszót."));
-      if (state?.state === "save_failed" || state?.state === "idle") throw Error(t("wifi.saveFailed", "Mentés sikertelen"));
+      if (state?.state === "join_failed" || state?.state === "save_failed" || state?.state === "idle") throw Error(state.state);
       await wait(800);
     }
-    throw Error(t("wifi.lost", "A rádió nem válaszol. Csatlakozz újra a beállítóhálózathoz, majd próbáld újra."));
+    throw Error("lost");
   }
   async function connect(resume = false) {
-    phase = "connecting"; closeList(); sync(); message(t("wifi.joining", "Csatlakozás a hálózathoz…"));
+    phase = "connecting"; closeList(); sync(); message("wifi.joining", "Csatlakozás a hálózathoz…");
     try {
       if (!resume) {
         const body = new URLSearchParams({ ssid: selected.ssid, pass: selected.open ? "" : pass.value });
         if (!byId("setupHostnameField").hidden) body.set("hostname", byId("setupHostname").value.toLowerCase());
+        if (language) body.set("language", language);
         let res;
         try { res = await request("/save", { method: "POST", body }); } catch { /* Recover an accepted request with a lost reply. */ }
-        if (res && !res.ok && res.status !== 409) throw Error(t("wifi.saveFailed", "Mentés sikertelen"));
+        if (res && !res.ok && res.status !== 409) throw Error("save_failed");
         if (res?.ok && res.status !== 202 && !(res.headers.get("content-type") || "").includes("json")) {
-          message(t("wifi.savedMayReboot", "Mentve, a rádió újraindulhat")); return;
+          message("wifi.savedMayReboot", "Mentve, a rádió újraindulhat"); return;
         }
       }
       await followJoin();
     } catch (error) {
-      message(error.message || t("wifi.saveFailed", "Mentés sikertelen"), true);
+      if (error.message === "join_failed") message("wifi.joinFailed", "Nem sikerült csatlakozni. Ellenőrizd a hálózatot és a jelszót.", null, true);
+      else if (error.message === "lost") message("wifi.lost", "A rádió nem válaszol. Csatlakozz újra a beállítóhálózathoz, majd próbáld újra.", null, true);
+      else message("wifi.saveFailed", "Mentés sikertelen", null, true);
       phase = "idle"; sync();
       if (!pass.disabled) pass.focus();
     }
@@ -223,6 +273,7 @@
       const res = await request("/setup/status");
       if (res.ok) {
         const result = await res.json();
+        showLanguages(result);
         if (result.defaultHostname) {
           const name = byId("setupHostname");
           name.placeholder = result.defaultHostname;

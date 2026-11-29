@@ -10,17 +10,25 @@ body { margin: 0; min-height: 100vh; min-height: 100svh; padding: clamp(18px, 4v
 .spectrum::before { content: ""; position: absolute; inset: 50% 12px auto; border-top: 1px solid #dfb25442; }
 .spectrum-bars { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; place-items: center; aspect-ratio: 3.65; }
 .spectrum-bars i { width: 52%; height: var(--h); border-radius: 100px; background: linear-gradient(#e0aa4e, #f7d17c 48%, #e8ba60 70%, #a47a36); }
-.setup-panel { padding: clamp(26px, 4.2vw, 62px); min-width: 0; align-self: center; }
+.setup-panel { padding: clamp(26px, 4.2vw, 62px); min-width: 0; align-self: center; overflow-wrap: anywhere; hyphens: auto; }
 h1 { font-size: clamp(30px, 3.3vw, 48px); line-height: 1.1; letter-spacing: -.055em; margin: 0 0 10px; }
 .intro, #status { color: var(--muted); font-size: 15px; line-height: 1.5; }
 .intro { margin: 0 0 24px; max-width: 36ch; }
 form { margin: 0; }
+.language-picker { min-width: 0; margin: 0 0 18px; padding: 0; border: 0; }
+.language-picker legend { margin-bottom: 4px; padding: 0; color: var(--muted); font-size: 13px; }
+#languageOptions { display: flex; flex-wrap: wrap; gap: 4px; }
+.language-picker label { position: relative; max-width: 100%; cursor: pointer; }
+.language-picker input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.language-picker label span { display: flex; align-items: center; min-height: 44px; padding: 4px 14px; border: 1px solid var(--line); border-radius: 24px; }
+.language-picker input:checked + span { border-color: var(--gold); color: var(--gold); background: #24241c; }
+.language-picker input:focus-visible + span { outline: 2px solid var(--gold); outline-offset: 2px; }
 button, input, a { font: inherit; }
 button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: none; background: transparent; color: inherit; cursor: pointer; }
 button:disabled { opacity: .54; cursor: default; }
 :focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
 .icon { display: block; width: 20px; height: 20px; flex: 0 0 auto; fill: none; stroke: currentColor; }
-.field-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.field-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 2px 12px; }
 label { font-size: 14px; font-weight: 600; }
 .text-button { min-height: 44px; padding: 0 2px 0 8px; color: var(--gold); font-size: 13px; }
 .text-button .icon { width: 16px; height: 16px; }
