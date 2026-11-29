@@ -115,7 +115,7 @@ private:
   bool idleClockActive = false;
   unsigned long lastMeterRenderMs = 0;
   int lastClockStamp = -1;
-  int lastClockMinuteStamp = -1;
+  int lastClockDayStamp = -1;
   bool lastClockHadTime = false;
   String lastClockStyle;
 };

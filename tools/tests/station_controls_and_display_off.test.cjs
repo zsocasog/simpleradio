@@ -64,7 +64,7 @@ function lcd() {
     lastModel:{playing:false,apMode:false},lastActivityMs:1000,stationPickerActive:false,
     volumePopupUntil:0,isVolumeScreenActive:()=>false,panelSleeping:false,idleBlanked:false,idleClockActive:false,
     idleGuardBlanked:false,idleGuardLastMs:0,idleGuardRestoreMs:0,IDLE_LCD_GUARD_MS:600000,IDLE_LCD_GUARD_BLACK_MS:450,
-    lastBrightness:-1,lastInvert:false,lastThemeAccent:'amber',lastThemeCustomColor:'',lastLanguage:'hu',lastClockStamp:-1,lastClockMinuteStamp:-1,
+    lastBrightness:-1,lastInvert:false,lastThemeAccent:'amber',lastThemeCustomColor:'',lastLanguage:'hu',lastClockStamp:-1,
     lastClockStyle:'',hasRenderedModel:true,TFT_BLACK:0,TFT_BL:14,
     lcd:{wakeup:()=>calls.push('wake'),sleep:()=>calls.push('sleep'),fillScreen:()=>calls.push('black'),invertDisplay(){}},
     pdMS_TO_TICKS:ms=>ms,vTaskDelay:ms=>calls.push(['settle',ms]),
@@ -103,4 +103,19 @@ test('clock/dim selection wakes an off panel and retains the configured standby 
 test('playback, station picker and WiFi setup cannot be put to sleep by the idle timer',()=>{
   for(const key of ['playing','apMode','picker']){const h=lcd();if(key==='picker')h.c.stationPickerActive=true;else h.c.lastModel[key]=true;
     h.run();assert.equal(h.c.panelSleeping,false);assert.ok(!h.calls.includes('sleep'));}
+});
+
+test('an active standby clock stays visible past the static-screen guard interval',()=>{
+  for (const style of ['digital','analog']) {
+    const h=lcd();
+    h.config.displayClockEnabled=true;
+    h.config.displayClockStyleId=style;
+    h.run();
+    h.c.lastClockStyle=style;
+    h.calls.length=0;
+    h.c.now+=h.c.IDLE_LCD_GUARD_MS+1;
+    h.run();
+    assert.deepEqual(h.calls,[]);
+    assert.equal(h.c.idleGuardBlanked,false);
+  }
 });

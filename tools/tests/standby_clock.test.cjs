@@ -21,15 +21,14 @@ function body(signature) {
 // timing decisions. Only hardware/time acquisition and C++ type syntax differ.
 function clock(style) {
   const calls = [];
-  let sample = null, uptime = 7000;
+  let sample = null;
   const draw = name => (...args) => calls.push([name, ...args]);
   const context = vm.createContext({
     configRef: { displayClockStyleId: style }, DisplayClockStyle: { Analog: 'analog' },
     getLocalTime(out) { if (!sample) return false; Object.assign(out, sample); return true; },
-    millis: () => uptime, memset() {},
     drawAnalogClock: draw('analog-full'), drawDigitalClock: draw('digital-full'),
     drawAnalogClockHandsOnly: draw('hands'), drawAnalogClockCaption: draw('caption'),
-    drawDigitalClockText: draw('text'), drawDigitalClockSecondBar: draw('wave'),
+    drawDigitalClockDate: draw('date'), drawDigitalClockTime: draw('time'), drawDigitalClockSecondBar: draw('wave'),
     resetAnalogClockHandCache() {},
   });
   const dispatcher = body('void Display::renderIdleClock(bool force)')
@@ -37,17 +36,14 @@ function clock(style) {
     .replace('struct tm timeinfo;', 'const timeinfo = {};')
     .replace('getLocalTime(&timeinfo, 5)', 'getLocalTime(timeinfo, 5)')
     .replace(/DisplayClockStyle::/g, 'DisplayClockStyle.')
-    .replace('memset(&timeinfo, 0, sizeof(timeinfo));', '')
-    .replace(/static_cast<int>\(/g, 'Math.trunc(')
-    .replace(/\b(\d+)UL\b/g, '$1')
-    .replace('stamp / 60', 'Math.trunc(stamp / 60)')
+    .replace(/(stamp|lastClockStamp) \/ 60/g, 'Math.trunc($1 / 60)')
+    .replace(/const int /g, 'const ')
     .replace(/\b(?:String|bool|int) /g, 'let ');
-  vm.runInContext(`let lastClockStamp=-1, lastClockMinuteStamp=-1;
+  vm.runInContext(`let lastClockStamp=-1, lastClockDayStamp=-1;
     let lastClockHadTime=false, lastClockStyle=''; function render(force) ${dispatcher}`, context);
   return { calls, context,
     tick(next, force = false) { sample = next; vm.runInContext(`render(${force})`, context); },
     clear() { calls.length = 0; },
-    uptime(value) { uptime = value; },
   };
 }
 
@@ -65,7 +61,8 @@ test('repeated ticks within one second do no drawing, then only moving elements 
     h.tick(time(21, 18, 38));
     assert.deepEqual(names(h), style === 'analog' ? ['hands'] : ['wave']);
     h.clear(); h.tick(time(21, 19, 0));
-    assert.deepEqual(names(h), style === 'analog' ? ['hands', 'caption'] : ['text', 'wave']);
+    assert.deepEqual(names(h), style === 'analog' ? ['hands'] : ['time', 'wave']);
+    if (style === 'digital') assert.equal(h.calls[0][3], 21 * 60 + 18);
   }
 });
 
@@ -73,9 +70,9 @@ test('midnight and calendar corrections refresh the date even at identical HH:MM
   for (const style of ['analog', 'digital']) {
     const h = clock(style);
     h.tick(time(23, 59, 59)); h.clear(); h.tick(time(0, 0, 0, 302));
-    assert.deepEqual(names(h), style === 'analog' ? ['hands', 'caption'] : ['text', 'wave']);
+    assert.deepEqual(names(h), style === 'analog' ? ['hands', 'caption'] : ['date', 'time', 'wave']);
     h.clear(); h.tick(time(0, 0, 0, 302, 127));
-    assert.deepEqual(names(h), style === 'analog' ? ['hands', 'caption'] : ['text', 'wave']);
+    assert.deepEqual(names(h), style === 'analog' ? ['hands', 'caption'] : ['date', 'wave']);
   }
 });
 
@@ -93,6 +90,48 @@ test('theme changes can force a fresh clock without changing the time', () => {
   const h = clock('digital');
   h.tick(time(21, 18, 37)); h.clear(); h.tick(time(21, 18, 37), true);
   assert.deepEqual(names(h), ['digital-full']);
+});
+
+test('every minute of a day replaces only the changed digit cells at both LCD sizes', () => {
+  const fonts = fs.readFileSync(path.resolve(__dirname, '../../src/display/lcd_clock_font_data.h'), 'utf8');
+  const routine = body('static void drawDigitalClockTime(')
+    .replace('const LcdFont& font = COMPACT_LCD ? kClockFontTimeCompact : kClockFontTime;', 'const font = metrics;')
+    .replace(/const (String|int) /g, 'const ').replace(/\b(int x|unsigned i) =/g, (_, s) => 'let ' + s.split(' ')[1] + ' =')
+    .replace(/GlyphInfo (zero|glyph);/g, 'const $1 = {};')
+    .replaceAll('.length()', '.length').replace(/(zero.height|glyph.height|SCREEN_W|uiTextWidth\(digits, font\)) \/ 2/g, 'Math.floor($1 / 2)')
+    .replace('const PlayerLayout::Rect cell{x, cellTop, glyph.xAdvance, cellBottom - cellTop};',
+             'const cell = {x, top:cellTop, width:glyph.xAdvance, height:cellBottom - cellTop};').replace('&cell', 'cell');
+  const format = m => [Math.floor(m / 60), m % 60].map(n => String(n).padStart(2, '0')).join(':');
+  for (const [width, height, font] of [[480, 320, 'Time'], [320, 240, 'TimeCompact']]) {
+    const table = fonts.split('kClockFont' + font + 'Glyphs[] PROGMEM = {')[1].split('};')[0];
+    const metrics = new Map([...table.matchAll(/\{(\d+), \d+, (\d+), (\d+), (-?\d+), (-?\d+), (\d+)\}/g)]
+      .map(m => [String.fromCharCode(+m[1]), { width:+m[2], height:+m[3], xOffset:+m[4], yOffset:+m[5], xAdvance:+m[6] }]));
+    const cells = [];
+    const context = vm.createContext({
+      SCREEN_W:width, metrics, min:Math.min, max:Math.max, cAccent:1, cText:2, middle_left:0, digitalClockText:format,
+      sy:n => Math.round(n * height / 320), findGlyph:(font, ch, out) => Object.assign(out, font.get(ch)),
+      uiTextWidth:(text, font) => [...text].reduce((w, ch) => w + font.get(ch).xAdvance, 0),
+      drawClockText(ch, x, center, font, color, datum, from, to, cell) {
+        const g = font.get(ch);
+        const top = center - Math.floor(g.height / 2);
+        assert.ok(x + g.xOffset >= cell.x && x + g.xOffset + g.width <= cell.x + cell.width);
+        assert.ok(top >= cell.top && top + g.height <= cell.top + cell.height, 'opaque cell must contain all glyph rows');
+        cells.push({ch, x, color, originY:top-g.yOffset});
+      },
+    });
+    vm.runInContext('function paint(timeinfo, haveTime, previousMinute) ' + routine, context);
+    const initial = [...format(0)];
+    context.paint(time(0, 0, 0), true, -1);
+    assert.deepEqual(cells.map(c => c.ch), initial);
+    const slots = cells.slice();
+    for (let tick = 1; tick <= 1440; tick++) {
+      const now = tick % 1440;
+      cells.length = 0;
+      context.paint(time(Math.floor(now / 60), now % 60, 0), true, tick - 1);
+      const expected = [...format(now)].flatMap((ch, i) => ch === format(tick - 1)[i] ? [] : [{...slots[i], ch}]);
+      assert.deepEqual(cells, expected);
+    }
+  }
 });
 
 test('seconds use the shared volume bars, progress monotonically and reset without repainting the page', () => {

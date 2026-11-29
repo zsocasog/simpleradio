@@ -27,3 +27,26 @@ test('station name uses the same readable footer size and still fits long names'
  assert.match(body,/fitText\(station, SCREEN_W - sx\(44\)\)/);
  assert.match(body,/middle_center/);
 });
+
+test('an ordinary minute repaints the time suffix over the player gradient',()=>{
+ const rule=source.match(/static void drawDateTimeFooterLine\(const String& line, bool sameDate\) \{([^]*?)\n\}/)[1]
+   .replace(/const int /g,'const ').replace(/\*currentUiFont/g,'font').replaceAll('.length()', '.length')
+   .replace('PlayerLayout::Rect field{0, FOOTER_TEXT_CENTER_Y - height / 2, SCREEN_W, height};',
+            'const field={x:0,y:FOOTER_TEXT_CENTER_Y-Math.floor(height/2),w:SCREEN_W,h:height};')
+   .replace(/(SCREEN_W|width) \/ 2/g,'Math.floor($1/2)').replace('&field','field');
+ const paint=new Function('line','sameDate','SCREEN_W','FOOTER_TEXT_CENTER_Y','font','fontLineHeight',
+                          'uiTextWidth','cAccent','middle_center','drawClockText',rule);
+ for(const [w,h,name] of [[480,320,'Large'],[320,240,'Medium']]){
+   const font=metrics(name),center=h-Math.round(34*h/320);
+   const width=text=>[...text].reduce((sum,ch)=>sum+font.glyphs.get(ch).advance,0);
+   for(const line of ['2026.11.29.  15:00','2026-11-29  09:59']){
+     const draw=same=>paint(line,same,w,center,font,f=>f.lineHeight,width,1,0,
+       (_text,_x,_y,_font,_color,_datum,_from,_to,field,gradient)=>{
+         assert.equal(gradient,true);
+         assert.equal(field.w,same?width(line.slice(-5)):w);
+         assert.equal(field.x,same?w/2-Math.floor(width(line)/2)+width(line.slice(0,-5)):0);
+       });
+     draw(true);draw(false);
+   }
+ }
+});

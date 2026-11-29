@@ -2255,8 +2255,7 @@ static void resetDateTimeFooter() {
 
 static int32_t footerDateTimeMinuteStamp(const struct tm& timeinfo, bool haveTime) {
   if (!haveTime) return -1;
-  int32_t year = constrain(timeinfo.tm_year + 1900, 0, 9999);
-  return year * 525600L + timeinfo.tm_yday * 1440L + timeinfo.tm_hour * 60L + timeinfo.tm_min;
+  return (timeinfo.tm_year * 366L + timeinfo.tm_yday) * 1440L + timeinfo.tm_hour * 60L + timeinfo.tm_min;
 }
 
 static String footerDateTimeText(const struct tm& timeinfo, bool haveTime) {
@@ -2278,6 +2277,8 @@ static String footerDateTimeText(const struct tm& timeinfo, bool haveTime) {
   return String(out);
 }
 
+static void drawDateTimeFooterLine(const String& line, bool sameDate);
+
 static void drawDateTimeFooter(bool force = false) {
   unsigned long now = millis();
   if (!force && dateTimeFooterRendered && now - dateTimeFooterLastCheckMs < 1000) return;
@@ -2288,18 +2289,16 @@ static void drawDateTimeFooter(bool force = false) {
   int32_t stamp = footerDateTimeMinuteStamp(timeinfo, haveTime);
   if (!force && dateTimeFooterRendered && stamp == dateTimeFooterMinuteStamp) return;
 
-  drawPlayerSurfaceRegion(FOOTER_REGION_X, FOOTER_REGION_Y, FOOTER_REGION_W, FOOTER_REGION_H);
-  resetRenderedVuMeter();
+  if (force || !dateTimeFooterRendered) {
+    drawPlayerSurfaceRegion(FOOTER_REGION_X, FOOTER_REGION_Y, FOOTER_REGION_W, FOOTER_REGION_H);
+    resetRenderedVuMeter();
+  }
 
   String line = lcdSafeText(footerDateTimeText(timeinfo, haveTime));
   setUiFont(3);
-  drawUiText(fitText(line, SCREEN_W - sx(44)),
-             SCREEN_W / 2,
-             FOOTER_TEXT_CENTER_Y,
-             *currentUiFont,
-             cAccent,
-             cBg,
-             middle_center);
+  const bool sameDate = !force && dateTimeFooterRendered && stamp >= 0 && dateTimeFooterMinuteStamp >= 0 &&
+                        stamp / 1440 == dateTimeFooterMinuteStamp / 1440;
+  drawDateTimeFooterLine(fitText(line, SCREEN_W - sx(44)), sameDate);
 
   dateTimeFooterMinuteStamp = stamp;
   dateTimeFooterRendered = true;
@@ -3369,9 +3368,9 @@ void Display::dismissVolumePopupNow() {
   volumeRestoreInProgress = false;
 }
 
-static String twoDigits(int value) {
-  char out[3];
-  snprintf(out, sizeof(out), "%02d", value);
+static String digitalClockText(unsigned minuteOfDay) {
+  char out[6];
+  snprintf(out, sizeof(out), "%02u:%02u", minuteOfDay / 60 % 24, minuteOfDay % 60);
   return String(out);
 }
 
@@ -3386,12 +3385,8 @@ static String clockDateLine(const struct tm& timeinfo) {
   return String(date);
 }
 
-static void drawClockSurfaceRegion(int32_t x, int32_t y, int32_t w, int32_t h) {
-  lcd.fillRect(x, y, w, h, cBg);
-}
-
 static void drawClockSurface() {
-  drawClockSurfaceRegion(0, 0, SCREEN_W, SCREEN_H);
+  lcd.fillRect(0, 0, SCREEN_W, SCREEN_H, cBg);
   clockWaveLastFilled = -1;
 }
 
@@ -3414,7 +3409,8 @@ static void writeClockPixel(int x, int y, uint16_t color, uint8_t alpha) {
 static void drawClockText(const String& text, int anchorX, int centerY,
                           const LcdFont& font, uint16_t color,
                           textdatum_t datum = middle_center,
-                          int accentFrom = -1, int accentTo = -1) {
+                          int accentFrom = -1, int accentTo = -1,
+                          const PlayerLayout::Rect* field = nullptr, bool playerFooter = false) {
   struct ClockGlyphRun { GlyphInfo glyph; int x; bool accent; };
   ClockGlyphRun runs[32];
   int count = 0;
@@ -3437,17 +3433,17 @@ static void drawClockText(const String& text, int anchorX, int centerY,
     advance += glyph.xAdvance;
     ++count;
   }
-  if (bottom <= top) return;
+  if (bottom <= top && !field) return;
   right = max(right, advance);
   int x = anchorX;
   if (datum == middle_center) x -= advance / 2;
   else if (datum == middle_right) x -= advance;
-  const int x0 = max(0, x + left);
-  const int x1 = min(SCREEN_W, x + right);
+  const int x0 = max(0, field ? field->x : x + left);
+  const int x1 = min(SCREEN_W, field ? field->x + field->w : x + right);
   const int width = x1 - x0;
-  const int y = centerY - (bottom - top) / 2 - top;
-  const int y0 = max(0, y + top);
-  const int y1 = min(SCREEN_H, y + bottom);
+  const int y = playerFooter ? centerY - fontLineHeight(font) / 2 : centerY - (bottom - top) / 2 - top;
+  const int y0 = max(0, field ? field->y : y + top);
+  const int y1 = min(SCREEN_H, field ? field->y + field->h : y + bottom);
   if (width <= 0 || y1 <= y0) return;
 
   const uint8_t* bitmap = fontBitmap(font);
@@ -3481,7 +3477,8 @@ static void drawClockText(const String& text, int anchorX, int centerY,
   lcd.startWrite();
   lcd.setAddrWindow(x0, y0, width, y1 - y0);
   for (int row = y0; row < y1; ++row) {
-    for (int col = 0; col < width; ++col) pixels[col] = cBg;
+    const uint16_t background = playerFooter ? playerSurfaceColorAtY(row) : cBg;
+    std::fill_n(pixels, width, background);
     for (int i = 0; i < count; ++i) {
       const GlyphInfo& glyph = runs[i].glyph;
       const int glyphRow = row - y - glyph.yOffset;
@@ -3493,7 +3490,8 @@ static void drawClockText(const String& text, int anchorX, int centerY,
         const uint32_t index = static_cast<uint32_t>(glyphRow) * glyph.width + col;
         const uint8_t packed = pgm_read_byte(&bitmap[glyph.offset + index / 2]);
         const uint8_t alpha = (index & 1) ? packed & 15 : packed >> 4;
-        if (alpha) pixels[dest] = shades[runs[i].accent ? 1 : 0][alpha];
+        if (alpha) pixels[dest] = playerFooter ? blend565(color, background, alpha * 17)
+                                               : shades[runs[i].accent ? 1 : 0][alpha];
       }
     }
     // Native RGB565, explicitly swapped for the panel; never inherit artwork
@@ -3503,11 +3501,27 @@ static void drawClockText(const String& text, int anchorX, int centerY,
   lcd.endWrite();
 }
 
+static void drawDateTimeFooterLine(const String& line, bool sameDate) {
+  const int height = fontLineHeight(*currentUiFont);
+  PlayerLayout::Rect field{0, FOOTER_TEXT_CENTER_Y - height / 2, SCREEN_W, height};
+  // The five trailing HH:MM characters have a fixed total advance in both UI fonts.
+  if (sameDate && line.length() >= 5 && line[line.length() - 3] == ':') {
+    const int width = uiTextWidth(line);
+    field.w = uiTextWidth(line.substring(line.length() - 5));
+    field.x = SCREEN_W / 2 - width / 2 + width - field.w;
+  }
+  drawClockText(line, SCREEN_W / 2, FOOTER_TEXT_CENTER_Y, *currentUiFont, cAccent,
+                middle_center, -1, -1, &field, true);
+}
+
 static void drawClockLabel(const String& text, int x, int y, int maxWidth,
                            textdatum_t datum = middle_center) {
   const LcdFont* font = uiFontForSize(2);
+  const int height = fontLineHeight(*font);
+  const int left = datum == middle_left ? x : datum == middle_right ? x - maxWidth : x - maxWidth / 2;
+  const PlayerLayout::Rect field{left, y - height / 2, maxWidth, height};
   if (uiTextWidth(text, *font) > maxWidth) font = &kLcdFontSmall;
-  drawClockText(fitTextForFont(text, maxWidth, *font), x, y, *font, cText, datum);
+  drawClockText(fitTextForFont(text, maxWidth, *font), x, y, *font, cText, datum, -1, -1, &field);
 }
 
 static void drawClockBrand(int centerX, int centerY) {
@@ -3515,18 +3529,41 @@ static void drawClockBrand(int centerX, int centerY) {
   drawClockText("SimpleRadio", centerX, centerY, font, cText, middle_center, 6, 11);
 }
 
-static void drawDigitalClockText(const struct tm& timeinfo, bool haveTime) {
-  drawClockSurfaceRegion(0, sy(32), SCREEN_W, sy(170));
+static void drawDigitalClockDate(const struct tm& timeinfo, bool haveTime) {
   const String date = haveTime ? clockDateLine(timeinfo) : String(I18n::current().TIME_SYNC);
   const String weekday = haveTime ? String(I18n::current().weekday(timeinfo.tm_wday % 7)) : String("");
   drawClockLabel(date, sx(32), sy(58), sx(236), middle_left);
   drawClockLabel(weekday, SCREEN_W - sx(32), sy(58), sx(160), middle_right);
-  String timeText = haveTime
-                      ? twoDigits(timeinfo.tm_hour) + ":" + twoDigits(timeinfo.tm_min)
-                      : "--:--";
+}
+
+static void drawDigitalClockTime(const struct tm& timeinfo, bool haveTime, int previousMinute = -1) {
   const LcdFont& font = COMPACT_LCD ? kClockFontTimeCompact : kClockFontTime;
-  drawClockText(timeText, SCREEN_W / 2, sy(142), font, haveTime ? cText : cMuted,
-                middle_center, haveTime ? 0 : -1, haveTime ? 3 : -1);
+  if (!haveTime) {
+    drawClockText("--:--", SCREEN_W / 2, sy(142), font, cMuted);
+    return;
+  }
+  const String digits = digitalClockText(timeinfo.tm_hour * 60 + timeinfo.tm_min);
+  const String before = previousMinute < 0 ? String() : digitalClockText(previousMinute);
+  // The clock fonts have tabular digits. Use the zero's full ink height for
+  // every cell so a shorter digit cannot move the colon or leave old pixels.
+  GlyphInfo zero;
+  findGlyph(font, '0', zero);
+  const int top = sy(142) - zero.height / 2;
+  int x = SCREEN_W / 2 - uiTextWidth(digits, font) / 2;
+  for (unsigned i = 0; i < digits.length(); ++i) {
+    GlyphInfo glyph;
+    findGlyph(font, digits[i], glyph);
+    if (i >= before.length() || digits[i] != before[i]) {
+      const int inkTop = top + glyph.yOffset - zero.yOffset;
+      const int cellTop = min(top, inkTop);
+      const int cellBottom = max(top + zero.height, inkTop + glyph.height);
+      const PlayerLayout::Rect cell{x, cellTop, glyph.xAdvance, cellBottom - cellTop};
+      const int centerY = inkTop + glyph.height / 2;
+      drawClockText(String(digits[i]), x, centerY, font, i < 3 ? cAccent : cText,
+                    middle_left, -1, -1, &cell);
+    }
+    x += glyph.xAdvance;
+  }
 }
 
 static void drawDigitalClockSecondBar(const struct tm& timeinfo, bool haveTime) {
@@ -3566,7 +3603,8 @@ static void drawDigitalClockFooter() {
 
 static void drawDigitalClock(const struct tm& timeinfo, bool haveTime) {
   drawClockSurface();
-  drawDigitalClockText(timeinfo, haveTime);
+  drawDigitalClockDate(timeinfo, haveTime);
+  drawDigitalClockTime(timeinfo, haveTime);
   drawDigitalClockSecondBar(timeinfo, haveTime);
   drawDigitalClockFooter();
 }
@@ -3796,16 +3834,17 @@ static void drawAnalogClockCaption(const struct tm& timeinfo, bool haveTime) {
   const int x = sx(300);
   const int width = SCREEN_W - x - sx(20);
   const int centerX = x + width / 2;
-  drawClockSurfaceRegion(x, sy(72), SCREEN_W - x, sy(204));
   const String yearMonth = haveTime
     ? String(timeinfo.tm_year + 1900) + " " + I18n::current().month(constrain(timeinfo.tm_mon, 0, 11))
     : String(I18n::current().TIME_SYNC);
   drawClockLabel(yearMonth, centerX, sy(100), width);
   const LcdFont& font = COMPACT_LCD ? kClockFontDayCompact : kClockFontDay;
+  GlyphInfo zero;
+  findGlyph(font, '0', zero);
+  const PlayerLayout::Rect field{x, sy(160) - zero.height / 2, width, zero.height};
   drawClockText(haveTime ? String(timeinfo.tm_mday) : String("--"),
-                centerX, sy(160), font, haveTime ? cAccent : cMuted);
+                centerX, sy(160), font, haveTime ? cAccent : cMuted, middle_center, -1, -1, &field);
   if (haveTime) drawClockLabel(I18n::current().weekday(timeinfo.tm_wday % 7), centerX, sy(217), width);
-  drawClockBrand(centerX, sy(252));
 }
 
 static void drawAnalogClock(const struct tm& timeinfo, bool haveTime) {
@@ -3813,6 +3852,7 @@ static void drawAnalogClock(const struct tm& timeinfo, bool haveTime) {
   resetAnalogClockHandCache();
   drawAnalogClockFace(timeinfo, haveTime);
   drawAnalogClockCaption(timeinfo, haveTime);
+  drawClockBrand((sx(300) + SCREEN_W - sx(20)) / 2, sy(252));
 }
 
 void Display::startTask() {
@@ -4007,7 +4047,6 @@ void Display::applyConfigNow() {
     idleBlanked = false;
     lastBrightness = -1;
     lastClockStamp = -1;
-    lastClockMinuteStamp = -1;
   }
 
   bool themeChanged = config.themeAccent != lastThemeAccent ||
@@ -4022,7 +4061,6 @@ void Display::applyConfigNow() {
     applyPalette(config.displayInvert, config.themeAccent);
     if (idleClockActive) {
       lastClockStamp = -1;
-      lastClockMinuteStamp = -1;
       renderIdleClock(true);
     } else if (hasRenderedModel) {
       renderCurrent();
@@ -4045,7 +4083,6 @@ void Display::applyConfigNow() {
   } else if (idleClockActive) {
     idleClockActive = false;
     lastClockStamp = -1;
-    lastClockMinuteStamp = -1;
     if (hasRenderedModel) renderCurrent();
   }
 
@@ -4066,6 +4103,7 @@ void Display::applyConfigNow() {
 
   unsigned long now = millis();
   bool guardEligible = idle &&
+                       !clockRequested &&
                        !idleBlanked &&
                        !lastModel.apMode &&
                        !stationPickerActive &&
@@ -4168,7 +4206,6 @@ void Display::renderNow(const DisplayModel& m) {
     idleGuardLastMs = millis();
     idleGuardRestoreMs = 0;
     lastClockStamp = -1;
-    lastClockMinuteStamp = -1;
     lastBrightness = -1;
     applyConfigNow();
     renderCurrent();
@@ -4431,7 +4468,6 @@ void Display::tickNow() {
     idleGuardLastMs = now;
     idleGuardRestoreMs = 0;
     lastClockStamp = -1;
-    lastClockMinuteStamp = -1;
     if (idleClockActive) {
       renderIdleClock(true);
     } else if (hasRenderedModel && !idleBlanked && !lastModel.apMode) {
@@ -4690,7 +4726,6 @@ void Display::notifyActivityNow() {
   idleBlanked = false;
   idleClockActive = false;
   lastClockStamp = -1;
-  lastClockMinuteStamp = -1;
   lastBrightness = -1;
   applyConfigNow();
   renderCurrent();
@@ -4725,23 +4760,13 @@ void Display::renderIdleClock(bool force) {
 
   struct tm timeinfo;
   bool haveTime = getLocalTime(&timeinfo, 5);
-  int stamp;
-  if (haveTime) {
-    stamp = timeinfo.tm_hour * 3600 + timeinfo.tm_min * 60 + timeinfo.tm_sec;
-  } else {
-    stamp = static_cast<int>((millis() / 1000UL) % 86400UL);
-    memset(&timeinfo, 0, sizeof(timeinfo));
-  }
-  // Include the calendar day so midnight/timezone/NTP corrections also update
-  // the date, even when the displayed HH:MM:SS happens to remain unchanged.
-  int minuteStamp = haveTime
-    ? (timeinfo.tm_year * 366 + timeinfo.tm_yday) * 1440 + timeinfo.tm_hour * 60 + timeinfo.tm_min
-    : stamp / 60;
+  const int stamp = haveTime ? timeinfo.tm_hour * 3600 + timeinfo.tm_min * 60 + timeinfo.tm_sec : 0;
+  const int dayStamp = haveTime ? timeinfo.tm_year * 366 + timeinfo.tm_yday : -1;
 
   bool styleChanged = style != lastClockStyle;
   bool timeAvailabilityChanged = haveTime != lastClockHadTime;
   if (!force && !styleChanged && !timeAvailabilityChanged &&
-      stamp == lastClockStamp && minuteStamp == lastClockMinuteStamp) return;
+      stamp == lastClockStamp && dayStamp == lastClockDayStamp) return;
 
   if (force || styleChanged || timeAvailabilityChanged || lastClockStamp < 0) {
     if (style == "analog") {
@@ -4750,27 +4775,23 @@ void Display::renderIdleClock(bool force) {
       resetAnalogClockHandCache();
       drawDigitalClock(timeinfo, haveTime);
     }
-    lastClockStamp = stamp;
-    lastClockMinuteStamp = minuteStamp;
-    lastClockHadTime = haveTime;
-    lastClockStyle = style;
-    return;
-  }
-
-  if (style == "analog") {
+  } else if (style == "analog") {
     drawAnalogClockHandsOnly(timeinfo, haveTime);
-    if (minuteStamp != lastClockMinuteStamp) {
+    if (dayStamp != lastClockDayStamp) {
       drawAnalogClockCaption(timeinfo, haveTime);
     }
   } else {
-    resetAnalogClockHandCache();
-    if (minuteStamp != lastClockMinuteStamp) {
-      drawDigitalClockText(timeinfo, haveTime);
+    if (dayStamp != lastClockDayStamp) {
+      drawDigitalClockDate(timeinfo, haveTime);
+    }
+    if (stamp / 60 != lastClockStamp / 60) {
+      drawDigitalClockTime(timeinfo, haveTime, lastClockStamp / 60);
     }
     drawDigitalClockSecondBar(timeinfo, haveTime);
   }
 
   lastClockStamp = stamp;
-  lastClockMinuteStamp = minuteStamp;
+  lastClockDayStamp = dayStamp;
+  lastClockHadTime = haveTime;
   lastClockStyle = style;
 }
