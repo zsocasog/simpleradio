@@ -2666,6 +2666,11 @@ void webServerBegin() {
     request->send(200, "application/json", hardwareCapabilitiesJson());
   });
 
+  server.on("/api/display/touch-guide", HTTP_POST, [](AsyncWebServerRequest* request) {
+    const bool queued = Display::requestTouchGuide();
+    request->send(queued ? 202 : 409, "text/plain", queued ? "OK" : "Touch unavailable");
+  });
+
   server.on("/api/system/status", HTTP_GET, [](AsyncWebServerRequest* request) {
     const String json = systemStatusJson(request->hasParam("layoutTiming"));
     if (json.isEmpty()) request->send(503, "text/plain", "Player state busy");

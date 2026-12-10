@@ -80,12 +80,24 @@ public:
 static LGFX lcd;
 static std::atomic<bool> touchReady{false};
 bool Display::touchAvailable() { return touchReady.load(); }
+static std::atomic<bool> touchGuideRequested{false};
+bool Display::requestTouchGuide() {
+  if (!touchAvailable()) return false;
+  touchGuideRequested.store(true);
+  return true;
+}
 #if HAS_TOUCH
 using TouchControls::Action;
 using TouchControls::View;
 static TouchControls::Gesture gesture;
 static View touchPage = View::Player;
 static bool temporaryToolbar = false;
+static bool touchGuideVisible = false;
+static void finishTouchGuide() {
+  if (!touchGuideVisible) return;
+  touchGuideVisible = false;
+  TouchSettings::acknowledgeGuide();
+}
 static uint8_t toolbarBaseKey = 0;
 static View submittedPage = View::Player;
 static uint32_t touchActivityMs = 0, settingsRevision = 0;
@@ -1319,7 +1331,7 @@ static void drawVolumeFooter(const DisplayModel& m);
 static DisplayFooterMode footerMode() {
   const auto saved = AppConfig::instance().displayFooterModeId;
 #if HAS_TOUCH
-  if (temporaryToolbar) return DisplayFooterMode::Controls;
+  if (temporaryToolbar || touchGuideVisible) return DisplayFooterMode::Controls;
 #endif
   return saved == DisplayFooterMode::Controls && !touchReady ? DisplayFooterMode::Spectrum : saved;
 }
@@ -1343,7 +1355,12 @@ static uint8_t footerKeyFor(DisplayFooterMode mode) {
   }
   return key;
 }
-static uint8_t footerRenderKey() { return footerKeyFor(footerMode()); }
+static uint8_t footerRenderKey() {
+#if HAS_TOUCH
+  if (touchGuideVisible) return 0xfe; // Same artwork size as controls, different footer contents.
+#endif
+  return footerKeyFor(footerMode());
+}
 
 static uint8_t triWave8(uint16_t x) {
   x &= 0xFF;
@@ -2368,6 +2385,7 @@ static void drawDateTimeFooter(bool force = false) {
 
 #if HAS_TOUCH
 static void drawToolbar(bool playing);
+static void drawTouchGuide();
 static void drawTouchIcon(lgfx::LGFXBase& out, TouchIcons::Icon icon, int cx, int cy,
                           uint16_t ink, uint16_t paper, bool mirror = false) {
   constexpr int size = ss(TouchIcons::Size);
@@ -2401,7 +2419,8 @@ static void drawFooterRegion(const DisplayModel& m) {
   if (mode == DisplayFooterMode::Controls) {
     resetDateTimeFooter();
     resetRenderedVuMeter();
-    drawToolbar(m.playing);
+    if (touchGuideVisible) drawTouchGuide();
+    else drawToolbar(m.playing);
     return;
   }
 #endif
@@ -3354,10 +3373,6 @@ static void drawBootScreen(uint8_t progress) {
              cBg,
              middle_center);
   drawBootProgressMeter(progress, millis());
-  if (touchReady) {
-    setUiFont(1);
-    drawUiText(I18n::current().TOUCH_HINT, SCREEN_W / 2, sy(272), *currentUiFont, cMuted, cBg, middle_center);
-  }
 }
 
 #if HAS_TOUCH
@@ -3391,6 +3406,21 @@ static void drawToolbar(bool playing) {
   }
 }
 
+static void drawTouchGuide() {
+  drawPlayerSurfaceRegion(FOOTER_REGION_X, FOOTER_REGION_Y, FOOTER_REGION_W, FOOTER_REGION_H);
+  lcd.fillRoundRect(sx(12), sy(249), sx(456), sy(64), ss(16), cPanelAlt);
+  const auto& t = I18n::current();
+  setUiFont(FONT_SMALL);
+  drawTouchIcon(lcd, TouchIcons::Volume, sx(37), sy(265), cAccent, cPanelAlt);
+  drawTouchIcon(lcd, TouchIcons::Stations, sx(37), sy(296), cAccent, cPanelAlt);
+  drawUiText(fitText(t.TOUCH_GUIDE_VOLUME, sx(350)), sx(62), sy(266), *currentUiFont, cText, cPanelAlt, middle_left);
+  drawUiText(fitText(t.TOUCH_GUIDE_CONTROLS, sx(350)), sx(62), sy(295), *currentUiFont, cText, cPanelAlt, middle_left);
+  const auto& close = TouchControls::guideClose;
+  const int cx = sx(close.x + close.w / 2), cy = sy(close.y + close.h / 2), d = ss(6);
+  lcd.drawLine(cx-d, cy-d, cx+d, cy+d, cText);
+  lcd.drawLine(cx-d, cy+d, cx+d, cy-d, cText);
+}
+
 static void drawVolumeButton(const TouchControls::Button& button, bool muted) {
   const auto& r = button.rect;
   const int cx = sx(r.x + r.w / 2), cy = sy(r.y + r.h / 2);
@@ -3417,7 +3447,7 @@ static void paintFooterVolume(const DisplayModel& m, uint8_t level, int mix) {
   const bool audio = audioFooterMode() && (m.playing || vuBarsHaveSignal());
   const bool volumeBase = footerMode() == DisplayFooterMode::Volume;
   const int axis = VU_SYMMETRIC_CENTER_Y, maxH = VU_SYMMETRIC_MAX_H;
-  const int volumeX = sx(TouchControls::footerVolumeValue.x - 8) - live.meterW;
+  const int volumeLeft = sx(12), volumeRight = sx(TouchControls::footerVolumeValue.x - 8);
   const uint32_t units = volumeMeterFillUnits(level);
   const uint32_t previousUnits = volumeMeterFillUnits(paintedVolumeLevel < 0 ? level : paintedVolumeLevel);
   const bool levelOnly = mix == 255 && paintedVolumeMix == 255;
@@ -3432,23 +3462,27 @@ static void paintFooterVolume(const DisplayModel& m, uint8_t level, int mix) {
     const int sourceHeight = source && twoSided ? 2 * source + 1 : source;
     const int ghost = volumeMeterGhostHeight(i, maxH);
     const int fromX = audio ? vuBarXInLayout(live, index) : live.meterX + i * (VU_BAR_W + VU_BAR_GAP);
-    columns[i] = {interpolate(fromX, volumeX + i * (VU_BAR_W + VU_BAR_GAP), mix),
+    const int columnX = volumeLeft + i * (volumeRight - volumeLeft - VU_BAR_W) / (VU_BAR_COUNT - 1);
+    columns[i] = {interpolate(fromX, columnX, mix),
                   interpolate(fromAxis - source, axis - filled, mix),
                   interpolate(sourceHeight, filled ? 2 * filled + 1 : 0, mix),
                   volumeBase ? ghost : interpolate(0, ghost, mix),
                   !levelOnly || filled != volumeFooterHeight(i, maxH, previousUnits)};
   }
 
-  const LcdFont& digits = COMPACT_LCD ? kLcdFontMedium : kLcdFontArtist;
+  const LcdFont& large = COMPACT_LCD ? kLcdFontArtist : kLcdFontTitle;
+  const LcdFont& unit = COMPACT_LCD ? kLcdFontSmall : kLcdFontMedium;
+  const int signX = sx(468) - uiTextWidth("%", unit);
+  const LcdFont& digits = uiTextWidth("100", large) + sx(3) <= signX - sx(TouchControls::footerVolumeValue.x)
+                       ? large : (COMPACT_LCD ? kLcdFontMedium : kLcdFontArtist);
   const String value(level);
-  const int signX = sx(468) - uiTextWidth("%", kLcdFontSmall);
   const int valueX = signX - sx(3) - uiTextWidth(value, digits);
   GlyphInfo zero, sign;
   findGlyph(digits, '0', zero);
-  findGlyph(kLcdFontSmall, '%', sign);
+  findGlyph(unit, '%', sign);
   const int baseline = axis - FOOTER_REGION_Y + (zero.height + 1) / 2;
   const uint16_t paper = playerSurfaceColorAtY(axis);
-  const uint16_t digitsColor = blend565(cText, paper, mix), unitColor = blend565(cMuted, paper, mix);
+  const uint16_t digitsColor = blend565(cText, paper, mix), unitColor = blend565(blend565(cText, cMuted, 130), paper, mix);
   const uint16_t ghostColor = blend565(cLine, cBg, 118);
   const uint16_t axisColor = blend565(blend565(cLine, cBg, 150), paper, 255 - mix);
 
@@ -3487,7 +3521,7 @@ static void paintFooterVolume(const DisplayModel& m, uint8_t level, int mix) {
       drawUiTextOnSprite(strip, value, valueX - left, baseline - zero.height - zero.yOffset,
                          digits, digitsColor, paper, stripW, FOOTER_REGION_H);
       drawUiTextOnSprite(strip, "%", signX - left, baseline - sign.height - sign.yOffset,
-                         kLcdFontSmall, unitColor, paper, stripW, FOOTER_REGION_H);
+                          unit, unitColor, paper, stripW, FOOTER_REGION_H);
     }
     strip.pushSprite(left, FOOTER_REGION_Y);
   }
@@ -3552,11 +3586,15 @@ static void drawTouchSettings() {
                                             isLed && !led ? cMuted : cAccent, cPanelAlt);
       else lcd.fillCircle(sx(50), cy, ss(10), cAccent);
       setUiFont(FONT_MEDIUM);
-      drawUiText(name, sx(82), cy, *currentUiFont, isLed && !led ? cMuted : cText, cPanelAlt, middle_left);
-      setUiFont(FONT_MEDIUM);
       if (uiTextWidth(value, *currentUiFont) > sx(172)) setUiFont(FONT_SMALL);
-      drawUiText(fitText(value, sx(172)), sx(isLed ? 382 : 407), cy, *currentUiFont,
+      const String valueText = fitText(value, sx(172));
+      const int valueRight = sx(isLed ? 382 : 407);
+      const int labelWidth = valueRight - uiTextWidth(valueText, *currentUiFont) - sx(94);
+      drawUiText(valueText, valueRight, cy, *currentUiFont,
                  blend565(cText, cMuted, 76), cPanelAlt, middle_right);
+      setUiFont(FONT_MEDIUM);
+      if (uiTextWidth(name, *currentUiFont) > labelWidth) setUiFont(FONT_SMALL);
+      drawUiText(fitText(name, labelWidth), sx(82), cy, *currentUiFont, isLed && !led ? cMuted : cText, cPanelAlt, middle_left);
       if (!isLed) drawTouchIcon(lcd, TouchIcons::Chevron, sx(434), cy, cMuted, cPanelAlt);
       else if (led) {
         lcd.fillRoundRect(sx(399), cy - sy(11), sx(44), sy(22), ss(11), enabled ? cAccent : cLine);
@@ -4287,6 +4325,7 @@ void Display::begin() {
   lcd.init();
 #if HAS_TOUCH
   touchReady = TouchPanel::begin();
+  touchGuideRequested.store(touchReady.load() && !AppConfig::instance().touchGuideSeen);
 #endif
   lcd.setRotation(DISPLAY_ROTATION);
   lcd.setColorDepth(16);
@@ -4824,12 +4863,20 @@ void Display::pollTouch() {
   else if (playerLayout.active() && playerLayout.target == ART_GROWTH && footerMode() == DisplayFooterMode::Off)
     target.view = View::Player;
   else if (playerLayout.active() || lastFooterMode != footerRenderKey()) target.view = View::Disabled;
-  else target.view = footerMode() == DisplayFooterMode::Controls ? View::Toolbar : View::Player;
+  else {
+    if (!gesture.down && touchGuideRequested.exchange(false) && !touchGuideVisible) {
+      touchGuideVisible = true;
+      target.view = View::Disabled; // Wait for the guide and the artwork transition to be painted.
+    } else if (touchGuideVisible) target.view = View::Player;
+    else target.view = footerMode() == DisplayFooterMode::Controls ? View::Toolbar : View::Player;
+  }
 
   const auto sample = TouchPanel::read();
   const int x = sample.x * 480 / SCREEN_W;
   const int y = sample.y * 320 / SCREEN_H;
   target.action = TouchControls::target(target.view, x, y);
+  if (touchGuideVisible && target.view == View::Player && TouchControls::guideClose.contains(x, y))
+    target.action = Action::DismissGuide;
   if (target.view == View::Player && playerLayout.active()) target.action = Action::None;
   const bool onPlayer = target.view == View::Player || target.view == View::Toolbar || target.view == View::InlineVolume;
   if (target.view == View::InlineVolume && paintedVolumeMix >= 128 && TouchControls::footerVolumeValue.contains(x, y))
@@ -4878,8 +4925,10 @@ void Display::pollTouch() {
   switch (command.action) {
     case Action::None: break;
     case Action::Wake: notifyActivityNow(); break;
+    case Action::DismissGuide: finishTouchGuide(); break;
     case Action::Reveal:
     case Action::Dismiss:
+      finishTouchGuide();
       temporaryToolbar = command.action == Action::Reveal;
       toolbarBaseKey = baseKey;
       touchActivityMs = now;
@@ -4927,8 +4976,10 @@ void Display::pollTouch() {
       break;
     }
     default:
-      if (InputController::instance().postTouch(command) && (command.action == Action::VolumeDrag || command.action == Action::PlayerVolume))
+      if (InputController::instance().postTouch(command) && (command.action == Action::VolumeDrag || command.action == Action::PlayerVolume)) {
         gesture.sentSteps += command.value;
+        if (command.action == Action::PlayerVolume) finishTouchGuide();
+      }
       break;
   }
   const uint32_t inactiveMs = millis() - touchActivityMs;

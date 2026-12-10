@@ -25,6 +25,7 @@ enum class Save { Idle, Pending, Saved, Failed };
 int selectedFooter();
 int selectedTheme();
 bool ledAvailable();
+void acknowledgeGuide();
 bool submit(Field field, int choice);
 Save takeResult();
 bool service(bool writable);

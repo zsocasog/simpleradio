@@ -24,6 +24,7 @@ public:
   void refreshArtwork();
   bool isVolumeScreenActive() const;
   static bool touchAvailable();
+  static bool requestTouchGuide();
   void taskLoop();
 
   struct LayoutTiming {

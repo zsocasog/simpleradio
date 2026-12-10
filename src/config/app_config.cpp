@@ -168,6 +168,7 @@ void AppConfig::applyTimeZone() const {
 void AppConfig::load() {
   JsonDocument doc;
   readJsonWithBackup(CONFIG_FILE, doc);
+  touchGuideSeen = doc["touchGuideSeen"] | false;
   I18n::begin(doc["language"] | "");
   doc.remove("language");  // An older OTA may have offered a different set of packs.
   // A saved broker configuration wins as a whole, including intentionally empty
@@ -242,6 +243,7 @@ bool AppConfig::save() {
   doc["displayClockEnabled"] = displayClockEnabled;
   doc["displayClockStyle"] = displayClockStyle;
   doc["displayFooterMode"] = displayFooterMode;
+  doc["touchGuideSeen"] = touchGuideSeen;
   doc["displayArtworkMode"] = displayArtworkMode;
   doc["lastFmApiKey"] = lastFmApiKey;
   doc["displayVuStyle"] = displayVuStyle;

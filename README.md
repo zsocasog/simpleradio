@@ -30,6 +30,8 @@ Tap the player to reveal the icon bar in the footer. It provides previous statio
 
 The speaker icon also opens the detailed volume view. Use **− / +** for single steps, drag horizontally on the meter, or tap the small speaker to mute and restore. Tap the volume feedback shown by the encoder or IR to take over by touch. Swipe vertically to page through stations and tap a row to play it. The first touch in standby wakes the screen.
 
+On first use the LCD shows both touch gestures. Open **Controls → Touch** in the web interface to show the guide again. Choose **⋯ → Change logo** on a saved station to select its logo. Open **⋯ → Logo library** at the top of the station list to upload multiple images.
+
 LittleFS updates through the web interface preserve settings, stations and saved station logos.
 
 During Wi-Fi setup you can give the radio a network name. For example, `kitchen-radio` opens at `http://kitchen-radio.local/` on a local network with mDNS support. Leave the field blank for a unique device name. You can change it later under **System → Overview → Network name**. The IP address still works.

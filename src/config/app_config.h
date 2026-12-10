@@ -55,6 +55,7 @@ public:
   bool displayClockEnabled = true;
   String displayClockStyle = "digital";
   String displayFooterMode = "spectrum";
+  bool touchGuideSeen = false;
   String displayArtworkMode = "album";
   String lastFmApiKey;
   String displayVuStyle = "bars";

@@ -6,7 +6,7 @@ namespace TouchControls {
 enum class View { Player, Toolbar, InlineVolume, Settings, FooterChoices, ThemeChoices, VolumeFeedback, Volume, Stations, Standby, Disabled };
 enum class Contact { Released, Single, Cancel };
 enum class Action {
-  None, Reveal, Dismiss, Back, Previous, TogglePlay, Next, Stations, Volume, Settings,
+  None, Reveal, Dismiss, DismissGuide, Back, Previous, TogglePlay, Next, Stations, Volume, Settings,
   FooterChoices, ThemeChoices, SelectChoice, ToggleLed,
   Quieter, Louder, Mute, VolumeDrag, PlayerVolume, StationRow, HoldList, Browse, Wake
 };
@@ -42,7 +42,8 @@ constexpr Button volumeButtons[] = {
   {Action::Quieter, {18, 218, 80, 58}}, {Action::Louder, {382, 218, 80, 58}}
 };
 constexpr Rect dragArea{20, 118, 440, 88};
-constexpr Rect footerVolumeValue{402, 248, 78, 64};
+constexpr Rect footerVolumeValue{380, 248, 100, 64};
+constexpr Rect guideClose{414, 246, 60, 72};
 template<unsigned N>
 constexpr Action buttonAt(const Button (&buttons)[N], int x, int y) {
   for (const auto& button : buttons) if (button.rect.contains(x, y)) return button.action;

@@ -101,6 +101,9 @@
     label(edit, "pencil", tr("ui.edit", "Szerkesztés"));
     label(del, "trash", tr("ui.delete", "Törlés")); del.classList.add("danger");
     pop.append(edit);
+    pop.append(button(tr("ui.changeLogo", "Logó cseréje"), "photo", () => {
+      menu.open = false; summary.focus(); editStation(station, true);
+    }, "menu-action"));
     if (!U.ordering) pop.append(button(tr("ui.move", "Áthelyezés"), "arrows-sort", () => setOrdering(true), "menu-action"));
     pop.append(del);
     menu.append(summary, pop); actions.append(menu);
@@ -126,12 +129,37 @@
     U.stationDialog = dialog("stationToolsDialog", tr("ui.addStation", "Állomás hozzáadása"));
     const body = U.stationDialog.querySelector(".dialog-body");
     const tabs = make("div", "drawer-tabs");
-    for (const [kind, key, fallback] of [["search", "ui.onlineSearch", "Online kereső"], ["editor", "ui.manualStation", "Kézi hozzáadás"], ["logos", "ui.logos", "Logók"]]) {
-      const b = button(tr(key, fallback), "", () => U.stationDrawer(kind)); b.dataset.drawerTab = kind; tabs.appendChild(b);
+    for (const [kind, key, fallback] of [["search", "ui.onlineSearch", "Rádió keresése"], ["editor", "ui.manualStation", "Streamcím megadása"]]) {
+      const b = button(tr(key, fallback), "", () => kind === "editor" ? openStationEditor() : openStationSearch()); b.dataset.drawerTab = kind; tabs.appendChild(b);
     }
     body.appendChild(tabs);
     const tools = document.querySelector(".station-tools");
-    body.appendChild(tools); U.stationPanels = { search: id("stationSearchDrawer"), editor: id("stationEditorDrawer"), logos: tools.querySelector("article.panel") };
+    body.appendChild(tools); U.stationPanels = { search: id("stationSearchDrawer"), editor: id("stationEditorDrawer") };
+    const libraryTitle = tr("ui.logos", "Logótár");
+    U.logoDialog = dialog("stationLogoLibraryDialog", libraryTitle);
+    const library = tools.querySelector("article.panel");
+    library.querySelector(".panel-head").remove();
+    const files = make("ul", "logo-library-files"), message = make("p", "muted");
+    message.setAttribute("role", "status"); files.setAttribute("data-user-content", "");
+    library.append(make("h3", "", tr("ui.logoList", "Feltöltött logók")), message, files);
+    U.logoDialog.querySelector(".dialog-body").append(library);
+    U.logoLibrary = (logos, failed = false) => {
+      if (!U.logoDialog.open) return;
+      files.replaceChildren();
+      for (const item of logos) {
+        const row = make("li"), thumbnail = make("img"); thumbnail.alt = ""; thumbnail.loading = "lazy";
+        thumbnail.width = thumbnail.height = 40; thumbnail.decoding = "async";
+        thumbnail.addEventListener("error", () => { thumbnail.hidden = true; }, { once: true });
+        thumbnail.src = logoUrl(item.path);
+        row.append(thumbnail, make("span", "", item.name || item.path)); files.append(row);
+      }
+      message.textContent = failed ? tr("ui.logoListError", "A logótár betöltése nem sikerült.") :
+        logos.length ? "" : tr("ui.emptyLogos", "Még nincs feltöltött logó.");
+    };
+    items.append(button(libraryTitle, "photo", () => {
+      menu.open = false; summary.focus(); openDialog(U.logoDialog); id("logoDropZone").focus(); loadLogoChoices();
+    }, "menu-action"));
+    U.logoDialog.addEventListener("close", () => document.body.classList.remove("has-dialog"));
     U.stationDialog.addEventListener("close", () => { document.body.classList.remove("has-dialog"); });
     buildPlaylist(items, menu);
   }
@@ -245,15 +273,17 @@
     panel.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
     panel.addEventListener("close", () => { if (!document.querySelector("dialog[open]")) document.body.classList.remove("has-dialog"); }); render();
   }
-  U.stationDrawer = kind => {
+  U.stationDrawer = (kind, focusId) => {
     if (!U.ready) return;
     U.stationDialog.dataset.dismissOnBackdrop = kind === "editor" ? "false" : "true";
+    visible(U.stationDialog.querySelector(".drawer-tabs"), !id("editId").value);
     Object.entries(U.stationPanels).forEach(([key, panel]) => { visible(panel, key === kind); if (panel.tagName === "DETAILS") panel.open = key === kind; });
     U.stationDialog.querySelectorAll("[data-drawer-tab]").forEach(n => n.classList.toggle("active", n.dataset.drawerTab === kind));
     U.stationDialog.querySelectorAll("[data-drawer-tab]").forEach(n => n.setAttribute("aria-pressed", String(n.dataset.drawerTab === kind)));
-    id("stationToolsDialogTitle").textContent = kind === "editor" && id("editId").value ? tr("stations.edit", "Állomás szerkesztése") : tr("ui.addStation", "Állomás hozzáadása");
+    id("stationToolsDialogTitle").textContent = focusId === "stationLogoSummary" ? tr("ui.changeLogo", "Logó cseréje") :
+      kind === "editor" && id("editId").value ? tr("stations.edit", "Állomás szerkesztése") : tr("ui.addStation", "Állomás hozzáadása");
     openDialog(U.stationDialog);
-    setTimeout(() => (kind === "search" ? id("searchName") : kind === "editor" ? id("editName") : id("logoDropZone"))?.focus(), 0);
+    id(focusId || (kind === "search" ? "searchName" : "editName"))?.focus();
   };
   function systemSection(name) {
     const n = make("section", "system-section"); n.id = "systemSection-" + name;
@@ -403,18 +433,18 @@
       const row = make("div", "integration-row");
       row.dataset.integration = kind;
       const name = make("strong", "service-name");
-      name.innerHTML = U.icon(kind === "led" ? "bulb" : kind === "mqtt" ? "broadcast" : "brand-lastfm") + '<span>' + esc(title) + '</span>';
+      name.innerHTML = U.icon(kind === "mqtt" ? "broadcast" : "brand-lastfm") + '<span>' + esc(title) + '</span>';
       row.appendChild(name);
       const statusText = make("span", "muted"); statusText.id = infoId;
       const settings = serviceButton(kind, tr(kind === "lastfm" ? "ui.modify" : "ui.settings", kind === "lastfm" ? "Módosítás" : "Beállítások"));
       row.append(statusText, settings); return row;
     };
-    const ledTitle = tr("led.title", "LED világítás");
+    const ledTitle = tr("ui.frontLight", "Előlapi fény");
     const shortcuts = make("div", "system-service-shortcuts");
     shortcuts.setAttribute("role", "group");
     shortcuts.setAttribute("aria-label", tr("ui.services", "Kapcsolatok és szolgáltatások"));
     shortcuts.append(serviceButton("mqtt", tr("ui.mqttSettings", "MQTT beállításai")),
-      serviceButton("lastfm", tr("ui.lastfmSettings", "Last.fm API-kulcs")), serviceButton("led", ledTitle));
+      serviceButton("lastfm", tr("ui.lastfmSettings", "Last.fm API-kulcs")));
     sections.overview.appendChild(shortcuts);
     const overviewTools = make("div", "overview-tools");
     const github = about.querySelector(".status-about-link")?.cloneNode(true);
@@ -434,6 +464,7 @@
     startup.querySelector("h2").textContent = tr("ui.playbackBehavior", "Lejátszás működése");
     startup.querySelector("header small").remove();
     startup.appendChild(retry.querySelector(".settings-fields")); retry.remove();
+    id("soundView").querySelector(".settings-column:last-child").append(startup);
     U.ledDialog = dialog("ledSettingsDialog", ledTitle);
     const ledStatus = button(tr("ui.allSaved", "Minden módosítás mentve"), "", () => { if (U.lastSaveState === "error") saveConfigNow(); }, "config-save-status");
     ledStatus.setAttribute("aria-live", "polite");
@@ -468,7 +499,20 @@
     });
     const connections = sections.connections;
     connections.append(make("h2", "", tr("ui.services", "Kapcsolatok és szolgáltatások")));
-    connections.append(service("mqtt", "MQTT", "connectionMqtt"), service("lastfm", "Last.fm", "connectionLastfm"), service("led", ledTitle, "connectionLed"));
+    connections.append(service("mqtt", "MQTT", "connectionMqtt"), service("lastfm", "Last.fm", "connectionLastfm"));
+    const light = make("section", "settings-section front-light-section"); light.id = "appearanceFrontLight";
+    const lightHead = make("header", "settings-section-head has-section-enable");
+    lightHead.append(make("h2", "", ledTitle));
+    const ledToggle = id("frontLedEnabled").closest("label");
+    ledToggle.classList.add("section-enable");
+    ledToggle.querySelector(".setting-copy").classList.add("visually-hidden");
+    ledToggle.querySelector("strong").textContent = ledTitle;
+    lightHead.append(ledToggle);
+    const lightInfo = make("span", "muted"); lightInfo.id = "connectionLed";
+    const lightActions = make("div", "light-settings-actions");
+    lightActions.append(lightInfo, serviceButton("led", tr("ui.settings", "Beállítások")));
+    light.append(lightHead, lightActions);
+    id("displayView").querySelector(".settings-column:last-child").append(light);
     const hint = make("p", "muted", tr("ui.connectionsHelp", "A szolgáltatás beállításai a Módosítás gombbal nyithatók meg.")); connections.appendChild(hint);
     const ota = root.querySelector(".ota-panel"); sections.update.appendChild(ota);
     const oldSurface = root.querySelector(":scope > .settings-surface"); oldSurface?.remove();
@@ -483,8 +527,9 @@
   U.openLed = async () => {
     if (!configLoaded) { try { await loadConfig(); } catch (_) { return; } }
     if (!configLoaded) return;
-    showView("system"); U.saveState(U.lastSaveState || "idle"); openDialog(U.ledDialog);
-    setTimeout(() => id("frontLedType")?.focus(), 0);
+    showView("display"); U.saveState(U.lastSaveState || "idle"); openDialog(U.ledDialog);
+    const field = [...id("frontLedPanel").querySelectorAll("select,input,button")].find(n => !n.disabled && n.getClientRects().length);
+    field?.focus();
   };
   function captureConnectionDraft() {
     if (!U.connectionKind) return;
@@ -629,9 +674,53 @@
       n.innerHTML = U.icon(error ? "circle-x" : busy ? "loader-2" : pending ? "pencil" : "circle-check") + '<span>' + esc(label) + '</span>';
     });
   };
+  function buildInputSettings(encoder) {
+    const surface = id("controlsView").querySelector(".settings-surface");
+    const group = make("div", "input-settings");
+    const disclosure = (label, key) => {
+      const panel = make("details", "disclosure input-section"); panel.id = key;
+      const summary = make("summary"); disclosureLabel(summary, label); panel.append(summary); group.append(panel);
+      return panel;
+    };
+    const touch = disclosure(tr("ui.touch", "Érintés"), "touchSettings");
+    const feedback = make("p", "muted"); feedback.setAttribute("role", "status");
+    const replay = button(tr("ui.replayGuide", "Útmutató megjelenítése a rádión"), "device-desktop", async () => {
+      replay.disabled = true; feedback.textContent = "";
+      try {
+        const response = await fetch("/api/display/touch-guide", { method: "POST" });
+        if (!response.ok) throw new Error(String(response.status));
+        feedback.textContent = tr("ui.guideQueued", "Az útmutató a rádió lejátszóján jelenik meg.");
+      } catch (_) {
+        feedback.textContent = tr("ui.guideFailed", "Az útmutatót nem sikerült megnyitni. Próbáld újra.");
+      } finally { replay.disabled = false; }
+    });
+    touch.append(make("p", "", tr("ui.touchHelp", "Húzd fel vagy le az ujjad a lejátszón a hangerőhöz.")), replay, feedback);
+    const knob = disclosure(tr("ui.encoder", "Forgatógomb"), "encoderSettings");
+    knob.querySelector("summary").append(id("encoderHardwareBadge"));
+    encoder.querySelector(".settings-section-head").remove(); knob.append(encoder);
+    const remote = button(tr("ir.pageTitle", "Távirányító"), "chevron-right", () => {
+      showView("ir"); id("remoteBack").focus();
+    }, "input-remote");
+    remote.id = "remoteSettings";
+    const parent = button(tr("ui.controls", "Kezelőszervek"), "chevron-right", () => {
+      showView("controls"); remote.focus();
+    }, "quiet-button input-back"); parent.id = "remoteBack";
+    id("irView").querySelector(".page-head").before(parent);
+    const empty = make("p", "muted", tr("ui.noInputs", "Ezen a rádión a webes lejátszóval vezérelhető a lejátszás."));
+    group.append(remote, empty); surface.replaceChildren(group);
+    U.syncInputs = () => {
+      const hasTouch = !!hardwareCapabilities.touchControls;
+      const hasEncoder = !!(hardwareCapabilities.encoder1?.available || hardwareCapabilities.encoder2?.available);
+      const hasRemote = !!hardwareCapabilities.ir?.available;
+      visible(touch, hasTouch); visible(knob, hasEncoder); visible(remote, hasRemote);
+      visible(empty, !hasTouch && !hasEncoder && !hasRemote);
+    };
+    U.syncInputs();
+  }
   function buildSettings() {
     const encoder = id("encoderHardwarePanel");
     encoder.append(id("encoderVolumePanel"), id("encoderStationPanel"));
+    buildInputSettings(encoder);
     for (const page of ["display", "controls", "sound"]) {
       const head = document.querySelector("#" + page + "View .page-head");
       head.querySelector("[data-config-save]")?.remove();
@@ -680,7 +769,7 @@
     };
     id("channelSelector").addEventListener("change", U.syncConditional);
     const appearance = make("section", "settings-section appearance-settings");
-    appearance.append(make("h2", "", tr("ui.appearance", "Megjelenés")), make("small", "theme-help", tr("ui.sharedTheme", "Az LCD és a webfelület közös színei.")), id("themeAccent").closest("label"), id("themeCustomColorField"), id("displayInvert").closest("label"));
+    appearance.append(make("h2", "", tr("ui.colors", "Színek")), make("small", "theme-help", tr("ui.sharedTheme", "Az LCD és a webfelület közös színei.")), id("themeAccent").closest("label"), id("themeCustomColorField"), id("displayInvert").closest("label"));
     for (const [time, level, key, fallback] of [["dayStartTime", "dayBrightness", "ui.day", "Nappali"], ["nightStartTime", "nightBrightness", "ui.night", "Éjszakai"]]) {
       const clockRow = id(time).closest("label"), levelRow = id(level).closest("label");
       const row = make("div", "schedule-row"); clockRow.before(row); row.append(clockRow, levelRow);
@@ -891,7 +980,7 @@
     const more = button(tr("ui.more", "Több"), "dots", () => openDialog(U.moreDialog));
     more.setAttribute("aria-haspopup", "dialog"); more.setAttribute("aria-controls", U.moreDialog.id); nav.appendChild(more); U.mobileButtons.more = more;
     const body = U.moreDialog.querySelector(".dialog-body");
-    for (const [view, tab, glyph] of [["display", "displayTab", "device-desktop"], ["controls", "controlsTab", "adjustments-horizontal"], ["ir", "irTab", "device-remote"], ["system", "systemTab", "settings"]]) {
+    for (const [view, tab, glyph] of [["display", "displayTab", "device-desktop"], ["controls", "controlsTab", "adjustments-horizontal"], ["system", "systemTab", "settings"]]) {
       const n = button(id(tab).textContent, glyph, () => { U.moreDialog.close(); showView(view); }, "mobile-destination");
       n.dataset.mobileDestination = view; body.appendChild(n);
     }
@@ -939,6 +1028,8 @@
     visible(id("streamRetryMs").closest("label"), id("streamRetryEnabled").checked);
     visible(id("secondEncoderEnabled").closest("label"), !!hardwareCapabilities.encoder2?.available);
     visible(id("frontLedPanel").querySelector(".settings-fields"), !!(hardwareCapabilities.frontRgbLed?.runtimeConfig || hardwareCapabilities.frontRgbLed?.available));
+    visible(id("appearanceFrontLight"), !!(hardwareCapabilities.frontRgbLed?.runtimeConfig || hardwareCapabilities.frontRgbLed?.available));
+    visible(id("frontLedEnabled").closest("label"), !id("frontLedEnabled").disabled);
     if (U.connectionKind === "mqtt") U.mqttFields.slice(1).forEach(name => visible(id(name).closest("label"), id("mqttEnabled").checked));
   };
   U.configuration = config => {
@@ -993,7 +1084,7 @@
     const title = id("current-station").textContent || state.station || "SimpleRadio";
     const artist = id("playerArtist").textContent || id("meta").textContent;
     const volume = numberValue("volume", state.volume || 0);
-    const label = [mode !== savedMode ? tr("display.footer.spectrum", "Spektrum (24 sáv, FFT)") : id("displayFooterMode").selectedOptions[0]?.textContent,
+    const label = [mode !== savedMode ? tr("display.footer.spectrum", "Spektrum") : id("displayFooterMode").selectedOptions[0]?.textContent,
       mode === "vu" ? id("displayVuStyle").selectedOptions[0]?.textContent : ""].filter(Boolean).join(" · ");
     const key = JSON.stringify([mode, style, source, invert, cover.style.backgroundImage, title, artist, volume, label, mode === "controls" && state.playing]);
     if (U.layoutPreviewKey === key) return;
@@ -1100,7 +1191,8 @@
       window.scrollTo({ top: 0, behavior: "instant" });
     }
     document.body.dataset.view = view;
-    const tab = id(view + "Tab"), strip = tab?.parentElement;
+    const section = view === "ir" ? "controls" : view;
+    const tab = id(section + "Tab"), strip = tab?.parentElement;
     if (strip?.clientWidth && strip.scrollWidth > strip.clientWidth) {
       const bounds = strip.getBoundingClientRect(), item = tab.getBoundingClientRect();
       if (item.left < bounds.left) strip.scrollLeft += item.left - bounds.left;
@@ -1108,10 +1200,11 @@
     }
     const active = ["player", "stations", "sound"].includes(view) ? view : "more";
     Object.entries(U.mobileButtons || {}).forEach(([key, n]) => { n.classList.toggle("active", key === active); if (key === active) n.setAttribute("aria-current", "page"); else n.removeAttribute("aria-current"); });
-    U.moreDialog?.querySelectorAll("[data-mobile-destination]").forEach(n => { n.classList.toggle("active", n.dataset.mobileDestination === view); });
+    U.moreDialog?.querySelectorAll("[data-mobile-destination]").forEach(n => { n.classList.toggle("active", n.dataset.mobileDestination === section); });
     if (view !== "stations" && U.stationDialog.open) U.stationDialog.close();
+    if (view !== "stations" && U.logoDialog.open) U.logoDialog.close();
     if (view !== "system" && U.connectionDialog.open) U.connectionDialog.close();
-    if (view !== "system" && U.ledDialog.open) U.ledDialog.close();
+    if (view !== "display" && U.ledDialog.open) U.ledDialog.close();
   };
   function init() {
     buildStations(); buildSystem(); buildSettings(); buildPlayer(); buildRemote(); buildMobileNavigation();

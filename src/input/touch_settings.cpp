@@ -11,6 +11,9 @@ namespace TouchSettings {
 static std::atomic<Save> state{Save::Idle};
 static Field pendingField;
 static int pendingChoice;
+static std::atomic<bool> guideAcknowledged{false};
+
+void acknowledgeGuide() { guideAcknowledged.store(true); }
 
 int selectedFooter() {
   const auto& c = AppConfig::instance();
@@ -49,8 +52,18 @@ Save takeResult() {
 }
 
 bool service(bool writable) {
-  if (state.load() != Save::Pending) return false;
+  static uint32_t lastGuideAttempt = 0;
   auto& config = AppConfig::instance();
+  if (guideAcknowledged.load() && writable) {
+    if (config.touchGuideSeen) guideAcknowledged.store(false);
+    else if (!lastGuideAttempt || millis() - lastGuideAttempt >= 5000) {
+      lastGuideAttempt = millis();
+      config.touchGuideSeen = true;
+      if (config.save()) guideAcknowledged.store(false);
+      else config.touchGuideSeen = false;
+    }
+  }
+  if (state.load() != Save::Pending) return false;
   JsonDocument change, previous;
   bool changed = false;
   switch (pendingField) {

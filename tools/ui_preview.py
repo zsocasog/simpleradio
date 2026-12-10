@@ -61,7 +61,7 @@ CONFIG.update(irRemoteProfilesVersion=1, irRemoteProfile='rcnec21', irRemoteCust
 CONFIG.update({ir_key(action):'0' for action in IR_ACTIONS})
 IR_BANKS = {profile:{ir_key(action):'0' for action in IR_ACTIONS} for profile in ('rcnec21','car21','nav17','custom')}
 HARDWARE = dict(schemaVersion=1, transientPlayerControls=True, encoderCount=1,
-    encoder1=dict(available=True, hasButton=True), encoder2=dict(available=False, hasButton=False),
+    touchControls=False, encoder1=dict(available=True, hasButton=True), encoder2=dict(available=False, hasButton=False),
     frontRgbLed=dict(available=False, runtimeConfig=True, volumeCue=True, type='none', count=1, dataPin=48, redPin=40, greenPin=39, bluePin=38, inverted=False, order='GRB', maxCount=64, pins=[1,2,4,13,21,38,39,40,41,42,47,48], ready=True, error=''), ir=dict(available=True))
 STATIONS = [dict(id=i+1, name=name, url='https://stream.example/'+str(i), logo=logo) for i,(name,logo) in enumerate([
     ('Danubius','https://danubiusradio.hu/assets/img/front/danubius_radio_album_cover_v2.png'),
@@ -195,6 +195,8 @@ class Handler(BaseHTTPRequestHandler):
         data={k:v[-1] for k,v in parse_qs(body.decode(),keep_blank_values=True).items()} if not path.startswith('/api/ota/') else {}
         with LOCK:
             REQUESTS.append({'path':path,'data':data})
+            if path=='/api/display/touch-guide':
+                return self.reply({}, code=202 if HARDWARE['touchControls'] else 409)
             if path=='/api/config/save':
                 if 'language' in data and data['language'] not in LANGUAGES:
                     return self.reply(b'Unknown language','text/plain',400)
@@ -266,7 +268,12 @@ class Handler(BaseHTTPRequestHandler):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--port',type=int,default=8765)
     parser.add_argument('--long-title',action='store_true',help='Use a long song title for responsive layout checks')
+    parser.add_argument('--inputs',choices=['standard','mixed','touch-only'],default='standard',
+                        help='Preview the physical controls available on the radio')
     args=parser.parse_args()
+    HARDWARE['touchControls']=args.inputs!='standard'
+    if args.inputs=='touch-only':
+        HARDWARE.update(encoderCount=0, encoder1=dict(available=False, hasButton=False), ir=dict(available=False))
     if args.long_title:
         STATE.update(artist='Dire Straits',title='Money for Nothing (Full Length Version)')
     print('SimpleRadio fixture: http://127.0.0.1:'+str(args.port),flush=True)

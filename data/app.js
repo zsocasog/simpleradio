@@ -444,9 +444,10 @@ function sendCommand(cmd) {
 }
 
 function showView(view) {
+  const section = view === "ir" ? "controls" : view;
   views.forEach(name => {
     $(`${name}View`).classList.toggle("hidden", name !== view);
-    $(`${name}Tab`).classList.toggle("active", name === view);
+    $(`${name}Tab`)?.classList.toggle("active", name === section);
   });
 
   if (view === "sound") {
@@ -1253,7 +1254,9 @@ function renderLogoChoices() {
   picker.value = uploadedLogos.some(item => item.path === current) ? current : "";
 }
 
+let logoListRequest = 0;
 async function loadLogoChoices() {
+  const request = ++logoListRequest;
   const picker = $("editLogoPicker");
   if (picker) picker.disabled = true;
 
@@ -1261,13 +1264,19 @@ async function loadLogoChoices() {
     const response = await fetch("/api/logos");
     if (!response.ok) throw new Error(`Logo list failed: ${response.status}`);
     const data = await response.json();
+    if (request !== logoListRequest) return;
     uploadedLogos = data.logos || [];
+    window.SRUI?.logoLibrary?.(uploadedLogos);
   } catch (err) {
-    console.warn("Logo list failed", err);
-    uploadedLogos = [];
+    if (request === logoListRequest) {
+      console.warn("Logo list failed", err);
+      window.SRUI?.logoLibrary?.(uploadedLogos, true);
+    }
   } finally {
-    renderLogoChoices();
-    if (picker) picker.disabled = false;
+    if (request === logoListRequest) {
+      renderLogoChoices();
+      if (picker) picker.disabled = false;
+    }
   }
 }
 
@@ -1580,16 +1589,20 @@ function openStationSearch() {
   window.SRUI?.stationDrawer("search");
 }
 
-function openStationEditor() {
+function openStationEditor(changeLogo = false) {
   showView("stations");
   const drawer = $("stationEditorDrawer");
   const search = $("stationSearchDrawer");
   if (search) search.open = false;
   if (drawer) drawer.open = true;
-  loadLogoChoices();
-  const input = $("editName");
-  if (input) setTimeout(() => input.focus(), 0);
-  window.SRUI?.stationDrawer("editor");
+  const choices = loadLogoChoices();
+  const focusId = changeLogo ? "stationLogoSummary" : "editName";
+  if (window.SRUI?.ready) window.SRUI.stationDrawer("editor", focusId);
+  else $(focusId)?.focus();
+  if (changeLogo) choices.then(() => {
+    if (document.activeElement === $(focusId) && $("stationLogoOptions").open)
+      $(uploadedLogos.length ? "editLogoPicker" : "editLogo").focus();
+  });
 }
 
 function initStationDrawers() {
@@ -1811,15 +1824,14 @@ async function saveOnlineStation(result, button) {
   restoreButtonFeedback(button, saved ? 1400 : 2200);
 }
 
-function editStation(station) {
-  $("stationLogoOptions").open = !!station.logo;
+function editStation(station, changeLogo = false) {
+  $("stationLogoOptions").open = changeLogo || !!station.logo;
   setValue("editId", station.id);
   setValue("editName", station.name || "");
   setValue("editUrl", station.url || "");
   setValue("editLogo", station.logo || "");
-  openStationEditor();
+  openStationEditor(changeLogo);
   renderLogoChoices();
-  setTimeout(() => $("stationEditorDrawer")?.scrollIntoView({ behavior: "smooth", block: "start" }), 40);
 }
 
 function clearStationForm(openEditor = true) {
@@ -1841,17 +1853,19 @@ async function saveStation(event) {
   const button = event.submitter || event.target.querySelector("button[type='submit']");
   setButtonFeedback(button, "busy");
 
-  try {
-    const saved = await saveStationData({
+  const draft = {
       id: $("editId").value,
       name: $("editName").value,
       url: $("editUrl").value,
       logo: $("editLogo").value
-    });
+  };
+  try {
+    const saved = await saveStationData(draft);
 
     if (saved) {
       setButtonFeedback(button, "success");
-      clearStationForm(false);
+      if (draft.id === $("editId").value && draft.name === $("editName").value &&
+          draft.url === $("editUrl").value && draft.logo === $("editLogo").value) cancelStationEdit();
       await loadStations();
     } else {
       setButtonFeedback(button, "error");
@@ -2109,7 +2123,7 @@ function applyHardwareCapabilitiesToUI() {
     "encoderHardwareNotice",
     encoder1Available,
     encoder1Available
-      ? t("hardware.encoderCount", "{count} enkóder", { count: encoderCount })
+      ? t(encoderCount === 1 ? "hardware.oneEncoder" : "hardware.encoderCount", "{count} forgatógomb", { count: encoderCount })
       : t("hardware.none", "Nincs"),
     t("hardware.encoderUnavailable", "Ebben a firmware hardverprofilban nincs enkóder.")
   );
@@ -2140,6 +2154,7 @@ function applyHardwareCapabilitiesToUI() {
   syncEncoderControls();
   syncFrontLedControls();
   syncIrHardwareControls();
+  window.SRUI?.syncInputs?.();
 }
 
 function collectConfig() {

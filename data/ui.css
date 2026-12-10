@@ -235,6 +235,20 @@ body[data-view=player] .station-playing:not([hidden]) .station-activity-bar { an
 .drawer-tabs { display: flex; flex-wrap: wrap; gap: 4px 8px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
 .drawer-tabs button { flex: 1 1 auto; min-width: 0; border: 0; border-radius: 0; background: transparent; font-size: 13px; padding: 8px; }
 .drawer-tabs button.active { color: var(--accent); border-bottom: 2px solid var(--accent); }
+.logo-library-files { display: grid; gap: 8px; list-style: none; padding: 0; overflow-wrap: anywhere; }
+.logo-library-files li { display: flex; align-items: center; gap: 12px; min-height: 44px; }
+.logo-library-files img { object-fit: contain; border-radius: 6px; background: var(--logo-mat); }
+#stationLogoLibraryDialog h3 { margin-top: 24px; }
+.input-settings { max-width: 760px; }
+.input-settings .input-section { margin: 0; padding: 14px 0; }
+.input-settings summary, .input-remote { min-height: 46px; font-size: 18px; font-weight: 600; }
+.input-settings summary .hardware-badge { margin-inline-start: auto; }
+.input-section > p { line-height: 1.5; max-width: 55ch; }
+.input-section > p:empty { display: none; }
+.input-remote { display: flex; width: 100%; justify-content: flex-start; gap: 12px; padding: 14px 0; border: 0; border-top: 1px solid var(--line-soft); border-radius: 0; background: transparent; }
+.input-remote .ui-icon { color: var(--accent); }
+.input-back .ui-icon { transform: rotate(180deg); }
+.light-settings-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-block: 10px; }
 .result-list { max-height: none; overflow: visible; }
 .result-item { background: transparent; border: 0; border-bottom: 1px solid var(--line-soft); border-radius: 0; }
 .disclosure { border-top: 1px solid var(--line-soft); margin: 20px 0; padding: 16px 0; }
@@ -710,4 +724,23 @@ body[data-view=player].main-transport-visible .brand .brand-name { display: bloc
   .header-transport { grid-template-columns: 34px 40px 34px; gap: 3px; }
   .header-transport .transport-icon { width: 34px; }
   .header-transport .play-main { width: 40px; height: 40px; min-width: 40px; min-height: 40px; }
+}
+@media (max-width: 740px) and (max-height: 900px) {
+  .player-stage { gap: 12px; padding-block: 10px; }
+  .cover-frame { max-width: min(60vw, clamp(88px, calc(100svh - var(--mobile-nav-height, 72px) - 400px), 225px)); }
+  .player-station-name { margin-bottom: 6px; white-space: normal; overflow-wrap: anywhere; }
+  .player-metadata h1 { display: block; min-height: 1lh; overflow: visible; }
+  .player-detail { min-height: 1lh; margin-top: 5px; }
+  .player-artist { white-space: normal; overflow-wrap: anywhere; }
+  .now-copy .player-controls { margin-top: 14px; padding-top: 0; }
+  .player-controls :is(.volume-rail, .volume-space) { margin-top: 8px; }
+}
+@media (max-width: 520px) and (max-height: 680px) {
+  .player-stage { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: center; gap: 12px; }
+  .player-stage .cover-frame { width: 100%; max-width: 142px; margin: 0; align-self: center; }
+  .player-stage .now-copy { display: contents; }
+  .player-metadata { min-width: 0; }
+  .player-metadata h1 { font-size: 24px; }
+  .player-metadata .player-detail { font-size: 17px; }
+  .player-stage .player-controls { grid-column: 1 / -1; margin: 4px auto 0; }
 }

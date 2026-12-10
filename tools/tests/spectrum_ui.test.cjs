@@ -118,12 +118,13 @@ test("drawing stalls do not clear the envelope, and the fixed display preserves 
   assert.match(visibility, /clearVuBars\(\)/);
 });
 
-test("all shipped labels describe 24 analysis bands", () => {
+test("the spectrum selector uses the same short name as the LCD in every shipped language", () => {
   const html = fs.readFileSync(path.join(root, "data/index.html"), "utf8");
-  assert.match(html, /Spektrum \(24 sáv, FFT\)/);
+  assert.match(html, /value="spectrum" data-i18n="display\.footer\.spectrum">Spektrum</);
   for (const language of ["hu", "en", "template"]) {
     const bundle = fs.readFileSync(path.join(root, `data/i18n/${language}.js`), "utf8");
-    assert.match(bundle, /"display\.footer\.spectrum": "[^"\n]*24/);
+    const lcdName = bundle.match(/"TOUCH_SPECTRUM": "([^"]+)"/)[1];
+    assert.equal(bundle.match(/"display\.footer\.spectrum": "([^"]+)"/)[1], lcdName);
   }
 });
 

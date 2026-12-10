@@ -30,6 +30,8 @@ Koppints a lejátszóra az alsó ikonsáv előhívásához. Innen léptethetsz a
 
 A hangszóróikon külön megnyitja a részletes hangerőnézetet. A **− / +** egy lépést állít, a sávot vízszintesen húzhatod, a kis hangszóróval pedig némíthatsz vagy visszakapcsolhatod a hangot. Az enkóder vagy az IR hangerőkijelzésére koppintva is átveheted a vezérlést. Az állomáslistát függőleges húzással lapozhatod, a sorra koppintva indul az adó. Készenlétben az első érintés ébreszt.
 
+Az első használatkor az LCD megmutatja a két érintési mozdulatot. Az útmutatót újra megnyithatod a webes **Kezelőszervek → Érintés** menüből. Egy mentett adó logóját az állomás sorában a **⋯ → Logó cseréje** művelettel választhatod ki. Több képet az állomáslista saját **⋯ → Logótár** menüjében tölthetsz fel.
+
 A webfelületen indított LittleFS-frissítés megőrzi a beállításokat, az állomáslistát és a mentett állomáslogókat.
 
 A Wi-Fi beállításakor adhatsz a rádiónak hálózati nevet. Például a `konyha-radio` névvel a `http://konyha-radio.local/` címen érhető el mDNS-t támogató helyi hálózaton. Üres mezőnél a készülék egyedi nevet kap. A nevet később a **Rendszer → Áttekintés → Hálózati név** alatt módosíthatod. Az IP-cím továbbra is használható.

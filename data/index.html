@@ -4,9 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SimpleRadio</title>
-  <link rel="icon" type="image/svg+xml" sizes="any" href="favicon.svg?v=1.3.29&amp;ui=e30247732fac">
-  <link rel="stylesheet" href="style.css?v=1.3.29&amp;ui=e30247732fac">
-  <link rel="stylesheet" href="ui.css?v=1.3.29&amp;ui=e30247732fac">
+  <link rel="icon" type="image/svg+xml" sizes="any" href="favicon.svg?v=1.3.29&amp;ui=7e3c8ab265e6">
+  <link rel="stylesheet" href="style.css?v=1.3.29&amp;ui=7e3c8ab265e6">
+  <link rel="stylesheet" href="ui.css?v=1.3.29&amp;ui=7e3c8ab265e6">
 </head>
 <body>
   <div class="app-shell">
@@ -24,9 +24,8 @@
         <button id="playerTab" class="active" type="button" onclick="showView('player')">Lejátszó</button>
         <button id="stationsTab" type="button" onclick="showView('stations')">Állomások</button>
         <button id="soundTab" type="button" onclick="showView('sound')">Hang</button>
-        <button id="displayTab" type="button" onclick="showView('display')">Kijelző</button>
-        <button id="controlsTab" type="button" onclick="showView('controls')">Vezérlés</button>
-        <button id="irTab" type="button" onclick="showView('ir')" data-i18n="ir.pageTitle">Távirányító</button>
+        <button id="displayTab" type="button" onclick="showView('display')" data-i18n="ui.appearance">Megjelenés</button>
+        <button id="controlsTab" type="button" onclick="showView('controls')" data-i18n="ui.controls">Kezelőszervek</button>
         <button id="systemTab" type="button" onclick="showView('system')">Rendszer</button>
       </nav>
 
@@ -169,7 +168,7 @@
                 <input id="editId" type="hidden">
                 <label>Név<input id="editName" type="text" autocomplete="off" autocorrect="off" spellcheck="false" required></label>
                 <label>Stream URL<input id="editUrl" type="url" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" required></label>
-                <details id="stationLogoOptions" class="disclosure"><summary><span data-i18n="ui.optionalLogo">Logó hozzáadása (opcionális)</span></summary>
+                <details id="stationLogoOptions" class="disclosure"><summary id="stationLogoSummary"><span data-i18n="ui.optionalLogo">Logó hozzáadása (opcionális)</span></summary>
                 <label>Logó útvonal vagy URL<input id="editLogo" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="/logos/radio.png"></label>
                 <label class="logo-picker-field">Feltöltött logók
                   <span class="logo-picker-row">
@@ -196,7 +195,7 @@
                 <span>Több PNG, JPG vagy BMP fájl is mehet egyszerre.</span>
                 <input id="logoBulkInput" type="file" accept="image/png,image/jpeg,image/bmp,.png,.jpg,.jpeg,.bmp" multiple>
               </div>
-              <small id="logoUploadStatus" class="form-note upload-status">A fájlok a /logos mappába kerülnek.</small>
+              <small id="logoUploadStatus" class="form-note upload-status" role="status"></small>
             </article>
           </section>
         </section>
@@ -270,7 +269,7 @@
 
       <section id="displayView" class="view hidden">
         <header class="page-head">
-          <h1>Kijelző</h1>
+          <h1 data-i18n="ui.appearance">Megjelenés</h1>
           <button class="primary" type="button" data-config-save onclick="saveConfigNow()">Mentés</button>
         </header>
 
@@ -342,7 +341,7 @@
                 <option value="station">Állomás</option>
                 <option value="datetime" data-i18n="display.footer.datetime">Dátum és idő</option>
                 <option value="vu">Kivezérlésjelző (VU)</option>
-                <option value="spectrum" data-i18n="display.footer.spectrum">Spektrum (24 sáv, FFT)</option>
+                <option value="spectrum" data-i18n="display.footer.spectrum">Spektrum</option>
                 <option id="displayFooterControls" value="controls" data-i18n="display.footer.controls" disabled hidden>Vezérlőelemek</option>
                   </select>
                 </label>
@@ -395,7 +394,7 @@
 
       <section id="controlsView" class="view hidden">
         <header class="page-head">
-          <h1>Vezérlés</h1>
+          <h1 data-i18n="ui.controls">Kezelőszervek</h1>
           <button class="primary" type="button" data-config-save onclick="saveConfigNow()">Mentés</button>
         </header>
 
@@ -404,7 +403,7 @@
             <div id="encoderHardwarePanel" class="settings-column">
               <section class="settings-section">
                 <header class="settings-section-head settings-section-head-inline">
-                  <div><h2 id="encoderSectionTitle">Enkóder</h2><small>Alap működés és érzékenység</small></div>
+                  <div><h2 id="encoderSectionTitle" data-i18n="ui.encoder">Forgatógomb</h2><small>Alap működés és érzékenység</small></div>
                   <span id="encoderHardwareBadge" class="hardware-badge">Betöltés...</span>
                 </header>
                 <div id="encoderHardwareNotice" class="hardware-notice hidden"></div>
@@ -745,14 +744,14 @@
       <span id="footerVersion">v-</span>
     </footer>
   </div>
-  <script src="theme.js?v=1.3.29&amp;ui=e30247732fac"></script>
-  <script src="i18n-catalog.js?v=1.3.29&amp;ui=e30247732fac"></script>
-  <script src="i18n.js?v=1.3.29&amp;ui=e30247732fac"></script>
-  <script src="ir-profiles.js?v=1.3.29&amp;ui=e30247732fac"></script>
-  <script src="ir-editor.js?v=1.3.29&amp;ui=e30247732fac"></script>
-  <script src="station-playlist.js?v=1.3.29&amp;ui=e30247732fac"></script>
-  <script src="led-settings.js?v=1.3.29&amp;ui=e30247732fac"></script>
-  <script src="ui.js?v=1.3.29&amp;ui=e30247732fac"></script>
-  <script src="app.js?v=1.3.29&amp;ui=e30247732fac"></script>
+  <script src="theme.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
+  <script src="i18n-catalog.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
+  <script src="i18n.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
+  <script src="ir-profiles.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
+  <script src="ir-editor.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
+  <script src="station-playlist.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
+  <script src="led-settings.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
+  <script src="ui.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
+  <script src="app.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
 </body>
 </html>
