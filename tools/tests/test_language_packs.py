@@ -49,6 +49,11 @@ class LanguagePacksTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "de.js"):
             language_packs(self.root)
 
+    def test_existing_translation_gets_defaults_for_new_touch_controls(self):
+        old = '\n'.join(line for line in self.template.splitlines() if '"TOUCH_' not in line)
+        (self.lang / "de.js").write_text(old.replace('"xx"', '"de"'), encoding='utf-8')
+        self.assertEqual(language_packs(self.root)['de']['strings']['TOUCH_BACK'], 'Back')
+
 
 if __name__ == "__main__":
     unittest.main()

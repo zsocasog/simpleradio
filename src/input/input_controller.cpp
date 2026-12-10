@@ -67,6 +67,8 @@ static int stationPickerIndex = -1;
 static unsigned long stationPickerChangedMs = 0;
 static unsigned long stationPickerOpenedMs = 0;
 static uint32_t stationPickerRequest = 0;
+enum class PickerSource { Encoder, Remote, Touch };
+static PickerSource pickerSource = PickerSource::Remote;
 static VolumeAdjustment pendingVolumeTurns;
 static uint16_t irStationNumberBuffer = 0;
 static uint8_t irStationNumberDigits = 0;
@@ -168,10 +170,11 @@ static void stationOffset(int offset) {
   applyCommand(cmd);
 }
 
+static bool pendingPlayerSwipe = false;
 static void flushVolumeTurns(int* muteRestore = nullptr) {
   if (!pendingVolumeTurns.pending() && !muteRestore) return;
   bool changed = false;
-  if (!PlayerState::instance().applyLocalVolume(pendingVolumeTurns, changed, muteRestore)) return;
+  if (!PlayerState::instance().applyLocalVolume(pendingVolumeTurns, changed, muteRestore, pendingPlayerSwipe)) return;
   pendingVolumeTurns = {};
   if (changed) {
     Display::instance().notifyActivity();
@@ -179,7 +182,8 @@ static void flushVolumeTurns(int* muteRestore = nullptr) {
   }
 }
 
-static void volumeOffset(int delta) {
+static void volumeOffset(int delta, bool playerSwipe = false) {
+  pendingPlayerSwipe = playerSwipe;
   pendingVolumeTurns.add(delta);
   flushVolumeTurns();
 }
@@ -199,6 +203,9 @@ static void stopPlayback() {
 static void toggleMute() {
   flushVolumeTurns(&mutedVolume);
 }
+
+// Persist view changes on the main loop, alongside LCD and WebUI settings.
+static std::atomic<unsigned> pendingFooterCycles{0};
 
 static void cycleDisplayFooterView() {
   AppConfig& config = AppConfig::instance();
@@ -294,11 +301,12 @@ static int currentStationIndex() {
   return index >= 0 ? index : 0;
 }
 
-static void openStationPicker() {
+static void openStationPicker(PickerSource source = PickerSource::Remote) {
   size_t stationCount = StationManager::instance().count();
   if (!stationCount) return;
 
   stationPickerActive = true;
+  pickerSource = source;
   stationPickerIndex = currentStationIndex();
   stationPickerOpenedMs = millis();
   stationPickerChangedMs = 0;
@@ -472,6 +480,7 @@ static void loopEncoderOne() {
   int8_t step = applyEncoderSensitivity(enc1, readEncoderDelta(enc1), config.encoderSensitivity);
   if (step != 0) {
     if (singleEncoderMode && stationPickerActive) {
+      pickerSource = PickerSource::Encoder;
       int count = abs(step);
       while (count-- > 0) moveStationPicker(step > 0 ? 1 : -1);
     } else {
@@ -484,7 +493,7 @@ static void loopEncoderOne() {
     ButtonEvent button = readButtonEvent(enc1, ENC1_SW, config.encoderLongPressMs);
     if (singleEncoderMode && button == ButtonEvent::LongPress) {
       if (!stationPickerActive) {
-        openStationPicker();
+        openStationPicker(PickerSource::Encoder);
       }
     } else if (button == ButtonEvent::ShortPress) {
       if (singleEncoderMode && stationPickerActive) {
@@ -496,13 +505,8 @@ static void loopEncoderOne() {
   }
 #endif
 
-  if (singleEncoderMode && stationPickerActive && config.encoderAutoPlayStation) {
+  if (singleEncoderMode && stationPickerActive && pickerSource != PickerSource::Touch && config.encoderAutoPlayStation) {
     unsigned long now = millis();
-    if (!stationPickerRequest) {
-      int stationId = -1;
-      if (StationManager::instance().stationIdAtIndex(stationPickerIndex, stationId))
-        stationPickerRequest = Display::instance().showStationPicker(stationId);
-    }
     uint32_t presentedMs = 0;
     if (Display::instance().stationPickerPresented(stationPickerRequest, presentedMs) &&
         StationPickerPolicy::autoPlayReady(now, stationPickerOpenedMs, stationPickerChangedMs,
@@ -518,12 +522,14 @@ static void loopEncoderTwo() {
   int8_t step = applyEncoderSensitivity(enc2, readEncoderDelta(enc2), AppConfig::instance().encoderSensitivity);
   if (step != 0) {
     int count = abs(step);
-    while (count-- > 0) stationOffset(step > 0 ? 1 : -1);
+    if (stationPickerActive) moveStationPicker(step);
+    else while (count-- > 0) stationOffset(step > 0 ? 1 : -1);
   }
 
 #if ENC2_SW >= 0
   if (!suppressEncoderButtonOnVolumeScreen(enc2, ENC2_SW) && buttonClicked(enc2, ENC2_SW)) {
-    togglePlay();
+    if (stationPickerActive) playPickedStation();
+    else togglePlay();
   }
 #endif
 #endif
@@ -606,10 +612,12 @@ static void applyIrAction(const String& action) {
 
   if (stationPickerActive) {
     if (action == "down" || action == "right" || action == "next") {
+      pickerSource = PickerSource::Remote;
       moveStationPicker(1);
       return;
     }
     if (action == "up" || action == "left" || action == "prev") {
+      pickerSource = PickerSource::Remote;
       moveStationPicker(-1);
       return;
     }
@@ -652,7 +660,7 @@ static void applyIrAction(const String& action) {
   } else if (action == "back") {
     closeStationPicker();
   } else if (action == "mute") {
-    cycleDisplayFooterView();
+    pendingFooterCycles.fetch_add(1);
   } else if (action == "power") {
     stopPlayback();
   } else if (action == "station1") {
@@ -672,18 +680,16 @@ static void applyIrAction(const String& action) {
   }
 }
 
-static bool updateIrLearningWindow(const String& action) {
 #if IR_PIN >= 0
+static bool updateIrLearningWindow(const String& action) {
   if (action != lastLearningAction) {
     lastLearningAction = action;
     learningStartedMs = action.length() ? millis() : 0;
     return true;
   }
-#endif
   return false;
 }
 
-#if IR_PIN >= 0
 static void applyIrSensitivity(const AppConfig& config) {
   uint8_t sensitivity = constrain(config.irSensitivity, 15, 60);
   if (appliedIrSensitivity == sensitivity) return;
@@ -716,7 +722,6 @@ static bool decodedIrCode(const decode_results& result, uint64_t& code, bool& re
   lastIrCodeMs = millis();
   return true;
 }
-#endif
 
 static bool repeatableIrAction(const char* action) {
   return strcmp(action, "volUp") == 0 || strcmp(action, "volDown") == 0 ||
@@ -731,9 +736,7 @@ static void handleIrCode(uint64_t code, bool repeat) {
 
   if (config.irActionLearning.length()) {
     if (repeat) return;
-#if IR_PIN >= 0
     if (learningStartedMs && millis() - learningStartedMs < IR_LEARNING_ARM_MS) return;
-#endif
     uint64_t* slot = irSlot(config, config.irActionLearning);
     if (slot) *slot = code;
     config.irActionLearning = "";
@@ -762,8 +765,61 @@ static void handleIrCode(uint64_t code, bool repeat) {
     }
   }
 }
+#endif
+
+#if HAS_TOUCH
+// Player/encoder/IR commands run on the input task. The LCD task only posts gestures.
+using TouchControls::Action;
+using TouchControls::Command;
+static StaticQueue_t touchQueueStorage;
+static uint8_t touchQueueItems[16 * sizeof(Command)];
+static std::atomic<QueueHandle_t> touchQueue{nullptr};
+
+bool InputController::postTouch(Command command) {
+  auto queue = touchQueue.load();
+  return queue && xQueueSend(queue, &command, 0) == pdTRUE;
+}
+
+static void processTouch(Command cmd) {
+  auto& stations = StationManager::instance();
+  if (cmd.pickerRequest && (!stationPickerActive || stationPickerRequest != cmd.pickerRequest)) return;
+  switch (cmd.action) {
+    case Action::Stations: openStationPicker(PickerSource::Touch); break;
+    case Action::Back: if (stationPickerActive) closeStationPicker(); break;
+    case Action::HoldList: pickerSource = PickerSource::Touch; break;
+    case Action::Browse: {
+      pickerSource = PickerSource::Touch;
+      if (stations.revision() != cmd.revision) break;
+      int index = stations.indexOfStation(cmd.value);
+      if (index >= 0) moveStationPicker(index - stationPickerIndex);
+      break;
+    }
+    case Action::StationRow:
+      if (stations.revision() == cmd.revision && stations.indexOfStation(cmd.value) >= 0) {
+        closeStationPicker();
+        JsonDocument play;
+        play["station"] = cmd.value;
+        play["play"] = true;
+        applyCommand(play);
+      }
+      break;
+    case Action::Previous: stationOffset(-1); break;
+    case Action::Next: stationOffset(1); break;
+    case Action::TogglePlay: togglePlay(); break;
+    case Action::Mute: toggleMute(); break;
+    case Action::VolumeDrag: volumeOffset(cmd.value); break;
+    case Action::PlayerVolume: volumeOffset(cmd.value, true); break;
+    case Action::Quieter: volumeOffset(-1); break;
+    case Action::Louder: volumeOffset(1); break;
+    default: break;
+  }
+}
+#endif
 
 void InputController::begin() {
+#if HAS_TOUCH
+  touchQueue = xQueueCreateStatic(16, sizeof(Command), touchQueueItems, &touchQueueStorage);
+#endif
 #if ENC1_A >= 0 && ENC1_B >= 0
   beginEncoder(ENC1_A, ENC1_B, ENC1_SW, enc1);
   attachInterrupt(digitalPinToInterrupt(ENC1_A), readEncoder1ISR, CHANGE);
@@ -807,14 +863,28 @@ void InputController::begin() {
 }
 
 void InputController::loop() {
-  if (inputTaskStarted && xTaskGetCurrentTaskHandle() != inputTaskHandle) return;
+  if (!inputTaskStarted || xTaskGetCurrentTaskHandle() != inputTaskHandle) {
+    for (unsigned cycles = pendingFooterCycles.exchange(0); cycles; --cycles) cycleDisplayFooterView();
+    if (inputTaskStarted) return;
+  }
 
   AppConfig& config = AppConfig::instance();
   loopIrStationNumberInput();
 
   flushVolumeTurns();
 
-  if (!config.encoderEnabled && stationPickerActive) {
+#if HAS_TOUCH
+  Command cmd;
+  auto queue = touchQueue.load();
+  while (queue && xQueueReceive(queue, &cmd, 0) == pdTRUE) processTouch(cmd);
+#endif
+  if (stationPickerActive && !stationPickerRequest) {
+    int stationId = -1;
+    if (StationManager::instance().stationIdAtIndex(stationPickerIndex, stationId))
+      stationPickerRequest = Display::instance().showStationPicker(stationId);
+    else if (!StationManager::instance().count()) closeStationPicker();
+  }
+  if (!config.encoderEnabled && stationPickerActive && pickerSource == PickerSource::Encoder) {
     closeStationPicker();
   }
 
@@ -823,7 +893,7 @@ void InputController::loop() {
   }
 
   if (HardwareCapabilities::encoder2Available && config.encoderEnabled && config.secondEncoderEnabled) {
-    if (stationPickerActive) closeStationPicker();
+    if (stationPickerActive && pickerSource == PickerSource::Encoder) closeStationPicker();
     loopEncoderTwo();
   }
 

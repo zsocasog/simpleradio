@@ -49,6 +49,7 @@ struct PlayerStatus {
 };
 
 struct PlayerStateSnapshot : PlayerStatus {
+  bool volumeFromPlayerSwipe = false;
   int stationId = -1;
   int8_t eqLow = 0;
   int8_t eqMid = 0;
@@ -99,7 +100,7 @@ public:
   bool tryReadStatus(PlayerStatus& lastKnown) const;
   void refreshPlaybackControls(PlaybackControls& lastKnown) const;
   bool tryVolume(uint8_t& value) const;
-  bool applyLocalVolume(const VolumeAdjustment& turns, bool& changed, int* muteRestore = nullptr);
+  bool applyLocalVolume(const VolumeAdjustment& turns, bool& changed, int* muteRestore = nullptr, bool playerSwipe = false);
   uint32_t revision() const;
   String toJson() const;
   bool applyCommand(const JsonDocument& cmd);
@@ -122,6 +123,7 @@ public:
 
 private:
   PlayerState() = default;
+  bool volumeFromPlayerSwipe = false;
 };
 
 extern volatile bool playerStateDirty;

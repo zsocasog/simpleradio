@@ -67,13 +67,15 @@ upstream decoder and PCM processing remain unchanged.
   `src/display/lcd_clock_font_data.h`; the license is included in
   [licenses/NotoSans-OFL.txt](licenses/NotoSans-OFL.txt).
 
-### Tabler Icons (web interface)
+### Tabler Icons (web interface and touch display)
 
 - Source: [tabler/tabler-icons](https://github.com/tabler/tabler-icons)
 - Bundled revision: `ed177a085b652fe04ec4f37ced867c94621e7840`
 - License: MIT, Copyright (c) 2020–2026 Paweł Kuna
-- Selected outline symbols are bundled in `data/icons.svg`; the full license is
-  included in `data/licenses/tabler-icons.txt` and distributed with the web UI.
+- The web interface uses the outline symbols in `data/icons.svg`. The LCD
+  uses rasterized versions in `src/display/touch_icon_data.h`. The full
+  license is included in `data/licenses/tabler-icons.txt` and distributed
+  with the web UI.
 
 The project was inspired by [e2002/yoRadio](https://github.com/e2002/yoradio),
 which is GPL-3.0 licensed. Any code copied from an upstream project must keep

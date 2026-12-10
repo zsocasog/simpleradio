@@ -19,7 +19,8 @@ enum class DisplayFooterMode : uint8_t {
   Off = 2,
   Station = 3,
   DateTime = 4,
-  Spectrum = 5
+  Spectrum = 5,
+  Controls = 6
 };
 
 enum class DisplayVuStyle : uint8_t {

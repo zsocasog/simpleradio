@@ -377,7 +377,8 @@ body[data-view=player] .station-playing:not([hidden]) .station-activity-bar { an
 .layout-preview > small { display: block; margin-bottom: 8px; }
 .lcd-preview { --bg: #000000; --text: #e8f6e2; --muted: #697a70; --line: #1a221e; --accent: var(--lcd-accent, var(--accent-strong)); --logo-mat: var(--bg); position: relative; container-type: inline-size; width: 100%; aspect-ratio: 480 / 320; overflow: hidden; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--bg); color: var(--accent); }
 /* Match display.cpp's light palette, preserving the image and theme accent. */
-.lcd-preview.is-inverted { --bg: #ecf1ea; --text: #090c0b; --muted: #4f5b54; --line: #a0aea4; }
+.lcd-preview { --rail: #0a0d0c; }
+.lcd-preview.is-inverted { --bg: #ecf1ea; --text: #090c0b; --muted: #4f5b54; --line: #a0aea4; --rail: #f6f8f2; }
 .preview-art { position: absolute; left: 4.5833%; top: 16.25%; width: 36.6667%; aspect-ratio: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; border: 1px solid var(--accent); border-radius: 1.04cqw; background: var(--logo-mat) center / contain no-repeat; color: var(--accent); font-size: 7cqw; font-weight: 600; }
 .preview-art.is-album { background-size: cover; }
 .preview-art { transform-origin: top left; }

@@ -345,6 +345,7 @@ PlayerStateSnapshot PlayerState::snapshot() const {
   out.streamConnectionState = streamConnectionState;
   out.streamConnectFailures = streamConnectFailures;
   out.volume = volume;
+  out.volumeFromPlayerSwipe = volumeFromPlayerSwipe;
   out.stationId = stationId;
   out.eqLow = eqLow;
   out.eqMid = eqMid;
@@ -399,7 +400,7 @@ void PlayerState::refreshPlaybackControls(PlaybackControls& lastKnown) const {
 }
 
 bool PlayerState::tryVolume(uint8_t& value) const {
-  // Optional lighting must never block playback or copy metadata Strings.
+  // Volume indicators must never block playback or copy metadata Strings.
   const SemaphoreHandle_t mutex = playerStateMutex;
   if (!mutex || xSemaphoreTakeRecursive(mutex, 0) != pdTRUE) return false;
   value = volume;
@@ -407,7 +408,7 @@ bool PlayerState::tryVolume(uint8_t& value) const {
   return true;
 }
 
-bool PlayerState::applyLocalVolume(const VolumeAdjustment& turns, bool& changed, int* muteRestore) {
+bool PlayerState::applyLocalVolume(const VolumeAdjustment& turns, bool& changed, int* muteRestore, bool playerSwipe) {
   PlayerStateLock lock(muteRestore ? pdMS_TO_TICKS(1000) : 0);
   if (!lock.ok()) return false;
   int next = turns.apply(volume);
@@ -422,6 +423,7 @@ bool PlayerState::applyLocalVolume(const VolumeAdjustment& turns, bool& changed,
   changed = next != volume;
   if (changed) {
     volume = next;
+    volumeFromPlayerSwipe = playerSwipe && !muteRestore;
     markPlayerStateDirty();
   }
   return true;
@@ -612,6 +614,7 @@ bool PlayerState::applyCommand(const JsonDocument& cmd) {
     uint8_t nextVolume = constrain(cmd["volume"].as<int>(), 0, 100);
     if (nextVolume != volume) {
       volume = nextVolume;
+      volumeFromPlayerSwipe = false;
       changed = true;
     }
   }

@@ -14,6 +14,14 @@
 #include "../config/logging.h"
 #include "../i18n/i18n.h"
 #include "../config/pins.h"
+#include "../input/input_controller.h"
+#include "../input/touch_panel.h"
+#if HAS_TOUCH
+#include "footer_volume_motion.h"
+#include "../input/touch_gesture.h"
+#include "../input/touch_settings.h"
+#include "touch_icon_data.h"
+#endif
 #include "../led/status_led.h"
 #include "../state/player_state.h"
 #include "../stations/station_manager.h"
@@ -70,6 +78,43 @@ public:
 };
 
 static LGFX lcd;
+static std::atomic<bool> touchReady{false};
+bool Display::touchAvailable() { return touchReady.load(); }
+#if HAS_TOUCH
+using TouchControls::Action;
+using TouchControls::View;
+static TouchControls::Gesture gesture;
+static View touchPage = View::Player;
+static bool temporaryToolbar = false;
+static uint8_t toolbarBaseKey = 0;
+static View submittedPage = View::Player;
+static uint32_t touchActivityMs = 0, settingsRevision = 0;
+static bool settingsSaveError = false;
+static FooterVolume::Motion footerVolume;
+static int paintedVolumeMix = -1, paintedVolumeLevel = -1;
+#endif
+static constexpr uint32_t TOUCH_TIMEOUT_MS = 8500;
+static bool playerVolumeDragging() {
+#if HAS_TOUCH
+  return gesture.down && !gesture.consumed && gesture.playerVolume;
+#else
+  return false;
+#endif
+}
+static bool touchSettingsOpen() {
+#if HAS_TOUCH
+  return touchPage != View::Player;
+#else
+  return false;
+#endif
+}
+static void closeTouchSettings() {
+#if HAS_TOUCH
+  touchPage = View::Player;
+  settingsSaveError = false;
+  touchActivityMs = millis();
+#endif
+}
 
 static constexpr int BASE_SCREEN_W = 480;
 static constexpr int BASE_SCREEN_H = 320;
@@ -992,6 +1037,9 @@ static void drawPlayerSurfaceRegion(int32_t x, int32_t y, int32_t w, int32_t h) 
 }
 
 static void drawPlayerSurface() {
+#if HAS_TOUCH
+  paintedVolumeMix = -1;
+#endif
   drawPlayerSurfaceRegion(0, 0, SCREEN_W, SCREEN_H);
 }
 
@@ -1269,7 +1317,11 @@ static bool readyArtKey(const String& key) {
 static void drawVolumeFooter(const DisplayModel& m);
 
 static DisplayFooterMode footerMode() {
-  return AppConfig::instance().displayFooterModeId;
+  const auto saved = AppConfig::instance().displayFooterModeId;
+#if HAS_TOUCH
+  if (temporaryToolbar) return DisplayFooterMode::Controls;
+#endif
+  return saved == DisplayFooterMode::Controls && !touchReady ? DisplayFooterMode::Spectrum : saved;
 }
 
 static bool audioFooterMode() {
@@ -1284,14 +1336,14 @@ static bool vuClassicStyle() {
   return AppConfig::instance().displayVuStyleId == DisplayVuStyle::Classic;
 }
 
-static uint8_t footerRenderKey() {
-  DisplayFooterMode mode = footerMode();
+static uint8_t footerKeyFor(DisplayFooterMode mode) {
   uint8_t key = static_cast<uint8_t>(mode);
   if (mode == DisplayFooterMode::Vu) {
     key |= static_cast<uint8_t>(AppConfig::instance().displayVuStyleId) << 4;
   }
   return key;
 }
+static uint8_t footerRenderKey() { return footerKeyFor(footerMode()); }
 
 static uint8_t triWave8(uint16_t x) {
   x &= 0xFF;
@@ -1722,7 +1774,17 @@ static void clearRenderedVuArea(const VuLayout& layout) {
   resetRenderedVuMeter();
 }
 
+static void rememberVuLayout(const VuLayout& layout) {
+  vuRendered = true;
+  vuRenderedStyleKey = layout.styleKey;
+  vuRenderedClearY = layout.clearY;
+  vuRenderedClearH = layout.clearH;
+}
+
 static void drawVuMeter(const DisplayModel& m, bool forceFull = false) {
+#if HAS_TOUCH
+  if (footerVolume.active) return;
+#endif
   VuLayout layout = currentVuLayout();
   if (vuRendered && vuRenderedStyleKey != layout.styleKey) clearVuBars();
   const bool spectrumRelease = footerMode() == DisplayFooterMode::Spectrum && vuBarsHaveSignal();
@@ -1751,10 +1813,7 @@ static void drawVuMeter(const DisplayModel& m, bool forceFull = false) {
       renderedVuBars[i] = vuBars[i];
     }
     lcd.endWrite();
-    vuRendered = true;
-    vuRenderedStyleKey = layout.styleKey;
-    vuRenderedClearY = layout.clearY;
-    vuRenderedClearH = layout.clearH;
+    rememberVuLayout(layout);
     return;
   }
 
@@ -2214,6 +2273,9 @@ static void drawArt(const DisplayModel& m) {
 }
 
 static int growthForFooter(uint8_t key) {
+#if HAS_TOUCH
+  if (footerVolume.active) return 0;
+#endif
   return key == static_cast<uint8_t>(DisplayFooterMode::Off) ? ART_GROWTH : 0;
 }
 
@@ -2304,8 +2366,45 @@ static void drawDateTimeFooter(bool force = false) {
   dateTimeFooterRendered = true;
 }
 
+#if HAS_TOUCH
+static void drawToolbar(bool playing);
+static void drawTouchIcon(lgfx::LGFXBase& out, TouchIcons::Icon icon, int cx, int cy,
+                          uint16_t ink, uint16_t paper, bool mirror = false) {
+  constexpr int size = ss(TouchIcons::Size);
+  static lgfx::rgb565_t pixels[size * size];
+  // Keep navigation and selection marks readable with a near-black/white custom theme.
+  auto luma = [](uint16_t c) { return (((c >> 11) * 54 * 255 / 31) +
+      (((c >> 5) & 63) * 183 * 255 / 63) + ((c & 31) * 19 * 255 / 31)) / 256; };
+  if (ink == cAccent && abs(luma(ink) - luma(paper)) < 45) ink = cText;
+  uint16_t palette[16];
+  for (int i = 0; i < 16; ++i) palette[i] = blend565(ink, paper, i * 17);
+  for (int y = 0; y < size; ++y) {
+    const int row = ((2 * y + 1) * TouchIcons::Size / (2 * size)) * TouchIcons::Size;
+    for (int x = 0; x < size; ++x) {
+      const int col = (2 * x + 1) * TouchIcons::Size / (2 * size);
+      const int index = row + (mirror ? TouchIcons::Size - 1 - col : col);
+      const uint8_t pair = TouchIcons::masks[icon][index / 2];
+      pixels[y * size + x] = palette[index & 1 ? pair & 15 : pair >> 4];
+    }
+  }
+  out.pushImage(cx - size / 2, cy - size / 2, size, size, pixels);
+}
+#endif
 static void drawFooterRegion(const DisplayModel& m) {
   DisplayFooterMode mode = footerMode();
+#if HAS_TOUCH
+  if (footerVolume.active) {
+    paintedVolumeMix = -1;
+    resetDateTimeFooter();
+    return;
+  }
+  if (mode == DisplayFooterMode::Controls) {
+    resetDateTimeFooter();
+    resetRenderedVuMeter();
+    drawToolbar(m.playing);
+    return;
+  }
+#endif
   if (mode == DisplayFooterMode::Volume) {
     resetDateTimeFooter();
     drawPlayerSurfaceRegion(FOOTER_REGION_X, FOOTER_REGION_Y, FOOTER_REGION_W, FOOTER_REGION_H);
@@ -2753,15 +2852,21 @@ static void drawStationPickerPagedPage(int selectedId, int windowStart) {
   if (frame) frame->fillSprite(cBg);
   const auto& titleFont = *uiFontForSize(2);
   const auto& detailFont = *uiFontForSize(1);
-  const int headerWidth = SCREEN_W - sx(56);
+  const int titleX = touchReady ? sx(80) : sx(28);
+  const int headerWidth = SCREEN_W - titleX - sx(28);
   const String saved = fitTextForFont(String(stationCount) + I18n::current().STATIONS_SAVED_SUFFIX, headerWidth / 2, detailFont);
   const int titleWidth = headerWidth - uiTextWidth(saved, detailFont) - sx(12);
-  pickerText(frame, fitTextForFont(I18n::current().STATIONS_TITLE, titleWidth, titleFont), sx(28), sy(18), titleFont, cText, cBg);
+#if HAS_TOUCH
+  if (touchReady) drawTouchIcon(frame ? static_cast<lgfx::LGFXBase&>(*frame) : lcd,
+                               TouchIcons::Chevron, sx(36), sy(29), cAccent, cBg, true);
+#endif
+  pickerText(frame, fitTextForFont(I18n::current().STATIONS_TITLE, titleWidth, titleFont), titleX, sy(18), titleFont, cText, cBg);
   pickerText(frame, saved, SCREEN_W - sx(28), sy(24), detailFont, blend565(cMuted, cBg, 180), cBg, top_right);
   if (frame) presentPickerCanvas(*frame, 0, PICKER_ROW_Y);
   const int hintY = SCREEN_H - sy(32);
   if (frame) frame->fillSprite(cBg);
-  pickerText(frame, fitTextForFont(I18n::current().STATION_PICKER_HINT_FULL, SCREEN_W - sx(24), detailFont), SCREEN_W / 2,
+  const char* hint = touchReady ? I18n::current().TOUCH_PICKER_HINT : I18n::current().STATION_PICKER_HINT_FULL;
+  pickerText(frame, fitTextForFont(hint, SCREEN_W - sx(24), detailFont), SCREEN_W / 2,
              SCREEN_H - sy(20) - (frame ? hintY : 0), detailFont, cMuted, cBg, top_center);
   if (frame) presentPickerCanvas(*frame, hintY, SCREEN_H - hintY);
 
@@ -3014,6 +3119,13 @@ static uint32_t volumeMeterFillUnits(uint8_t volume) {
   return (static_cast<uint32_t>(constrain(volume, 0, 100)) * VU_BAR_COUNT * 256U + 50U) / 100U;
 }
 
+static int volumeFooterHeight(int column, int maxH, uint32_t units) {
+  const int remaining = static_cast<int>(units) - column * 256;
+  if (remaining <= 0) return 0;
+  const int fullHeight = volumeMeterTargetHeight(column, maxH, 0, false);
+  return max(VU_MIN_H, fullHeight * min(256, remaining) / 256);
+}
+
 static void drawVolumeFooter(const DisplayModel& m) {
   VuLayout layout = volumeMeterLayout();
   layout.axisY = VU_SYMMETRIC_CENTER_Y;
@@ -3028,13 +3140,7 @@ static void drawVolumeFooter(const DisplayModel& m) {
   lcd.startWrite();
   for (int i = 0; i < VU_BAR_COUNT; ++i) {
     drawVolumeMeterBar(nullptr, layout, i, 0, volumeMeterGhostHeight(i, layout.maxH), ghost);
-    const int32_t rawFill = static_cast<int32_t>(fillUnits) - i * 256;
-    if (rawFill <= 0) continue;
-    const uint16_t barFill = static_cast<uint16_t>(min<int32_t>(256, rawFill));
-    const uint8_t target = volumeMeterTargetHeight(i, layout.maxH, 0, false);
-    const uint8_t height = static_cast<uint8_t>(max<uint16_t>(VU_MIN_H,
-        (static_cast<uint16_t>(target) * barFill) / 256U));
-    drawVolumeMeterBar(nullptr, layout, i, 0, height, cAccent);
+    drawVolumeMeterBar(nullptr, layout, i, 0, volumeFooterHeight(i, layout.maxH, fillUnits), cAccent);
   }
   lcd.endWrite();
 }
@@ -3248,11 +3354,244 @@ static void drawBootScreen(uint8_t progress) {
              cBg,
              middle_center);
   drawBootProgressMeter(progress, millis());
+  if (touchReady) {
+    setUiFont(1);
+    drawUiText(I18n::current().TOUCH_HINT, SCREEN_W / 2, sy(272), *currentUiFont, cMuted, cBg, middle_center);
+  }
 }
+
+#if HAS_TOUCH
+static TouchIcons::Icon buttonIcon(Action action, bool playing, bool muted) {
+  switch (action) {
+    case Action::Previous: return TouchIcons::Previous;
+    case Action::TogglePlay: return playing ? TouchIcons::Stop : TouchIcons::Play;
+    case Action::Next: return TouchIcons::Next;
+    case Action::Stations: return TouchIcons::Stations;
+    case Action::Settings: return TouchIcons::Settings;
+    case Action::Back: return TouchIcons::Chevron;
+    case Action::Quieter: return TouchIcons::Minus;
+    case Action::Louder: return TouchIcons::Plus;
+    default: return muted ? TouchIcons::Muted : TouchIcons::Volume;
+  }
+}
+
+static void drawToolbar(bool playing) {
+  drawPlayerSurfaceRegion(FOOTER_REGION_X, FOOTER_REGION_Y, FOOTER_REGION_W, FOOTER_REGION_H);
+  const uint16_t rail = cPanelAlt;
+  lcd.fillRoundRect(sx(12), sy(254), sx(456), sy(56), ss(20), rail);
+  lcd.drawRoundRect(sx(12), sy(254), sx(456), sy(56), ss(20), cLine);
+  lcd.drawFastVLine(sx(240), sy(269), sy(26), cLine);
+  for (const auto& button : TouchControls::toolbarButtons) {
+    const auto& r = button.rect;
+    const int cx = sx(r.x + r.w / 2), cy = sy(r.y + r.h / 2);
+    const bool primary = button.action == Action::TogglePlay;
+    const uint16_t paper = primary ? blend565(cAccent, rail, 40) : rail;
+    if (primary) lcd.fillRoundRect(cx - sx(24), cy - sy(21), sx(48), sy(42), ss(14), paper);
+    drawTouchIcon(lcd, buttonIcon(button.action, playing, false), cx, cy, primary ? cAccent : cText, paper);
+  }
+}
+
+static void drawVolumeButton(const TouchControls::Button& button, bool muted) {
+  const auto& r = button.rect;
+  const int cx = sx(r.x + r.w / 2), cy = sy(r.y + r.h / 2);
+  const bool step = button.action == Action::Quieter || button.action == Action::Louder;
+  const auto paper = step ? cPanelAlt : volumeScreenBg();
+  if (step) {
+    lcd.fillRoundRect(cx - sx(30), cy - sy(22), sx(60), sy(44), ss(15), paper);
+    lcd.drawRoundRect(cx - sx(30), cy - sy(22), sx(60), sy(44), ss(15), cLine);
+  }
+  drawTouchIcon(lcd, buttonIcon(button.action, false, muted), cx, cy,
+                step || (button.action == Action::Mute && !muted) ? cText : cAccent, paper, button.action == Action::Back);
+}
+
+static void drawTouchVolumeControls(bool muted) {
+  for (const auto& button : TouchControls::volumeButtons) drawVolumeButton(button, muted);
+  setUiFont(1);
+  drawUiText(I18n::current().TOUCH_DRAG_VOLUME, SCREEN_W / 2, sy(116),
+             *currentUiFont, cMuted, volumeScreenBg(), middle_center);
+}
+
+static void paintFooterVolume(const DisplayModel& m, uint8_t level, int mix) {
+  using FooterVolume::interpolate;
+  const VuLayout live = currentVuLayout();
+  const bool audio = audioFooterMode() && (m.playing || vuBarsHaveSignal());
+  const bool volumeBase = footerMode() == DisplayFooterMode::Volume;
+  const int axis = VU_SYMMETRIC_CENTER_Y, maxH = VU_SYMMETRIC_MAX_H;
+  const int volumeX = sx(TouchControls::footerVolumeValue.x - 8) - live.meterW;
+  const uint32_t units = volumeMeterFillUnits(level);
+  const uint32_t previousUnits = volumeMeterFillUnits(paintedVolumeLevel < 0 ? level : paintedVolumeLevel);
+  const bool levelOnly = mix == 255 && paintedVolumeMix == 255;
+  struct Column { int x, top, height, ghost; bool changed; };
+  Column columns[VU_BAR_COUNT];
+  for (int i = 0; i < VU_BAR_COUNT; ++i) {
+    const int index = FooterVolume::liveIndex(i, VU_BAR_COUNT, audio && live.classic);
+    const int filled = volumeFooterHeight(i, maxH, units);
+    const int source = audio ? min<int>(vuBars[index], live.maxH) : (volumeBase ? filled : 0);
+    const int fromAxis = audio ? live.axisY : axis;
+    const bool twoSided = !audio || live.symmetric || live.classic;
+    const int sourceHeight = source && twoSided ? 2 * source + 1 : source;
+    const int ghost = volumeMeterGhostHeight(i, maxH);
+    const int fromX = audio ? vuBarXInLayout(live, index) : live.meterX + i * (VU_BAR_W + VU_BAR_GAP);
+    columns[i] = {interpolate(fromX, volumeX + i * (VU_BAR_W + VU_BAR_GAP), mix),
+                  interpolate(fromAxis - source, axis - filled, mix),
+                  interpolate(sourceHeight, filled ? 2 * filled + 1 : 0, mix),
+                  volumeBase ? ghost : interpolate(0, ghost, mix),
+                  !levelOnly || filled != volumeFooterHeight(i, maxH, previousUnits)};
+  }
+
+  const LcdFont& digits = COMPACT_LCD ? kLcdFontMedium : kLcdFontArtist;
+  const String value(level);
+  const int signX = sx(468) - uiTextWidth("%", kLcdFontSmall);
+  const int valueX = signX - sx(3) - uiTextWidth(value, digits);
+  GlyphInfo zero, sign;
+  findGlyph(digits, '0', zero);
+  findGlyph(kLcdFontSmall, '%', sign);
+  const int baseline = axis - FOOTER_REGION_Y + (zero.height + 1) / 2;
+  const uint16_t paper = playerSurfaceColorAtY(axis);
+  const uint16_t digitsColor = blend565(cText, paper, mix), unitColor = blend565(cMuted, paper, mix);
+  const uint16_t ghostColor = blend565(cLine, cBg, 118);
+  const uint16_t axisColor = blend565(blend565(cLine, cBg, 150), paper, 255 - mix);
+
+  // Compose and transfer final pixels a strip at a time. This also covers
+  // the old bar positions and fits touch boards without spare sprite PSRAM.
+  constexpr int stripW = 32;
+  alignas(4) static uint16_t pixels[stripW * FOOTER_REGION_H];
+  uint16_t background[FOOTER_REGION_H];
+  for (int row = 0; row < FOOTER_REGION_H; ++row) {
+    const uint16_t color = playerSurfaceColorAtY(FOOTER_REGION_Y + row);
+    background[row] = (color << 8) | (color >> 8);
+  }
+  lgfx::LGFX_Sprite strip(&lcd);
+  strip.setBuffer(pixels, stripW, FOOTER_REGION_H, 16);
+  lcd.startWrite();
+  for (int left = 0; left < SCREEN_W; left += stripW) {
+    const int right = left + stripW;
+    if (levelOnly && right <= sx(TouchControls::footerVolumeValue.x)) {
+      bool dirty = false;
+      for (const Column& bar : columns)
+        dirty |= bar.changed && bar.x < right && bar.x + VU_BAR_W > left;
+      if (!dirty) continue;
+    }
+    for (int row = 0; row < FOOTER_REGION_H; ++row)
+      std::fill_n(pixels + row * stripW, stripW, background[row]);
+    if (audio && !live.classic && mix < 255)
+      strip.drawFastHLine(live.meterX - left, live.axisY - FOOTER_REGION_Y, live.meterW, axisColor);
+    for (const Column& bar : columns) {
+      if (bar.x >= right || bar.x + VU_BAR_W <= left) continue;
+      if (bar.ghost) strip.fillRoundRect(bar.x - left, axis - FOOTER_REGION_Y - bar.ghost,
+                                         VU_BAR_W, 2 * bar.ghost + 1, 3, ghostColor);
+      if (bar.height) strip.fillRoundRect(bar.x - left, bar.top - FOOTER_REGION_Y,
+                                          VU_BAR_W, bar.height, 3, cAccent);
+    }
+    if (mix && right > valueX && left < sx(468)) {
+      drawUiTextOnSprite(strip, value, valueX - left, baseline - zero.height - zero.yOffset,
+                         digits, digitsColor, paper, stripW, FOOTER_REGION_H);
+      drawUiTextOnSprite(strip, "%", signX - left, baseline - sign.height - sign.yOffset,
+                         kLcdFontSmall, unitColor, paper, stripW, FOOTER_REGION_H);
+    }
+    strip.pushSprite(left, FOOTER_REGION_Y);
+  }
+  lcd.endWrite();
+}
+
+static void renderInlineVolume(const DisplayModel& m) {
+  if (!footerVolume.active || playerLayout.active() || playerLayout.position != 0) return;
+  const int mix = footerVolume.frame(millis());
+  if (!footerVolume.active) {
+    paintedVolumeMix = -1;
+    if (audioFooterMode()) {
+      // Hand the last composited frame to the normal incremental renderer.
+      // Its very next column update uses the live envelope with no clear.
+      paintFooterVolume(m, m.volume, 0);
+      if (m.playing || vuBarsHaveSignal()) {
+        std::copy_n(vuBars, VU_BAR_COUNT, renderedVuBars);
+        rememberVuLayout(currentVuLayout());
+      } else resetRenderedVuMeter();
+    } else if (footerMode() != DisplayFooterMode::Off) {
+      drawFooterRegion(m);
+    }
+    // Off grows back through renderPlayerLayout on the following tick.
+    return;
+  }
+  uint8_t level = m.volume;
+  if (!PlayerState::instance().tryVolume(level) && paintedVolumeMix >= 0) level = paintedVolumeLevel;
+  if (mix == paintedVolumeMix && level == paintedVolumeLevel) return;
+  paintFooterVolume(m, level, mix);
+  paintedVolumeMix = mix;
+  paintedVolumeLevel = level;
+}
+
+static void drawTouchSettings() {
+  using namespace TouchSettings;
+  const auto& t = I18n::current();
+  const int footer = selectedFooter(), theme = selectedTheme();
+  const bool main = touchPage == View::Settings, palette = touchPage == View::ThemeChoices;
+  const char* title = main ? t.TOUCH_SETTINGS : palette ? t.TOUCH_THEME : t.TOUCH_FOOTER;
+  lcd.fillScreen(cBg);
+  drawTouchIcon(lcd, TouchIcons::Chevron, sx(36), sy(31), cAccent, cBg, true);
+  setUiFont(FONT_MEDIUM);
+  drawUiText(title, sx(76), sy(31), *currentUiFont, cText, cBg, middle_left);
+  if (settingsSaveError) {
+    setUiFont(FONT_SMALL);
+    drawUiText(t.TOUCH_SAVE_FAILED, sx(462), sy(31), *currentUiFont, cAccent, cBg, middle_right);
+  }
+  settingsRevision = AppConfig::instance().revision();
+  if (main) {
+    const bool led = ledAvailable(), enabled = AppConfig::instance().frontLedEnabled;
+    for (const auto& button : TouchControls::settingsRows) {
+      const auto& r = button.rect;
+      const int cy = sy(r.y + r.h / 2);
+      const bool isFooter = button.action == Action::FooterChoices;
+      const bool isLed = button.action == Action::ToggleLed;
+      const char* name = isFooter ? t.TOUCH_FOOTER : isLed ? t.TOUCH_LED : t.TOUCH_THEME;
+      const char* value = isFooter ? (footer >= 0 ? t.*footers[footer].label : "") :
+          isLed ? (!led ? t.TOUCH_LED_MISSING : enabled ? t.TOUCH_ON : t.TOUCH_OFF) :
+          (theme >= 0 ? t.*themes[theme].label : "");
+      lcd.fillRoundRect(sx(r.x), sy(r.y), sx(r.w), sy(r.h), ss(12), cPanelAlt);
+      if (isFooter || isLed) drawTouchIcon(lcd, isLed ? TouchIcons::Bulb : TouchIcons::Meter, sx(50), cy,
+                                            isLed && !led ? cMuted : cAccent, cPanelAlt);
+      else lcd.fillCircle(sx(50), cy, ss(10), cAccent);
+      setUiFont(FONT_MEDIUM);
+      drawUiText(name, sx(82), cy, *currentUiFont, isLed && !led ? cMuted : cText, cPanelAlt, middle_left);
+      setUiFont(FONT_MEDIUM);
+      if (uiTextWidth(value, *currentUiFont) > sx(172)) setUiFont(FONT_SMALL);
+      drawUiText(fitText(value, sx(172)), sx(isLed ? 382 : 407), cy, *currentUiFont,
+                 blend565(cText, cMuted, 76), cPanelAlt, middle_right);
+      if (!isLed) drawTouchIcon(lcd, TouchIcons::Chevron, sx(434), cy, cMuted, cPanelAlt);
+      else if (led) {
+        lcd.fillRoundRect(sx(399), cy - sy(11), sx(44), sy(22), ss(11), enabled ? cAccent : cLine);
+        lcd.fillCircle(sx(enabled ? 432 : 410), cy, ss(8), enabled ? cBg : cText);
+      }
+    }
+    return;
+  }
+  const int count = palette ? std::size(themes) : std::size(footers);
+  for (int i = 0; i < count; ++i) {
+    const auto r = TouchControls::choiceRect(touchPage, i);
+    const int cy = sy(r.y + r.h / 2);
+    const bool selected = i == (palette ? theme : footer);
+    const auto paper = selected ? blend565(cAccent, cPanelAlt, 32) : cPanelAlt;
+    lcd.fillRoundRect(sx(r.x), sy(r.y), sx(r.w), sy(r.h), ss(10), paper);
+    if (palette) {
+      const auto rgb = themeAccentRgb(themes[i].key);
+      lcd.fillCircle(sx(r.x + 24), cy, ss(10), lcd.color565(rgb.r, rgb.g, rgb.b));
+      lcd.drawCircle(sx(r.x + 24), cy, ss(10), cMuted);
+    }
+    const char* label = palette ? t.*themes[i].label : t.*footers[i].label;
+    const int inset = palette ? 47 : 14;
+    const int space = sx(r.w - inset - (selected ? 28 : 12));
+    setUiFont(FONT_MEDIUM);
+    if (uiTextWidth(label, *currentUiFont) > space) setUiFont(FONT_SMALL);
+    drawUiText(fitText(label, space), sx(r.x + inset), cy, *currentUiFont, cText, paper, middle_left);
+    if (selected) drawTouchIcon(lcd, TouchIcons::Check, sx(r.x + r.w - 15), cy, cAccent, paper);
+  }
+}
+#endif
 
 static void drawVolumeScreenValue(uint8_t volume) {
   const uint16_t bg = volumeScreenBg();
-  lcd.fillRect(0, VOLUME_VALUE_Y - sy(30), SCREEN_W, sy(62), bg);
+  // The number fits in the middle; touch buttons can occupy the outer edges.
+  lcd.fillRect(sx(100), VOLUME_VALUE_Y - sy(30), SCREEN_W - sx(200), sy(62), bg);
 
   setBaseFont();
   lcd.setFont(&fonts::Font7);
@@ -3343,16 +3682,25 @@ static bool displayModelsDifferForPlaybackInteraction(const DisplayModel& a, con
 
 void Display::renderVolumePopupFrame(bool forceFull) {
   unsigned long now = millis();
-  if (stationPickerActive || !volumePopupUntil || now >= volumePopupUntil) return;
+  if (stationPickerActive || !isVolumeScreenActive()) return;
 
   bool full = forceFull || !volumePopupDrawn;
   if (!full && now - lastVolumePopupDrawMs < 40) return;
 
   if (full) {
     drawVolumePopupModern(popupVolume, lastModel.playing);
+#if HAS_TOUCH
+    if (touchVolumeOpen) drawTouchVolumeControls(popupVolume == 0);
+#endif
     volumePopupDrawn = true;
   } else {
     drawVolumePopupModernValueOnly(popupVolume, lastModel.playing, renderedPopupVolume != popupVolume);
+#if HAS_TOUCH
+    if (touchVolumeOpen && ((renderedPopupVolume == 0) != (popupVolume == 0))) {
+      for (const auto& button : TouchControls::volumeButtons)
+        if (button.action == Action::Mute) drawVolumeButton(button, popupVolume == 0);
+    }
+#endif
   }
 
   renderedPopupVolume = popupVolume;
@@ -3361,6 +3709,7 @@ void Display::renderVolumePopupFrame(bool forceFull) {
 }
 
 void Display::dismissVolumePopupNow() {
+  touchVolumeOpen = false;
   volumePopupUntil = 0;
   volumePopupDrawn = false;
   volumePopupDirty = false;
@@ -3936,6 +4285,9 @@ void Display::taskLoop() {
 
 void Display::begin() {
   lcd.init();
+#if HAS_TOUCH
+  touchReady = TouchPanel::begin();
+#endif
   lcd.setRotation(DISPLAY_ROTATION);
   lcd.setColorDepth(16);
   lcd.invertDisplay(false);
@@ -4035,7 +4387,8 @@ void Display::applyConfigNow() {
   const bool idle = !lastModel.playing && config.displayIdleEnabled &&
       lastActivityMs > 0 &&
       millis() - lastActivityMs >= static_cast<unsigned long>(config.displayIdleSeconds) * 1000UL;
-  const bool canShowIdle = idle && !lastModel.apMode && !stationPickerActive && !isVolumeScreenActive();
+  const bool canShowIdle = idle && !lastModel.apMode && !touchSettingsOpen() && !stationPickerActive && !isVolumeScreenActive();
+  touchStandby = canShowIdle;
   const bool clockRequested = canShowIdle && config.displayClockEnabled;
   const bool offRequested = canShowIdle && !clockRequested && config.displayIdleBlank;
   const bool waking = panelSleeping && !offRequested;
@@ -4107,6 +4460,7 @@ void Display::applyConfigNow() {
                        !clockRequested &&
                        !idleBlanked &&
                        !lastModel.apMode &&
+                       !touchSettingsOpen() &&
                        !stationPickerActive &&
                        !volumePopupUntil;
   if (!guardEligible) {
@@ -4133,7 +4487,8 @@ void Display::applyConfigNow() {
 }
 
 bool Display::isVolumeScreenActive() const {
-  return volumePopupUntil && millis() < volumePopupUntil;
+  const uint32_t deadline = volumePopupUntil.load();
+  return deadline && static_cast<int32_t>(deadline - millis()) > 0;
 }
 
 void Display::render(const DisplayModel& m) {
@@ -4170,26 +4525,26 @@ void Display::renderNow(const DisplayModel& m) {
   bool hadRenderedModel = hasRenderedModel;
   bool volumeChanged = m.volume != previous.volume;
   bool playbackChanged = displayModelsDifferForPlaybackInteraction(previous, m);
-  bool dismissVolumePopup = hasRenderedModel &&
-                            volumePopupUntil &&
-                            millis() < volumePopupUntil &&
-                            playbackChanged;
+  bool inlineVolume = !isVolumeScreenActive() && (m.volumeFromPlayerSwipe || playerVolumeDragging());
+  bool dismissSettings = touchSettingsOpen() && (playbackChanged || (volumeChanged && !inlineVolume));
+  if (dismissSettings) closeTouchSettings();
+  bool dismissVolumePopup = hasRenderedModel && isVolumeScreenActive() && playbackChanged;
 
   if (dismissVolumePopup) {
     dismissVolumePopupNow();
   }
 
-  if (hasRenderedModel && !m.apMode && volumeChanged && !playbackChanged) {
+  if (hasRenderedModel && !m.apMode && volumeChanged && !playbackChanged && !inlineVolume) {
     volumeMeterSweepDirection = m.volume < previous.volume ? -1 : 1;
     popupVolume = m.volume;
-    volumePopupUntil = millis() + VOLUME_SCREEN_MS;
+    volumePopupUntil = millis() + (touchVolumeOpen ? TOUCH_TIMEOUT_MS : VOLUME_SCREEN_MS);
     volumePopupDirty = true;
     notifyActivityNow();
   }
   lastModel = m;
   hasRenderedModel = true;
 
-  if (dismissVolumePopup) {
+  if (dismissVolumePopup || dismissSettings) {
     renderCurrent();
     finishRender(true);
     return;
@@ -4251,7 +4606,13 @@ void Display::renderCurrent() {
     return;
   }
 
-  if (volumePopupUntil && millis() < volumePopupUntil) {
+#if HAS_TOUCH
+  if (touchSettingsOpen()) {
+    drawTouchSettings();
+    return;
+  }
+#endif
+  if (isVolumeScreenActive()) {
     renderVolumePopupFrame(true);
     return;
   }
@@ -4266,7 +4627,7 @@ void Display::renderCurrent() {
 }
 
 void Display::renderPartial(const DisplayModel& previous, bool footerModeChanged) {
-  if (idleBlanked || idleClockActive) return;
+  if (idleBlanked || idleClockActive || touchSettingsOpen()) return;
 
   const DisplayModel& m = lastModel;
 
@@ -4295,7 +4656,7 @@ void Display::renderPartial(const DisplayModel& previous, bool footerModeChanged
                      previous.streamConnectionState != m.streamConnectionState ||
                      previous.streamConnectFailures != m.streamConnectFailures;
   bool volumeChanged = previous.volume != m.volume;
-  bool popupActive = volumePopupUntil && millis() < volumePopupUntil;
+  bool popupActive = isVolumeScreenActive();
   if (popupActive) {
     renderVolumePopupFrame(false);
     return;
@@ -4303,7 +4664,7 @@ void Display::renderPartial(const DisplayModel& previous, bool footerModeChanged
 
   DisplayFooterMode currentFooterMode = footerMode();
   bool footerChanged = footerModeChanged ||
-                       (audioFooterMode() && previous.playing != m.playing) ||
+                       ((audioFooterMode() || currentFooterMode == DisplayFooterMode::Controls) && previous.playing != m.playing) ||
                        (currentFooterMode == DisplayFooterMode::Station && previous.station != m.station) ||
                        (currentFooterMode == DisplayFooterMode::Volume && volumeChanged && !popupActive);
 
@@ -4428,6 +4789,158 @@ void Display::renderStationPickerMarqueeFrame() {
   drawStationPickerMarqueeText(row, stationName, stationPickerMarqueeOffset);
 }
 
+void Display::pollTouch() {
+#if HAS_TOUCH
+  if (!touchReady) return;
+  const uint32_t now = millis();
+  static uint32_t lastPoll = 0;
+  if (now - lastPoll < 16) return;
+  lastPoll = now;
+
+  auto& config = AppConfig::instance();
+  const auto saved = TouchSettings::takeResult();
+  const uint8_t baseKey = footerKeyFor(config.displayFooterModeId);
+  if (temporaryToolbar && toolbarBaseKey != baseKey) temporaryToolbar = false;
+  if (saved == TouchSettings::Save::Saved && submittedPage == View::FooterChoices && touchPage == submittedPage) {
+    closeTouchSettings();
+    // Return at the size visible when settings opened, then let the existing
+    // player animation grow the artwork if the new choice is Off.
+    temporaryToolbar = config.displayFooterModeId == DisplayFooterMode::Off;
+    renderCurrent();
+    temporaryToolbar = false;
+  } else if (touchSettingsOpen() && (saved == TouchSettings::Save::Failed ||
+             saved == TouchSettings::Save::Saved || settingsRevision != config.revision())) {
+    settingsSaveError = saved == TouchSettings::Save::Failed;
+    drawTouchSettings();
+  }
+
+  TouchControls::Target target;
+  if (!hasRenderedModel || lastModel.apMode) target.view = View::Disabled;
+  else if (touchStandby || idleBlanked || idleClockActive || idleGuardBlanked || panelSleeping) target.view = View::Standby;
+  else if (stationPickerActive) target.view = View::Stations;
+  else if (isVolumeScreenActive()) target.view = touchVolumeOpen ? View::Volume : View::VolumeFeedback;
+  else if (touchSettingsOpen()) target.view = touchPage;
+  else if (footerVolume.active) target.view = playerVolumeDragging() ? gesture.start.view : View::InlineVolume;
+  else if (playerLayout.active() && playerLayout.target == ART_GROWTH && footerMode() == DisplayFooterMode::Off)
+    target.view = View::Player;
+  else if (playerLayout.active() || lastFooterMode != footerRenderKey()) target.view = View::Disabled;
+  else target.view = footerMode() == DisplayFooterMode::Controls ? View::Toolbar : View::Player;
+
+  const auto sample = TouchPanel::read();
+  const int x = sample.x * 480 / SCREEN_W;
+  const int y = sample.y * 320 / SCREEN_H;
+  target.action = TouchControls::target(target.view, x, y);
+  if (target.view == View::Player && playerLayout.active()) target.action = Action::None;
+  const bool onPlayer = target.view == View::Player || target.view == View::Toolbar || target.view == View::InlineVolume;
+  if (target.view == View::InlineVolume && paintedVolumeMix >= 128 && TouchControls::footerVolumeValue.contains(x, y))
+    target.action = Action::Volume;
+  if (target.view == View::Toolbar && target.action == Action::Dismiss && !temporaryToolbar) target.action = Action::None;
+  if (touchSettingsOpen()) {
+    target.revision = config.revision();
+    if (target.action == Action::SelectChoice) target.item = TouchControls::choiceAt(touchPage, x, y);
+    if (target.action == Action::ToggleLed) {
+      if (TouchSettings::ledAvailable()) target.item = !config.frontLedEnabled;
+      else target.action = Action::None;
+    }
+  }
+  auto& stations = StationManager::instance();
+  if (target.view == View::Stations && (gesture.down || sample.contact == TouchPanel::Contact::Single)) {
+    target.request = pickerActiveSerial;
+    target.revision = pickerRenderedRevision;
+    const bool touchingBack = x < 72 && sample.y < PICKER_ROW_Y;
+    const bool backGesture = gesture.down ? gesture.start.action == Action::Back : touchingBack;
+    if (pickerSelectionPending() || (!backGesture && target.revision != stations.revision())) {
+      target.view = View::Disabled;
+    } else if (touchingBack) {
+      target.action = Action::Back;
+    } else if (sample.y >= PICKER_ROW_Y && sample.y < PICKER_ROW_Y + PICKER_VIEWPORT_H) {
+      target.action = Action::StationRow;
+      if (sample.x >= PICKER_ROW_X && sample.x < PICKER_ROW_X + PICKER_ROW_W && stationPickerWindowStart >= 0)
+        stations.stationIdAtIndex(stationPickerWindowStart + (sample.y - PICKER_ROW_Y) / PICKER_ROW_H, target.item);
+    }
+  }
+
+  auto command = gesture.update(sample.contact, target, sample.id, x, y);
+  if (playerVolumeDragging() || (onPlayer && footerVolume.active && gesture.down &&
+      !gesture.consumed && gesture.start.action == Action::Volume)) {
+    footerVolume.touch(now);
+  } else if (!onPlayer) {
+    footerVolume = {};
+    paintedVolumeMix = -1;
+  }
+  if (gesture.down && !gesture.consumed && target.view != View::Disabled) {
+    lastActivityMs = touchActivityMs = now;
+    if (touchVolumeOpen) volumePopupUntil = now + TOUCH_TIMEOUT_MS;
+  }
+  // The user can spend as long as needed on stations or volume, then return
+  // to the toolbar that opened the page with a fresh inactivity interval.
+  if (stationPickerActive || isVolumeScreenActive()) touchActivityMs = now;
+  switch (command.action) {
+    case Action::None: break;
+    case Action::Wake: notifyActivityNow(); break;
+    case Action::Reveal:
+    case Action::Dismiss:
+      temporaryToolbar = command.action == Action::Reveal;
+      toolbarBaseKey = baseKey;
+      touchActivityMs = now;
+      break;
+    case Action::Settings:
+    case Action::FooterChoices:
+    case Action::ThemeChoices:
+      touchPage = command.action == Action::Settings ? View::Settings :
+                  command.action == Action::FooterChoices ? View::FooterChoices : View::ThemeChoices;
+      settingsSaveError = false;
+      drawTouchSettings();
+      break;
+    case Action::SelectChoice:
+      if (TouchSettings::submit(touchPage == View::FooterChoices ? TouchSettings::Field::Footer : TouchSettings::Field::Theme, command.value))
+        submittedPage = touchPage;
+      break;
+    case Action::ToggleLed:
+      if (TouchSettings::submit(TouchSettings::Field::Led, command.value)) submittedPage = touchPage;
+      break;
+    case Action::Volume:
+      footerVolume = {};
+      paintedVolumeMix = -1;
+      touchVolumeOpen = true;
+      popupVolume = lastModel.volume;
+      volumePopupUntil = now + TOUCH_TIMEOUT_MS;
+      renderCurrent();
+      break;
+    case Action::Back:
+      if (target.view == View::Stations) InputController::instance().postTouch(command);
+      else if (target.view == View::ThemeChoices || target.view == View::FooterChoices) {
+        touchPage = View::Settings;
+        settingsSaveError = false;
+        drawTouchSettings();
+      } else {
+        closeTouchSettings();
+        dismissVolumePopupNow();
+        renderCurrent();
+      }
+      break;
+    case Action::Browse: {
+      const int count = stations.count();
+      int next = stationPickerWindowStart + (command.value > 0 ? 2 * PICKER_VISIBLE_ROWS - 1 : -PICKER_VISIBLE_ROWS);
+      if (count && stations.stationIdAtIndex(constrain(next, 0, count - 1), command.value))
+        InputController::instance().postTouch(command);
+      break;
+    }
+    default:
+      if (InputController::instance().postTouch(command) && (command.action == Action::VolumeDrag || command.action == Action::PlayerVolume))
+        gesture.sentSteps += command.value;
+      break;
+  }
+  const uint32_t inactiveMs = millis() - touchActivityMs;
+  if (touchSettingsOpen() && inactiveMs >= 30000 && saved != TouchSettings::Save::Pending) {
+    closeTouchSettings();
+    renderCurrent();
+  } else if (temporaryToolbar && !touchSettingsOpen() && inactiveMs >= TOUCH_TIMEOUT_MS) {
+    temporaryToolbar = false;
+  }
+#endif
+}
+
 void Display::tickNow() {
   if (bootActive) {
     setSpectrumDisplayVisibility(false);
@@ -4461,6 +4974,12 @@ void Display::tickNow() {
     return;
   }
 
+  pollTouch();
+  if (touchSettingsOpen()) {
+    setSpectrumDisplayVisibility(false);
+    applyConfigNow();
+    return;
+  }
   if (idleGuardBlanked) {
     setSpectrumDisplayVisibility(false);
     unsigned long now = millis();
@@ -4485,7 +5004,7 @@ void Display::tickNow() {
   renderDateTimeFooterFrame(false);
   renderStationPickerMarqueeFrame();
 
-  bool popupExpired = volumePopupUntil && millis() >= volumePopupUntil;
+  bool popupExpired = volumePopupUntil && !isVolumeScreenActive();
   if (popupExpired) {
     dismissVolumePopupNow();
     volumeRestoreInProgress = true;
@@ -4493,6 +5012,10 @@ void Display::tickNow() {
     volumeRestoreInProgress = false;
   }
   renderVolumePopupFrame(false);
+#if HAS_TOUCH
+  if (hasRenderedModel && !idleBlanked && !idleClockActive && !lastModel.apMode && !stationPickerActive && !isVolumeScreenActive())
+    renderInlineVolume(lastModel);
+#endif
   applyConfigNow();
 }
 
@@ -4500,7 +5023,7 @@ void Display::renderFooterConfigFrame() {
   const uint8_t desiredFooter = footerRenderKey();
   if (!hasRenderedModel || bootActive ||
       idleBlanked || idleClockActive || idleGuardBlanked || lastModel.apMode ||
-      stationPickerActive || (volumePopupUntil && millis() < volumePopupUntil)) {
+      stationPickerActive || isVolumeScreenActive()) {
     if (playerSlide.running) {
       playerSlide.running = false;
       playerLayout.snap(playerLayout.position);
@@ -4553,12 +5076,15 @@ bool Display::renderPlayerLayout(uint8_t footerKey) {
 }
 
 void Display::renderDateTimeFooterFrame(bool force) {
+#if HAS_TOUCH
+  if (footerVolume.active) return;
+#endif
   if (!hasRenderedModel || playerLayout.active() || playerLayout.position != 0 ||
       idleBlanked ||
       idleClockActive ||
       lastModel.apMode ||
       stationPickerActive ||
-      (volumePopupUntil && millis() < volumePopupUntil) ||
+      isVolumeScreenActive() ||
       footerMode() != DisplayFooterMode::DateTime) {
     return;
   }
@@ -4641,6 +5167,8 @@ void Display::publishStationPickerPresentation() {
 
 void Display::showStationPickerNow(int selectedStationId, uint32_t request) {
   if (pickerRequestSerial.load(std::memory_order_acquire) != request) return;
+  closeTouchSettings();
+  if (touchVolumeOpen) dismissVolumePopupNow();
   bool wasActive = stationPickerActive;
   bool selectionChanged = !stationPickerActive || stationPickerSelectedId != selectedStationId;
   pickerActiveSerial = request;
@@ -4679,7 +5207,9 @@ void Display::hideStationPicker() {
     return;
   }
 
-  if (xSemaphoreTake(pendingMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+  // Closing releases input ownership, so retain the request across contention
+  // with the display task's short model copy.
+  if (xSemaphoreTake(pendingMutex, portMAX_DELAY) == pdTRUE) {
     pendingActivity = true;
     pendingPickerAction = 2;
     pendingPickerStationId = -1;
@@ -4742,12 +5272,12 @@ void Display::refreshArtwork() {
 }
 
 void Display::refreshArtworkNow() {
-  if (!hasRenderedModel ||
+  if (!hasRenderedModel || touchSettingsOpen() ||
       idleBlanked ||
       idleClockActive ||
       lastModel.apMode ||
       stationPickerActive ||
-      (volumePopupUntil && millis() < volumePopupUntil)) {
+      isVolumeScreenActive()) {
     deferredArtworkRefresh = true;
     return;
   }

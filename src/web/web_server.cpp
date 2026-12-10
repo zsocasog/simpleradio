@@ -36,6 +36,7 @@
 #include <new>
 #include "../display/display.h"
 #include "../display/display_presenter.h"
+#include "../input/touch_settings.h"
 #include "../i18n/i18n.h"
 #include "../led/status_led.h"
 #include "../config/version.h"
@@ -656,6 +657,7 @@ static String hardwareCapabilitiesJson() {
   JsonDocument doc(&jsonAllocator);
   doc["schemaVersion"] = 1;
   doc["transientPlayerControls"] = true;
+  doc["touchControls"] = Display::touchAvailable();
   doc["encoderCount"] = HardwareCapabilities::encoderCount;
 
   JsonObject encoder1 = doc["encoder1"].to<JsonObject>();
@@ -2158,6 +2160,9 @@ static void queueStationImage(AsyncWebServerRequest* request) {
 
 void webServerLoop() {
   processSettingsSave();
+#if HAS_TOUCH
+  if (TouchSettings::service(!otaUploadActive && !rebootPending)) requestDisplayConfigRefresh();
+#endif
   static uint32_t sentConfigRevision = 0;
   const uint32_t configRevision = AppConfig::instance().revision();
   if (ws.count() && configRevision != sentConfigRevision) {

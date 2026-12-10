@@ -64,7 +64,7 @@ function lcd() {
     displayIdleBrightness:77,brightness:255,autoBrightness:false,displayInvert:false,themeAccent:'amber',themeCustomColor:'',displayClockStyleId:'digital'};
   const c=vm.createContext({configRef:config,now:200000,millis:()=>c.now,
     lastModel:{playing:false,apMode:false},lastActivityMs:1000,stationPickerActive:false,
-    volumePopupUntil:0,isVolumeScreenActive:()=>false,panelSleeping:false,idleBlanked:false,idleClockActive:false,
+    touchSettingsOpen:()=>false,touchStandby:false,volumePopupUntil:0,isVolumeScreenActive:()=>false,panelSleeping:false,idleBlanked:false,idleClockActive:false,
     idleGuardBlanked:false,idleGuardLastMs:0,idleGuardRestoreMs:0,IDLE_LCD_GUARD_MS:600000,IDLE_LCD_GUARD_BLACK_MS:450,
     lastBrightness:-1,lastInvert:false,lastThemeAccent:'amber',lastThemeCustomColor:'',lastLanguage:'hu',lastClockStamp:-1,
     lastClockStyle:'',hasRenderedModel:true,TFT_BLACK:0,TFT_BL:14,

@@ -105,6 +105,7 @@ static DisplayFooterMode parseFooterMode(const String& value) {
   if (value == "station") return DisplayFooterMode::Station;
   if (value == "datetime") return DisplayFooterMode::DateTime;
   if (value == "spectrum") return DisplayFooterMode::Spectrum;
+  if (value == "controls") return DisplayFooterMode::Controls;
   return DisplayFooterMode::Vu;
 }
 
@@ -536,7 +537,7 @@ bool AppConfig::applyJson(const JsonDocument& doc) {
     displayFooterMode = doc["displayFooterMode"].as<String>();
     if (displayFooterMode != "volume" && displayFooterMode != "off" &&
         displayFooterMode != "station" && displayFooterMode != "datetime" &&
-        displayFooterMode != "vu" && displayFooterMode != "spectrum") {
+        displayFooterMode != "vu" && displayFooterMode != "spectrum" && displayFooterMode != "controls") {
       displayFooterMode = "volume";
     }
     displayFooterModeId = parseFooterMode(displayFooterMode);

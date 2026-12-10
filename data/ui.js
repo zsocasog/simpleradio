@@ -986,15 +986,16 @@
   U.updateLayoutPreview = () => {
     if (!U.ready) return;
     const state = U.lastPlayer || {};
-    const mode = id("displayFooterMode").value, style = id("displayVuStyle").value;
+    const savedMode = id("displayFooterMode").value, style = id("displayVuStyle").value;
+    const mode = savedMode === "controls" && id("displayFooterControls").disabled ? "spectrum" : savedMode;
     const source = id("displayArtworkMode").value, invert = id("displayInvert").checked;
     const cover = id("webCoverArt");
     const title = id("current-station").textContent || state.station || "SimpleRadio";
     const artist = id("playerArtist").textContent || id("meta").textContent;
     const volume = numberValue("volume", state.volume || 0);
-    const label = [id("displayFooterMode").selectedOptions[0]?.textContent,
+    const label = [mode !== savedMode ? tr("display.footer.spectrum", "Spektrum (24 sáv, FFT)") : id("displayFooterMode").selectedOptions[0]?.textContent,
       mode === "vu" ? id("displayVuStyle").selectedOptions[0]?.textContent : ""].filter(Boolean).join(" · ");
-    const key = JSON.stringify([mode, style, source, invert, cover.style.backgroundImage, title, artist, volume, label]);
+    const key = JSON.stringify([mode, style, source, invert, cover.style.backgroundImage, title, artist, volume, label, mode === "controls" && state.playing]);
     if (U.layoutPreviewKey === key) return;
     U.layoutPreviewKey = key;
     id("layoutPreviewScreen").classList.toggle("is-inverted", invert);
@@ -1034,6 +1035,13 @@
         if (classic && distance >= (i < 12 ? 8 : 9)) continue;
         drawing += rect(51 + i * 16, axis - height, 9, symmetric ? height * 2 + 1 : height);
       }
+    } else if (mode === "controls") {
+      drawing = '<rect x="12" y="254" width="456" height="56" rx="20" fill="var(--rail)" stroke="var(--line)"/>' +
+        '<rect x="102" y="261" width="48" height="42" rx="14" fill="var(--accent)" opacity=".16"/>' +
+        rect(240, 269, 1, 26, "var(--line)", 0);
+      ["player-skip-back", state.playing ? "player-stop" : "player-play", "player-skip-forward", "list", "volume", "settings"].forEach((name, i) => {
+        drawing += `<use href="${esc("icons.svg" + assetQuery + "#" + name)}" x="${36 + i * 76}" y="268" width="28" height="28" color="${i === 1 ? "var(--accent)" : "var(--text)"}"/>`;
+      });
     } else if (mode === "volume") {
       const fillUnits = Math.floor((volume * 24 * 256 + 50) / 100);
       signatureShape.forEach((shape, i) => {

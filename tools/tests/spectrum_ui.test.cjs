@@ -31,6 +31,17 @@ test("spectrum hides the VU style control", () => {
   assert.deepEqual(visibility("spectrum"), { displayVuStyleField: true });
 });
 
+test("the controls option follows touch detection and preserves a saved choice after a display swap", () => {
+  for (const [available, mode, hidden] of [[true, "off", false], [false, "off", true], [false, "controls", false]]) {
+    const option = {}, select = { value: mode };
+    vm.runInNewContext(sync + "\nsyncDisplayFooterMode();", {
+      hardwareCapabilities: {touchControls: available},
+      $: id => ({displayFooterMode:select, displayFooterControls:option})[id]
+    });
+    assert.equal(option.disabled, !available); assert.equal(option.hidden, hidden); assert.equal(select.value,mode);
+  }
+});
+
 test("existing VU controls stay visible", () => {
   assert.deepEqual(visibility("vu"), { displayVuStyleField: false });
 });
@@ -129,7 +140,7 @@ test("stop releases spectrum while still clearing the conventional VU immediatel
   assert.match(draw, /spectrumRelease = footerMode\(\) == DisplayFooterMode::Spectrum && vuBarsHaveSignal\(\)/);
   assert.match(draw, /if \(!m.playing && !spectrumRelease\) \{\s*clearVuBars\(\);\s*if \(vuRendered \|\| forceFull\) \{\s*clearRenderedVuArea\(layout\);/);
   assert.doesNotMatch(draw, /!m.playing && !vuBarsHaveSignal/);
-  assert.match(display, /\(audioFooterMode\(\) && previous.playing != m.playing\)/);
+  assert.match(display, /\(audioFooterMode\(\) \|\| currentFooterMode == DisplayFooterMode::Controls\) && previous.playing != m.playing/);
 });
 
 test("spectrum has no shaped VU contour or minimum-height idle bars", () => {

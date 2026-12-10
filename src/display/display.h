@@ -23,6 +23,7 @@ public:
   void notifyActivity();
   void refreshArtwork();
   bool isVolumeScreenActive() const;
+  static bool touchAvailable();
   void taskLoop();
 
   struct LayoutTiming {
@@ -53,6 +54,7 @@ private:
   void renderFooterConfigFrame();
   bool renderPlayerLayout(uint8_t footerKey);
   void renderVolumePopupFrame(bool forceFull = false);
+  void pollTouch();
   void dismissVolumePopupNow();
   void resetStationPickerMarqueeNow(int selectedStationId);
   void renderStationPickerMarqueeFrame();
@@ -106,7 +108,9 @@ private:
   bool hasRenderedModel = false;
   String lastRenderedArtKey;
   uint8_t lastFooterMode = 255;
-  unsigned long volumePopupUntil = 0;
+  std::atomic<unsigned long> volumePopupUntil{0};
+  bool touchVolumeOpen = false;
+  bool touchStandby = false;
   uint8_t popupVolume = 0;
   uint8_t renderedPopupVolume = 255;
   bool volumePopupDrawn = false;

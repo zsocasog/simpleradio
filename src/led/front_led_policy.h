@@ -34,6 +34,7 @@ constexpr bool primaryPin(int pin) {
   return pin == TFT_MOSI_PIN || pin == TFT_SCLK_PIN || pin == TFT_CS_PIN || pin == TFT_DC_PIN ||
          pin == TFT_RST_PIN || pin == TFT_BL_PIN || pin == I2S_BCLK_PIN || pin == I2S_LRC_PIN || pin == I2S_DOUT_PIN ||
          (HAS_IR && pin == IR_PIN_HW) ||
+         (HAS_TOUCH && (pin == TOUCH_SDA_PIN || pin == TOUCH_SCL_PIN || pin == TOUCH_RST_PIN)) ||
          (HAS_ENCODER1 && (pin == ENC1_A_PIN || pin == ENC1_B_PIN || pin == ENC1_SW_PIN)) ||
          (HAS_ENCODER2 && (pin == ENC2_A_PIN || pin == ENC2_B_PIN || pin == ENC2_SW_PIN));
 }

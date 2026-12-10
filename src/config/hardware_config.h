@@ -38,6 +38,28 @@
 #define TFT_RST_PIN    8
 #define TFT_BL_PIN    14
 
+// Optional FT6236 / FT6336U capacitive touch, independent of IR and encoders.
+// Set these to the two ESP32 GPIOs actually wired to the module's touch I2C bus.
+#ifndef HAS_TOUCH
+#define HAS_TOUCH 0
+#endif
+#ifndef TOUCH_SDA_PIN
+#define TOUCH_SDA_PIN -1
+#endif
+#ifndef TOUCH_SCL_PIN
+#define TOUCH_SCL_PIN -1
+#endif
+// Only set for a separately wired, active-low CTP_RST. If reset is shared
+// with the TFT, the display driver already pulses it; keep this at -1.
+#ifndef TOUCH_RST_PIN
+#define TOUCH_RST_PIN -1
+#endif
+// Orientation of the touch glass relative to the native portrait LCD.
+// 0..3 = quarter turns; add 4 for mirrored glass.
+#ifndef TOUCH_OFFSET_ROTATION
+#define TOUCH_OFFSET_ROTATION 0
+#endif
+
 // ---------------------------------------------------------------------------
 // I2S audio output
 // ---------------------------------------------------------------------------
@@ -48,7 +70,9 @@
 // ---------------------------------------------------------------------------
 // Optional IR receiver
 // ---------------------------------------------------------------------------
+#ifndef HAS_IR
 #define HAS_IR  1
+#endif
 #define IR_PIN_HW 15
 
 // ---------------------------------------------------------------------------
@@ -56,7 +80,9 @@
 // ---------------------------------------------------------------------------
 // Number of physically installed encoders: 0, 1 or 2. The firmware and WebUI
 // derive every encoder capability from this single value.
+#ifndef ENCODER_COUNT
 #define ENCODER_COUNT 1
+#endif
 
 #define HAS_ENCODER1  (ENCODER_COUNT >= 1)
 #define ENC1_A_PIN   18

@@ -22,6 +22,14 @@ A referencia-összeállítás egy **ESP32-S3 N16R8** modulra, egy **ILI9488 480�
 2. PlatformIO-ban töltsd fel a firmware-t a `pio run -t upload`, a webfelületet pedig a `pio run -t uploadfs` paranccsal. Első telepítéskor mindkettő szükséges.
 3. Az első beállításhoz csatlakozz a rádió **ESP32-WebRadio** hálózatához. A beállítóoldalon válassz nyelvet, majd csatlakoztasd a rádiót a saját Wi-Fi-hálózatodhoz. Később a webfelület **Rendszer → Szoftverfrissítés** oldalán frissíthetsz.
 
+**Opcionális érintővezérlés.** ST7796 + FT6236/FT6336U modulhoz válaszd a `DISPLAY_PROFILE_ST7796_480X320` profilt, állítsd a `HAS_TOUCH` értékét 1-re, és add meg a ténylegesen bekötött `TOUCH_SDA_PIN` és `TOUCH_SCL_PIN` GPIO-kat. Az érintővezérlő I²C-címe 0x38. A négy sarkot ellenőrizd a panelen, az eltérő tájolás a `TOUCH_OFFSET_ROTATION` értékével korrigálható. Az enkóder és az IR ettől függetlenül használható. Csak érintős építéshez állítsd az `ENCODER_COUNT` és a `HAS_IR` értékét 0-ra.
+
+Koppints a lejátszóra az alsó ikonsáv előhívásához. Innen léptethetsz az adók között, indíthatod vagy leállíthatod a lejátszást, és megnyithatod az állomáslistát, a hangerőt vagy a beállításokat. A borítóra koppintva vagy 8,5 másodperc tétlenség után visszatér a választott alsó nézet. Kikapcsolt alsó sávnál a borító a megszokott átmenettel vált méretet. Állandó ikonsávhoz válaszd a webfelületen vagy a fogaskerék alatt az **Alsó kijelzősáv → Vezérlőelemek** lehetőséget. A fogaskerékkel a VU stílusát, a témaszínt és a beállított előlapi LED kapcsolóját is eléred.
+
+**Hangerő egy mozdulattal.** Húzd az ujjad felfelé a borítón vagy a számadatokon a hangosításhoz, lefelé a halkításhoz. A VU vagy a spektrum oszlopai hangerősávvá alakulnak, jobb oldalon az aktuális százalékkal. A százalékra koppintva megnyílik a részletes hangerőnézet. Kikapcsolt alsó sávnál a borító vagy a logó a megszokott átmenettel helyet ad a hangerőnek, majd visszanő. Más alsó nézetek és a rögzített ikonsáv a beállítás után szintén visszatérnek.
+
+A hangszóróikon külön megnyitja a részletes hangerőnézetet. A **− / +** egy lépést állít, a sávot vízszintesen húzhatod, a kis hangszóróval pedig némíthatsz vagy visszakapcsolhatod a hangot. Az enkóder vagy az IR hangerőkijelzésére koppintva is átveheted a vezérlést. Az állomáslistát függőleges húzással lapozhatod, a sorra koppintva indul az adó. Készenlétben az első érintés ébreszt.
+
 A webfelületen indított LittleFS-frissítés megőrzi a beállításokat, az állomáslistát és a mentett állomáslogókat.
 
 A Wi-Fi beállításakor adhatsz a rádiónak hálózati nevet. Például a `konyha-radio` névvel a `http://konyha-radio.local/` címen érhető el mDNS-t támogató helyi hálózaton. Üres mezőnél a készülék egyedi nevet kap. A nevet később a **Rendszer → Áttekintés → Hálózati név** alatt módosíthatod. Az IP-cím továbbra is használható.

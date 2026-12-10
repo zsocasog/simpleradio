@@ -44,6 +44,7 @@ let currentConfig = {};
 let hardwareCapabilities = {
   schemaVersion: 0,
   transientPlayerControls: false,
+  touchControls: false,
   encoderCount: 0,
   encoder1: { available: false, hasButton: false },
   encoder2: { available: false, hasButton: false },
@@ -1997,6 +1998,11 @@ function syncDisplayIdleMode() {
 
 function syncDisplayFooterMode() {
   const footerMode = $("displayFooterMode").value || "volume";
+  const controls = $("displayFooterControls");
+  if (controls) {
+    controls.disabled = !hardwareCapabilities.touchControls;
+    controls.hidden = controls.disabled && footerMode !== "controls";
+  }
   const vuField = $("displayVuStyleField");
   if (vuField) vuField.classList.toggle("hidden", footerMode !== "vu");
 }
@@ -2093,6 +2099,7 @@ function syncIrHardwareControls() {
 }
 
 function applyHardwareCapabilitiesToUI() {
+  syncDisplayFooterMode();
   const encoderCount = Number(hardwareCapabilities.encoderCount || 0);
   const encoder1Available = !!hardwareCapabilities.encoder1?.available;
   const encoder2Available = !!hardwareCapabilities.encoder2?.available;

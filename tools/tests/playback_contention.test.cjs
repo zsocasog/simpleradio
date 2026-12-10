@@ -73,7 +73,7 @@ test('a busy status endpoint preserves its response shape after the first valid 
 });
 
 test('deferred encoder turns use the latest volume and preserve both end stops and mute order', () => {
-  const c = vm.createContext({ constrain: clamp, busy: true, volume: 13, saves: 0 });
+  const c = vm.createContext({ constrain: clamp, busy: true, volume: 13, volumeFromPlayerSwipe:false, saves: 0 });
   c.take = wait => { if (!wait) assert.equal(wait, 0); return { ok: () => !c.busy }; };
   c.markPlayerStateDirty = () => { c.saves++; };
   vm.runInContext('function add(step)' + body(header, 'void add(int step)'), c);
@@ -82,7 +82,7 @@ test('deferred encoder turns use the latest volume and preserve both end stops a
     .replace('PlayerStateLock lock(muteRestore ? pdMS_TO_TICKS(1000) : 0);', 'const lock = take(muteRestore ? 1000 : 0);')
     .replace('int next', 'let next').replace('turns.apply(volume)', 'apply(volume)')
     .replaceAll('*muteRestore', 'muteRestore.value').replace(/\bchanged\b/g, 'result.changed');
-  vm.runInContext('function commit(result, muteRestore)' + adjust, c);
+  vm.runInContext('function commit(result, muteRestore, playerSwipe = false)' + adjust, c);
   const clear = () => Object.assign(c, { offset: 0, minimum: 0, maximum: 100 });
   for (const sequence of [[6,-10], [-12,6], [90,40,-80,200,-3], [-30,20,-100,200,-100,17]]) {
     clear(); sequence.forEach(step => c.add(step));
@@ -98,6 +98,9 @@ test('deferred encoder turns use the latest volume and preserve both end stops a
   assert.equal(c.commit(result, mute), true); assert.equal(mute.value, 90); assert.equal(c.volume, 0);
   clear(); assert.equal(c.commit(result, mute), true); assert.equal(c.volume, 90);
   assert.equal(c.saves, 2);
+  clear(); c.add(4); c.commit(result, null, true);
+  assert.equal(c.volume,94); assert.equal(c.volumeFromPlayerSwipe,true);
+  clear(); c.add(-2); c.commit(result); assert.equal(c.volume,92); assert.equal(c.volumeFromPlayerSwipe,false);
   const flush = body(read('src/input/input_controller.cpp'), 'static void flushVolumeTurns(');
   assert.ok(flush.indexOf('applyLocalVolume(') < flush.indexOf('pendingVolumeTurns = {};'));
 });

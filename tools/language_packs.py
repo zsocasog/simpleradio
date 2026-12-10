@@ -29,7 +29,8 @@ def read_pack(path, legacy_header=None):
 
 def language_packs(root):
     folder = root / 'data/i18n'
-    keys = read_pack(folder / 'template.js')['strings'].keys()
+    template = read_pack(folder / 'template.js')['strings']
+    keys = template.keys()
     result = {}
     for path in sorted(folder.glob('*.js')):
         code = path.stem
@@ -38,6 +39,12 @@ def language_packs(root):
         pack = read_pack(path, root / 'src/i18n' / f'lang_{code}.h')
         if pack.get('code') != code or not isinstance(pack.get('name'), str) or not pack['name'].strip():
             raise ValueError(f'{path.name}: set the native language name and use code "{code}"')
+        # Older contributed packs predate the optional touch UI. Fill those
+        # labels from the template while continuing to validate the original keys.
+        if isinstance(pack.get('strings'), dict):
+            for key in keys - pack['strings'].keys():
+                if key.startswith('TOUCH_'):
+                    pack['strings'][key] = template[key]
         if not isinstance(pack.get('strings'), dict) or pack['strings'].keys() != keys:
             raise ValueError(f'{path.name}: check the firmware keys against template.js')
         for field, length in [('months', 12), ('weekdays', 7)]:

@@ -18,7 +18,7 @@ function body(source, marker) {
   throw Error(marker);
 }
 function js(source) {
-  return source.replace(/auto finishRender = \[\]\(bool\) \{\};/, 'const finishRender = () => {};')
+  return source.replace(/^#(?:if HAS_TOUCH|endif).*$/gm, '').replace(/auto finishRender = \[\]\(bool\) \{\};/, 'const finishRender = () => {};')
     .replace(/const auto ram =/g,'const ram =').replace(/LcdThumbnailRam::/g,'LcdThumbnailRam.')
     .replace('static_cast<long>(ram.modified())','ram.modified()')
     .replace(/const DisplayModel& /g, 'const ')
@@ -32,7 +32,7 @@ function js(source) {
 function model(fields = {}) {
   return { station: 'Retro Rádió', stationId: 2, artist: '', title: '', playing: true,
     logoPath: '/logos/station-2-retro-radio.png', isAlbumArtwork: false,
-    albumArtworkMode: true, apMode: false, networkConnected: true, volume: 50,
+    albumArtworkMode: true, apMode: false, networkConnected: true, volume: 50, volumeFromPlayerSwipe:false,
     hasStreamImage: false, ...fields,
     equals(other) { return Object.keys(this).filter(k => k !== 'equals').every(k => this[k] === other[k]); }
   };
@@ -49,7 +49,10 @@ function harness() {
     pendingBootFinish: false, pendingPickerAction: 0, pendingPickerStationId: -1, pendingPickerRequest: 0,
     bootActive: false, hasDeferredBootModel: false, hasRenderedModel: true,
     idleBlanked: false, idleClockActive: false, idleGuardBlanked: false,
-    stationPickerActive: false, volumePopupUntil: 0, lastFooterMode: 3,
+    stationPickerActive: false, settings: false, touchSettingsOpen: () => c.settings, closeTouchSettings() { c.settings = false; },
+    touchVolumeOpen: false, volumePopupUntil: 0, lastFooterMode: 3,
+    isVolumeScreenActive: () => c.volumePopupUntil > c.now,
+    playerVolumeDragging: () => false,
     lastModel: model(), selectedModel: model(), lastArtworkRefreshPath: '',
     lastRenderedArtKey: 'placeholder:Retro Rádió:/logos/station-2-retro-radio.png',
     footerRenderKey: () => 3, footerMode: () => 3, audioFooterMode: () => true,
@@ -104,6 +107,35 @@ test('a local logo becoming ready in album mode redraws even without metadata or
   const h = harness(); h.prepare(); assert.equal(h.complete(), true); h.service();
   assert.deepEqual(h.draws, [{ path: h.c.lastModel.logoPath, key: `thumb:${h.thumb(h.c.lastModel.logoPath)}` }]);
   assert.equal(h.c.lastModel.artist, ''); assert.equal(h.c.lastModel.title, '');
+});
+
+test('a volume change takes over settings and updates an open touch meter in place', () => {
+  const { c } = harness();
+  const frames = [];
+  Object.assign(c, { settings:true, popupVolume:50, volumeMeterSweepDirection:0, volumePopupDirty:false,
+    VOLUME_SCREEN_MS:5000, TOUCH_TIMEOUT_MS:8500, renderVolumePopupFrame:full => frames.push(full) });
+  c.renderNow(model({volume:51}));
+  assert.equal(c.settings, false);
+  assert.equal(c.touchVolumeOpen, false);
+  assert.equal(c.volumePopupUntil, c.now + 5000);
+  c.touchVolumeOpen = true;
+  c.renderNow(model({volume:49}));
+  assert.equal(c.popupVolume, 49);
+  assert.equal(c.volumePopupUntil, c.now + 8500);
+  assert.deepEqual(frames, [true, false]);
+});
+
+test('a direct gesture stays on the player through delayed model delivery and concurrent encoder turns', () => {
+  const {c}=harness(), frames=[];
+  Object.assign(c,{VOLUME_SCREEN_MS:5000, popupVolume:50, volumeMeterSweepDirection:0, volumePopupDirty:false,
+    renderVolumePopupFrame:full=>frames.push(full), playerVolumeDragging:()=>true});
+  c.renderNow(model({volume:55,volumeFromPlayerSwipe:true}));
+  c.renderNow(model({volume:57})); // Encoder during the drag.
+  c.playerVolumeDragging=()=>false;
+  c.renderNow(model({volume:58,volumeFromPlayerSwipe:true})); // Final touch delta arrives after release.
+  assert.equal(c.volumePopupUntil,0); assert.deepEqual(frames,[]);
+  c.renderNow(model({volume:60})); // First independent encoder/IR adjustment.
+  assert.equal(c.volumePopupUntil,c.now+5000); assert.deepEqual(frames,[false]);
 });
 
 test('RAM-only station pixels refresh without a disk thumbnail and same-path replacement changes the render key',()=>{
@@ -184,7 +216,7 @@ test('a remote cached logo has the same completion behavior as a local upload', 
   assert.equal(h.draws.length, 1); assert.equal(h.draws[0].key, `thumb:${h.thumb(source)}`);
 });
 
-for (const overlay of ['stationPickerActive', 'idleBlanked', 'volumePopupUntil']) {
+for (const overlay of ['stationPickerActive', 'idleBlanked', 'volumePopupUntil', 'settings']) {
   test(`an image ready behind ${overlay} waits safely until the player is visible`, () => {
     const h = harness(); h.c[overlay] = overlay === 'volumePopupUntil' ? 2000 : true;
     h.prepare(); h.complete(); h.service();

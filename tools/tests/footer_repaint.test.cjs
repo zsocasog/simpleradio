@@ -25,8 +25,9 @@ function harness() {
     bootActive: false, idleBlanked: false, idleClockActive: false, idleGuardBlanked: false,
     deferredArtworkRefresh: false, drawArtIfNeeded() { c.deferredArtworkRefresh = false; requests.push('art'); },
     lastModel: { apMode: false }, stationPickerActive: false, volumePopupUntil: 0,
+    isVolumeScreenActive: () => c.volumePopupUntil > c.now,
     millis: () => c.now, footerRenderKey: () => c.desired,
-    growthForFooter: key => key === 2 ? 28 : 0,
+    footerVolume: {active:false}, ART_GROWTH:28, DisplayFooterMode:{Off:2},
     playerLayout: { position: 0, target: 0,
       snap(v) { this.target = this.position = v; },
       active() { return this.target !== this.position; },
@@ -43,6 +44,8 @@ function harness() {
     applyConfigNow: () => requests.push('config'), notifyActivityNow: () => requests.push('activity'),
     refreshArtworkNow: () => requests.push('artwork'), tickNow() {},
   });
+  const growth = cpp.match(/static int growthForFooter\(uint8_t key\) (\{[^]*?\n\})/)[1];
+  vm.runInContext('function growthForFooter(key) '+js(growth).replace(/^#.*$/gm,'').replaceAll('DisplayFooterMode::','DisplayFooterMode.'),c);
   for (const name of ['renderPlayerLayout', 'renderFooterConfigFrame', 'applyConfig', 'notifyActivity', 'refreshArtwork', 'taskLoop']) {
     vm.runInContext(`function ${name}(${name === 'renderPlayerLayout' ? 'footerKey' : ''}) ${js(body(name))}`, c);
   }
@@ -92,6 +95,26 @@ test('reversal before the first frame restores the footer that was already erase
   c.desired = 2; c.renderFooterConfigFrame();
   c.desired = c.lastFooterMode; c.renderFooterConfigFrame();
   assert.deepEqual(draws, [0]); assert.equal(c.playerSlide.running, false);
+});
+
+test('touch toolbar from Off waits for the artwork to shrink and grows it back on dismissal', () => {
+  const {c,draws}=harness(); c.playerLayout.snap(28); c.lastFooterMode=2; c.desired=6;
+  c.nextPosition=18; c.renderFooterConfigFrame(); assert.deepEqual(draws,[]);
+  c.nextPosition=0; c.renderFooterConfigFrame(); assert.deepEqual(draws,[6]);
+  c.desired=2; c.nextPosition=9; c.renderFooterConfigFrame(); assert.deepEqual(draws,[6]);
+  c.nextPosition=28; c.renderFooterConfigFrame(); assert.deepEqual(draws,[6,2]);
+});
+
+test('inline volume over Off runs both artwork transitions with the same saved footer', () => {
+  const {c,draws}=harness();
+  c.desired=c.lastFooterMode=2; c.playerLayout.snap(28); c.footerVolume.active=true;
+  c.nextPosition=18; c.renderFooterConfigFrame(); assert.equal(c.playerLayout.target,0);
+  assert.deepEqual(draws,[]);
+  c.nextPosition=0; c.renderFooterConfigFrame(); assert.deepEqual(draws,[2]);
+  c.footerVolume.active=false; c.nextPosition=12; c.renderFooterConfigFrame();
+  assert.equal(c.playerLayout.target,28); assert.deepEqual(draws,[2]);
+  c.nextPosition=28; c.renderFooterConfigFrame();
+  assert.deepEqual(draws,[2,2]); assert.equal(c.lastFooterMode,2); assert.equal(c.desired,2);
 });
 
 test('the completed transition publishes pending artwork without another model update', () => {
