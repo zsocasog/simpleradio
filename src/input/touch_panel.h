@@ -12,8 +12,9 @@ struct Sample {
   int id = -1;
 };
 constexpr Sample decode(const uint8_t (&frame)[5], int rotation, bool mirror, int width, int height) {
-  if (frame[0] == 0) return {Contact::Released};
-  if (frame[0] != 1) return {Contact::Cancel};
+  const uint8_t count = frame[0] & 0x0f; // TD_STATUS uses only the low four bits.
+  if (count == 0) return {Contact::Released};
+  if (count != 1) return {Contact::Cancel};
   const int rawX = ((frame[1] & 15) << 8) | frame[2];
   const int rawY = ((frame[3] & 15) << 8) | frame[4];
   int x = rotation & 1 ? rawY : rawX;
@@ -24,7 +25,15 @@ constexpr Sample decode(const uint8_t (&frame)[5], int rotation, bool mirror, in
   if (x < 0 || x >= width || y < 0 || y >= height) return {Contact::Cancel};
   return {Contact::Single, x, y, frame[3] >> 4};
 }
+struct Diagnostics {
+  const char* status;
+  int chipId, vendorId, otherAddress;
+  uint32_t frames, errors, contacts, invalidPoints;
+  int lastX, lastY;
+};
+Diagnostics diagnostics();
 bool begin();
+bool retry();
 Sample read();
 }
 #endif

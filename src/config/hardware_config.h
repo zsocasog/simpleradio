@@ -22,13 +22,12 @@
 #define DISPLAY_PROFILE_ILI9341_320X240  3
 
 #ifndef DISPLAY_PROFILE
-#define DISPLAY_PROFILE 1
+#define DISPLAY_PROFILE 2
 #endif
 
-// Display rotation: 0..3. Use this when the panel is mounted upside down or
-// rotated differently in the enclosure. The default 1 is landscape 480x320 for
-// the current front-panel build.
-#define DISPLAY_ROTATION 1
+// Both 1 and 3 are landscape. Switch between them for a 180-degree turn.
+// The touch coordinates follow this setting automatically.
+#define DISPLAY_ROTATION 3
 
 // Display SPI pins
 #define TFT_MOSI_PIN  11
@@ -41,18 +40,18 @@
 // Optional FT6236 / FT6336U capacitive touch, independent of IR and encoders.
 // Set these to the two ESP32 GPIOs actually wired to the module's touch I2C bus.
 #ifndef HAS_TOUCH
-#define HAS_TOUCH 0
+#define HAS_TOUCH 1
 #endif
 #ifndef TOUCH_SDA_PIN
-#define TOUCH_SDA_PIN -1
+#define TOUCH_SDA_PIN 13
 #endif
 #ifndef TOUCH_SCL_PIN
-#define TOUCH_SCL_PIN -1
+#define TOUCH_SCL_PIN 21
 #endif
 // Only set for a separately wired, active-low CTP_RST. If reset is shared
 // with the TFT, the display driver already pulses it; keep this at -1.
 #ifndef TOUCH_RST_PIN
-#define TOUCH_RST_PIN -1
+#define TOUCH_RST_PIN 4
 #endif
 // Orientation of the touch glass relative to the native portrait LCD.
 // 0..3 = quarter turns; add 4 for mirrored glass.
@@ -124,6 +123,14 @@
 // ---------------------------------------------------------------------------
 // Derived display defaults. Usually do not edit below this line.
 // ---------------------------------------------------------------------------
+// Electrical inversion is panel-specific. It is independent of the light/dark
+// UI palette and the RGB/BGR channel order. Override only for a different glass.
+#ifndef DISPLAY_INVERT_PANEL
+  #define DISPLAY_INVERT_PANEL (DISPLAY_PROFILE == DISPLAY_PROFILE_ILI9488_480X320)
+#endif
+#ifndef DISPLAY_RGB_ORDER
+  #define DISPLAY_RGB_ORDER 0  // LovyanGFX MADCTL: 0 = BGR, 1 = RGB
+#endif
 #define DISPLAY_ILI9488  9488
 #define DISPLAY_ST7796   7796
 #define DISPLAY_ILI9341  9341
@@ -136,7 +143,6 @@
   #define DISPLAY_HEIGHT        320
   #define DISPLAY_OFFSET_X      0
   #define DISPLAY_OFFSET_Y      0
-  #define DISPLAY_INVERT_PANEL  1
   #define DISPLAY_SPI_WRITE_HZ  40000000
 #elif DISPLAY_PROFILE == DISPLAY_PROFILE_ILI9341_320X240
   #define DISPLAY_DRIVER        DISPLAY_ILI9341
@@ -146,7 +152,6 @@
   #define DISPLAY_HEIGHT        240
   #define DISPLAY_OFFSET_X      0
   #define DISPLAY_OFFSET_Y      0
-  #define DISPLAY_INVERT_PANEL  0
   #define DISPLAY_SPI_WRITE_HZ  40000000
 #else
   #define DISPLAY_DRIVER        DISPLAY_ILI9488
@@ -156,7 +161,6 @@
   #define DISPLAY_HEIGHT        320
   #define DISPLAY_OFFSET_X      0
   #define DISPLAY_OFFSET_Y      0
-  #define DISPLAY_INVERT_PANEL  1
   #define DISPLAY_SPI_WRITE_HZ  40000000
 #endif
 

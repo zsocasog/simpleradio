@@ -112,7 +112,8 @@ select { text-overflow: ellipsis; }
 #hostnameForm label { display: block; margin-bottom: 6px; }
 .hostname-controls { flex-wrap: wrap; }
 .hostname-input { flex: 1 1 15ch; min-width: 0; display: flex; align-items: center; background: var(--chrome); border: 1px solid var(--line); border-radius: 7px; padding-right: 12px; color: var(--muted); }
-.hostname-input input { width: 100%; min-width: 0; border: 0; padding-inline: 10px; }
+.hostname-input input { flex: 1 1 0; min-width: 0; border: 0; padding-inline: 10px; }
+.hostname-input > span { flex: none; white-space: nowrap; }
 .hostname-input:focus-within { border-color: var(--accent); }
 #hostnameStatus { font-size: 14px; color: var(--muted); }
 #hostnameStatus:empty { display: none; }
@@ -245,6 +246,9 @@ body[data-view=player] .station-playing:not([hidden]) .station-activity-bar { an
 .input-settings summary .hardware-badge { margin-inline-start: auto; }
 .input-section > p { line-height: 1.5; max-width: 55ch; }
 .input-section > p:empty { display: none; }
+#touchTiming { margin: 0 0 20px; }
+#touchTimingHint { margin: 8px 0; line-height: 1.5; }
+#touchDoubleTapMsValue { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .input-remote { display: flex; width: 100%; justify-content: flex-start; gap: 12px; padding: 14px 0; border: 0; border-top: 1px solid var(--line-soft); border-radius: 0; background: transparent; }
 .input-remote .ui-icon { color: var(--accent); }
 .input-back .ui-icon { transform: rotate(180deg); }
@@ -476,6 +480,8 @@ body[data-view=player] .station-playing:not([hidden]) .station-activity-bar { an
   .ir-mappings .mapped-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 520px) {
+  #touchTiming .setting-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  #touchTiming .setting-range { width: 100%; }
   .topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 12px 18px; }
   .topbar .brand { justify-self: start; min-width: 0; width: 100%; }
   .topbar .brand .brand-mark { flex: 0 0 34px; width: 34px; height: 34px; }

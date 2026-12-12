@@ -10,16 +10,19 @@ const body = signature => source.split(signature + ' {')[1].split(/\r?\n\}/)[0];
 const names = new Proxy({}, {get: (_, key) => key});
 function harness(initial = 'Spectrum') {
   const views = [], posted = [], painted = [], pages = [], saves = [];
-  const cfg = {displayFooterModeId:initial, revision:() => 5, frontLedEnabled:false};
+  const cfg = {displayFooterModeId:initial, revision:() => 5, frontLedEnabled:false, displayInvert:false,
+    autoBrightness:false,brightness:230,dayBrightness:185,nightBrightness:40,touchDoubleTapMs:240};
   const c = vm.createContext({
     View:names, Action:names, DisplayFooterMode:names, AppConfig:{instance:()=>cfg},
     TouchSettings:{Save:names, Field:names, takeResult:()=>c.result, ledAvailable:()=>true, acknowledgeGuide:()=>c.acknowledgements++,
-      submit:(field, value)=>{saves.push([field,value]);return true;}},
+      selectedFooter:()=>c.footerIndex,submit:(field, value)=>{saves.push([field,value]);return true;}},
     TouchControls:{target:(view)=>['Disabled','InlineVolume'].includes(view) ? 'None' : c.action, choiceAt:()=>c.choice,
-      footerVolumeValue:{contains:()=>c.onValue},guideClose:{contains:()=>c.overClose}},
-    TouchPanel:{Contact:names,read:()=>({contact:'Single',id:1,x:50,y:100})},
+      footerGroupAt:()=>c.choice,footerGroupFor:i=>[2,3,4].includes(i)?1:0,brightnessModeAt:()=>c.choice,
+      brightnessRowAt:()=>c.choice,brightnessValue:x=>x,footerVolumeValue:{contains:()=>c.onValue},guideClose:{contains:()=>c.overClose}},
+    TouchPanel:{Contact:names,retry:()=>c.panelResponds,read:()=>({contact:'Single',id:1,x:50,y:100})},
     StationManager:{instance:()=>({})}, InputController:{instance:()=>({postTouch:cmd=>{posted.push(cmd.action);return c.enqueue;}})},
-    gesture:{down:false,sentSteps:0,update(_contact, hit){views.push(hit.view);return {action:hit.action,value:hit.item};}},
+    gesture:{down:false,sentSteps:0,start:{},update(_contact, hit,_id,_x,_y,_now,_shortcuts,delay){
+      c.delay=delay;views.push(hit.view);return {action:hit.action,value:hit.item};}},
     now:10000, lastPoll:0, TOUCH_TIMEOUT_MS:8500, SCREEN_W:480, SCREEN_H:320,
     millis:()=>c.now, touchReady:true, hasRenderedModel:true, lastModel:{apMode:false,volume:35},
     touchStandby:false,idleBlanked:false,idleClockActive:false,idleGuardBlanked:false,panelSleeping:false,
@@ -28,10 +31,12 @@ function harness(initial = 'Spectrum') {
     temporaryToolbar:false,toolbarBaseKey:initial,touchActivityMs:0,lastActivityMs:0,
     playerVolumeDragging:()=>Boolean(c.dragging),footerVolume:{active:false,touch(){this.active=true;}},paintedVolumeMix:-1,
     pendingGuide:false,touchGuideVisible:false,acknowledgements:0,enqueue:true,
-    touchGuideRequested:{exchange(value){const old=c.pendingGuide;c.pendingGuide=value;return old;}},
+    touchGuideRequested:{store(value){c.pendingGuide=value;},exchange(value){const old=c.pendingGuide;c.pendingGuide=value;return old;}},
     footerKeyFor:mode=>mode,lastFooterMode:initial,
     playerLayout:{active:()=>c.moving,target:0}, ART_GROWTH:28, moving:false, touchPage:'Player', submittedPage:'Player',
     settingsSaveError:false,settingsRevision:5,result:'Idle',choice:0,
+    footerIndex:0,footerGroup:0,drawFooterChoices:()=>pages.push('Group'+c.footerGroup),
+    brightnessPreview:-1,brightnessDraws:[],drawBrightnessRow:(...args)=>c.brightnessDraws.push(args),
     touchSettingsOpen:()=>c.touchPage!=='Player', closeTouchSettings(){c.touchPage='Player';c.touchActivityMs=c.now;},
     drawTouchSettings:()=>pages.push(c.touchPage), renderCurrent:()=>painted.push(c.footerMode())
   });
@@ -43,11 +48,25 @@ function harness(initial = 'Spectrum') {
   vm.runInContext('function footerMode(){'+js(body('static DisplayFooterMode footerMode()'))+'\n}',c);
   vm.runInContext('function footerRenderKey(){'+js(body('static uint8_t footerRenderKey()'))+'\n}',c);
   vm.runInContext('function finishTouchGuide(){'+js(body('static void finishTouchGuide()'))+'\n}',c);
+  const preview=js(body('static void previewTouchBrightness(const AppConfig& config, const TouchControls::Command& command)'))
+    .replace('using TouchSettings.Field;', 'const Field=TouchSettings.Field;');
+  vm.runInContext('function previewTouchBrightness(config, command){'+preview+'\n}',c);
   vm.runInContext('function poll(){'+js(body('void Display::pollTouch()'))+'\n}',c);
   const poll=(action='None',ms=17)=>{c.action=action;c.now+=ms;c.poll();return views.at(-1);};
   const paint=()=>{c.lastFooterMode=c.footerRenderKey();};
   return {c,cfg,poll,paint,posted,painted,pages,saves};
 }
+
+test('a late touch controller restores pinned controls and only requests unseen guidance',()=>{
+  for (const seen of [false,true]) {
+    const h=harness('Controls');
+    h.cfg.touchGuideSeen=seen; h.c.touchReady=false; h.paint();
+    assert.equal(h.c.footerMode(),'Spectrum'); h.poll(); assert.equal(h.c.touchReady,false);
+    h.c.panelResponds=true; h.poll();
+    assert.equal(h.c.touchReady,true); assert.equal(h.c.footerMode(),'Controls');
+    assert.equal(h.c.pendingGuide,!seen); assert.deepEqual(h.posted,[]);
+  }
+});
 
 test('the first guide and a web replay wait for the player, keep the selected footer and accept dismiss, tap or drag',()=>{
   const h=harness('Off'); h.c.pendingGuide=true; h.c.idleBlanked=true;
@@ -96,6 +115,33 @@ test('gear opens explicit choices, Off returns via the small artwork and failed 
   assert.deepEqual(h.painted,['Controls']); assert.equal(h.c.touchPage,'Player'); assert.equal(h.c.footerMode(),'Off');
 });
 
+test('opening VU selects its group and switching categories never changes the saved footer',()=>{
+  const h=harness('Controls'); h.c.footerIndex=3; h.cfg.touchDoubleTapMs=370;
+  h.poll('Settings'); h.poll('FooterChoices');
+  assert.equal(h.c.footerGroup,1); assert.equal(h.c.delay,370);
+  h.c.choice=2; h.poll('FooterGroup'); assert.equal(h.pages.at(-1),'Group2');
+  assert.deepEqual(h.saves,[]); h.c.choice=7; h.poll('SelectChoice');
+  assert.deepEqual(h.saves,[['Footer',7]]);
+});
+test('brightness previews while dragging, cancels cleanly and saves just the released row',()=>{
+  const h=harness('Controls'); const {c,cfg}=h;
+  h.poll('Settings'); h.poll('ToggleInvert'); h.poll('Brightness');
+  c.choice=1; h.poll('BrightnessMode');
+  assert.deepEqual(h.saves,[['Invert',true],['AutoBrightness',1]]);
+  cfg.autoBrightness=true;
+  Object.assign(c.gesture,{start:{action:'BrightnessDrag',item:2},down:true,consumed:false,startX:100,dx:25});
+  h.poll();h.poll();assert.equal(c.brightnessPreview,125);
+  assert.deepEqual(c.brightnessDraws,[[2,125,40]]);
+  c.gesture.consumed=true; h.poll(); assert.equal(c.brightnessPreview,-1);
+  assert.deepEqual(c.brightnessDraws.at(-1),[2,40,125]); assert.equal(h.saves.length,2);
+  c.gesture.consumed=false; h.poll(); c.gesture.down=false;
+  c.previewTouchBrightness(cfg,{action:'BrightnessDrag',value:125});
+  assert.deepEqual(h.saves.at(-1),['NightBrightness',125]);
+  const paints=h.pages.length;
+  c.result='Saved';h.poll(); assert.equal(c.brightnessPreview,-1);
+  assert.equal(h.pages.length,paints);
+  h.poll('Back'); assert.equal(c.touchPage,'Settings');
+});
 test('only the visible footer percentage opens volume, and covered controls take no taps',()=>{
   const h=harness('Controls'); h.c.footerVolume.active=true;
   assert.equal(h.poll('Next'),'InlineVolume'); assert.deepEqual(h.posted,[]);
@@ -117,6 +163,55 @@ test('a fresh swipe can reverse the return to expanded artwork without tapping h
   const h=harness('Off'); h.c.moving=true; h.c.playerLayout.target=28;
   assert.equal(h.poll('Reveal'),'Player'); assert.equal(h.c.temporaryToolbar,false);
   h.c.dragging=true; assert.equal(h.poll(),'Player'); assert.equal(h.c.footerVolume.active,true);
+});
+
+test('volume strips cover the whole transition but update only changed bars and digits during a drag',()=>{
+  const paint=body('static void paintFooterVolume(const DisplayModel& m, uint8_t level, int mix)');
+  const width=Number(paint.match(/constexpr int stripW = (\d+);/)[1]);
+  // LovyanGFX pushSprite permits DMA to retain pixels across iterations of
+  // startWrite. Exercise the same synchronous transfer as the spectrum bars.
+  assert.doesNotMatch(paint,/strip\.pushSprite\(|writePixelsDMA\(|static uint16_t pixels\[/);
+  const transfer=paint.slice(paint.indexOf('lcd.setAddrWindow('),paint.lastIndexOf('  }'))
+    .replace('pixels + firstRow * stripW','pixels.subarray(firstRow * stripW)');
+  const crop=paint.slice(paint.indexOf('const int right = left'),paint.indexOf('for (int row = firstRow'))
+    .replace('const int right','const right').replace(/\bint (firstRow|radius)/g,'let $1')
+    .replace('const Column& bar : columns','const bar of columns')
+    .replace('(zero.height + 1) / 2','Math.floor((zero.height + 1) / 2)').replace('continue;', 'return;');
+  for (const [screen,top,height] of [[480,242,78],[320,182,58]]) {
+    let dest,offset,lines,written=0;
+    const frame=new Uint16Array(screen*height), pixels=new Uint16Array(width*height);
+    const lcd={
+      setAddrWindow(x,y,w,h){
+        assert.ok(y>=top && y+h<=top+height && h>0); assert.equal(w,width);
+        dest=x; offset=y-top; lines=h;
+      },
+      writePixels(src,count,swap){
+        assert.equal(swap,false); assert.equal(count,width*lines); written+=count;
+        for(let row=0; row<lines; ++row)
+          frame.set(src.subarray(row*width,(row+1)*width),(offset+row)*screen+dest);
+      }
+    };
+    const axis=screen===480?278:209, labelLeft=screen===480?398:267, signX=screen===480?451:305;
+    const send=vm.runInNewContext('(left,levelOnly)=>{'+crop+transfer+'}',{
+      pixels,lcd,stripW:width,FOOTER_REGION_Y:top,FOOTER_REGION_H:height,axis,labelLeft,signX,
+      zero:{height:screen===480?22:16},VU_BAR_W:screen===480?9:6,max:Math.max,
+      columns:[{x:32,dirtyRadius:16},{x:64,dirtyRadius:0}]
+    });
+    for(let left=0;left<screen;left+=width) { pixels.fill(left+1); send(left,false); }
+    pixels.fill(0);
+    assert.equal(written,screen*height);
+    for(let x=0;x<screen;++x) assert.equal(frame[(height-1)*screen+x],Math.floor(x/width)*width+1);
+    written=0;
+    for(let row=0;row<height;++row) pixels.fill(1000+row,row*width,(row+1)*width);
+    for(let left=0;left<screen;left+=width) send(left,true);
+    assert.ok(written<screen*height/4);
+    const center=axis-top;
+    assert.equal(frame[(center-16)*screen+32],1000+center-16);
+    assert.equal(frame[(center+16)*screen+32],1000+center+16);
+    assert.equal(frame[(center+17)*screen+32],33);
+    assert.equal(frame[center*screen+64],65);
+    assert.equal(frame[center*screen+signX-5],1000+center);
+  }
 });
 
 function volumeFrames(mode) {
@@ -193,6 +288,16 @@ test('LCD settings commit only the chosen fields and restore them after a write 
   c.storage=false; assert.equal(choose('Footer',2),false); assert.equal(c.state.value,'Failed');
   assert.equal(config.displayFooterMode,'controls'); assert.equal(config.displayVuStyle,'symmetric');
   assert.equal(config.frontLedEnabled,true); assert.equal(c.applied,5);
+  Object.assign(config,{displayInvert:false,autoBrightness:false,brightness:230,dayBrightness:210,nightBrightness:40,solarBrightness:true});
+  c.storage=true;
+  assert.equal(choose('Invert',1),true); assert.equal(config.displayInvert,true);
+  assert.equal(choose('Brightness',130),true); assert.equal(config.brightness,130);
+  assert.equal(choose('AutoBrightness',1),true); assert.equal(config.autoBrightness,true);
+  assert.equal(choose('DayBrightness',198),true); assert.equal(config.dayBrightness,198);
+  assert.equal(choose('NightBrightness',18),true); assert.equal(config.nightBrightness,18);
+  assert.equal(config.solarBrightness,true); assert.equal(config.brightness,130);
+  c.storage=false; assert.equal(choose('DayBrightness',150),false); assert.equal(config.dayBrightness,198);
+  assert.equal(choose('Invert',0),false); assert.equal(config.displayInvert,true);
   c.state.store('Idle'); c.guideAcknowledged.store(true);
   const before=c.writes; c.save(false); assert.equal(c.writes,before);
   c.save(true); assert.equal(config.touchGuideSeen,false); assert.equal(c.guideAcknowledged.load(),true);

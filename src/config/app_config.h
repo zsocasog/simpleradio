@@ -56,6 +56,7 @@ public:
   String displayClockStyle = "digital";
   String displayFooterMode = "spectrum";
   bool touchGuideSeen = false;
+  uint16_t touchDoubleTapMs = 240;
   String displayArtworkMode = "album";
   String lastFmApiKey;
   String displayVuStyle = "bars";

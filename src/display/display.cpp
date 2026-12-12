@@ -71,6 +71,7 @@ public:
     p.offset_x = DISPLAY_OFFSET_X;
     p.offset_y = DISPLAY_OFFSET_Y;
     p.invert = PANEL_REQUIRES_INVERT;
+    p.rgb_order = DISPLAY_RGB_ORDER;
     panel.config(p);
 
     setPanel(&panel);
@@ -91,6 +92,8 @@ using TouchControls::Action;
 using TouchControls::View;
 static TouchControls::Gesture gesture;
 static View touchPage = View::Player;
+static int footerGroup = 0;
+static int brightnessPreview = -1;
 static bool temporaryToolbar = false;
 static bool touchGuideVisible = false;
 static void finishTouchGuide() {
@@ -123,6 +126,7 @@ static bool touchSettingsOpen() {
 static void closeTouchSettings() {
 #if HAS_TOUCH
   touchPage = View::Player;
+  brightnessPreview = -1;
   settingsSaveError = false;
   touchActivityMs = millis();
 #endif
@@ -637,7 +641,19 @@ static constexpr BaseType_t DISPLAY_TASK_CORE = 1;
 
 static void displayTaskEntry(void*) {
   for (;;) {
+#if HAS_TOUCH
+    const TickType_t started = xTaskGetTickCount();
+#endif
     Display::instance().taskLoop();
+#if HAS_TOUCH
+    if (footerVolume.active && !playerLayout.active()) {
+      // Include drawing time in the interval. Always yield to the other tasks.
+      const TickType_t budget = pdMS_TO_TICKS(playerVolumeDragging() ? 4 : 8);
+      const TickType_t elapsed = xTaskGetTickCount() - started;
+      vTaskDelay(elapsed < budget ? budget - elapsed : 1);
+      continue;
+    }
+#endif
     vTaskDelay(playerLayout.active() ? 1 : pdMS_TO_TICKS(8));
   }
 }
@@ -2386,14 +2402,19 @@ static void drawDateTimeFooter(bool force = false) {
 #if HAS_TOUCH
 static void drawToolbar(bool playing);
 static void drawTouchGuide();
+static uint16_t touchAccentInk(uint16_t paper, int minContrast = 75) {
+  // Keep selection marks readable with a near-black/white custom theme.
+  auto luma = [](uint16_t c) { return (((c >> 11) * 54 * 255 / 31) +
+      (((c >> 5) & 63) * 183 * 255 / 63) + ((c & 31) * 19 * 255 / 31)) / 256; };
+  return abs(luma(cAccent) - luma(paper)) < minContrast ? cText : cAccent;
+}
 static void drawTouchIcon(lgfx::LGFXBase& out, TouchIcons::Icon icon, int cx, int cy,
                           uint16_t ink, uint16_t paper, bool mirror = false) {
   constexpr int size = ss(TouchIcons::Size);
-  static lgfx::rgb565_t pixels[size * size];
-  // Keep navigation and selection marks readable with a near-black/white custom theme.
-  auto luma = [](uint16_t c) { return (((c >> 11) * 54 * 255 / 31) +
-      (((c >> 5) & 63) * 183 * 255 / 63) + ((c & 31) * 19 * 255 / 31)) / 256; };
-  if (ink == cAccent && abs(luma(ink) - luma(paper)) < 45) ink = cText;
+  // pushImage consumes these pixels before returning. Use the existing LCD
+  // task stack so the icon does not reserve internal RAM throughout playback.
+  lgfx::rgb565_t pixels[size * size];
+  if (ink == cAccent) ink = touchAccentInk(paper, 45);
   uint16_t palette[16];
   for (int i = 0; i < 16; ++i) palette[i] = blend565(ink, paper, i * 17);
   for (int y = 0; y < size; ++y) {
@@ -3446,34 +3467,42 @@ static void paintFooterVolume(const DisplayModel& m, uint8_t level, int mix) {
   const VuLayout live = currentVuLayout();
   const bool audio = audioFooterMode() && (m.playing || vuBarsHaveSignal());
   const bool volumeBase = footerMode() == DisplayFooterMode::Volume;
-  const int axis = VU_SYMMETRIC_CENTER_Y, maxH = VU_SYMMETRIC_MAX_H;
-  const int volumeLeft = sx(12), volumeRight = sx(TouchControls::footerVolumeValue.x - 8);
+  const int axis = VU_SYMMETRIC_CENTER_Y;
+  const int maxH = VU_SYMMETRIC_MAX_H - ss(4);
+  // Slide the whole spectrum grid left without compressing its gaps. At
+  // 480px each settled bar now fits in exactly one 16px transfer strip.
+  const int volumeLeft = COMPACT_LCD ? ss(8) : sx(16);
+  const int labelRight = SCREEN_W - (COMPACT_LCD ? ss(8) : sx(12));
   const uint32_t units = volumeMeterFillUnits(level);
   const uint32_t previousUnits = volumeMeterFillUnits(paintedVolumeLevel < 0 ? level : paintedVolumeLevel);
   const bool levelOnly = mix == 255 && paintedVolumeMix == 255;
-  struct Column { int x, top, height, ghost; bool changed; };
+  struct Column { int x, top, height, ghost, dirtyRadius; };
   Column columns[VU_BAR_COUNT];
   for (int i = 0; i < VU_BAR_COUNT; ++i) {
     const int index = FooterVolume::liveIndex(i, VU_BAR_COUNT, audio && live.classic);
     const int filled = volumeFooterHeight(i, maxH, units);
-    const int source = audio ? min<int>(vuBars[index], live.maxH) : (volumeBase ? filled : 0);
+    const int source = audio ? min<int>(vuBars[index], live.maxH) :
+                       (volumeBase ? volumeFooterHeight(i, VU_SYMMETRIC_MAX_H, units) : 0);
     const int fromAxis = audio ? live.axisY : axis;
     const bool twoSided = !audio || live.symmetric || live.classic;
     const int sourceHeight = source && twoSided ? 2 * source + 1 : source;
     const int ghost = volumeMeterGhostHeight(i, maxH);
     const int fromX = audio ? vuBarXInLayout(live, index) : live.meterX + i * (VU_BAR_W + VU_BAR_GAP);
-    const int columnX = volumeLeft + i * (volumeRight - volumeLeft - VU_BAR_W) / (VU_BAR_COUNT - 1);
+    const int columnX = volumeLeft + i * (live.barWidth + live.barGap);
+    const int previous = levelOnly ? volumeFooterHeight(i, maxH, previousUnits) : filled;
+    const int oldGhost = volumeBase ? volumeMeterGhostHeight(i, VU_SYMMETRIC_MAX_H) : 0;
     columns[i] = {interpolate(fromX, columnX, mix),
                   interpolate(fromAxis - source, axis - filled, mix),
                   interpolate(sourceHeight, filled ? 2 * filled + 1 : 0, mix),
-                  volumeBase ? ghost : interpolate(0, ghost, mix),
-                  !levelOnly || filled != volumeFooterHeight(i, maxH, previousUnits)};
+                  interpolate(oldGhost, ghost, mix),
+                  previous == filled ? 0 : max(previous, filled)};
   }
 
   const LcdFont& large = COMPACT_LCD ? kLcdFontArtist : kLcdFontTitle;
   const LcdFont& unit = COMPACT_LCD ? kLcdFontSmall : kLcdFontMedium;
-  const int signX = sx(468) - uiTextWidth("%", unit);
-  const LcdFont& digits = uiTextWidth("100", large) + sx(3) <= signX - sx(TouchControls::footerVolumeValue.x)
+  const int signX = labelRight - uiTextWidth("%", unit);
+  const int labelLeft = volumeLeft + live.meterW + ss(5);
+  const LcdFont& digits = uiTextWidth("100", large) + sx(3) <= signX - labelLeft
                        ? large : (COMPACT_LCD ? kLcdFontMedium : kLcdFontArtist);
   const String value(level);
   const int valueX = signX - sx(3) - uiTextWidth(value, digits);
@@ -3486,10 +3515,11 @@ static void paintFooterVolume(const DisplayModel& m, uint8_t level, int mix) {
   const uint16_t ghostColor = blend565(cLine, cBg, 118);
   const uint16_t axisColor = blend565(blend565(cLine, cBg, 150), paper, 255 - mix);
 
-  // Compose and transfer final pixels a strip at a time. This also covers
-  // the old bar positions and fits touch boards without spare sprite PSRAM.
-  constexpr int stripW = 32;
-  alignas(4) static uint16_t pixels[stripW * FOOTER_REGION_H];
+  // Keep the scratch area below 2.5 KiB on the existing display task stack.
+  // Both supported landscape widths divide evenly into these strips.
+  constexpr int stripW = 16;
+  static_assert(SCREEN_W % stripW == 0, "Footer must end on a complete strip");
+  alignas(4) uint16_t pixels[stripW * FOOTER_REGION_H + 2];
   uint16_t background[FOOTER_REGION_H];
   for (int row = 0; row < FOOTER_REGION_H; ++row) {
     const uint16_t color = playerSurfaceColorAtY(FOOTER_REGION_Y + row);
@@ -3500,13 +3530,18 @@ static void paintFooterVolume(const DisplayModel& m, uint8_t level, int mix) {
   lcd.startWrite();
   for (int left = 0; left < SCREEN_W; left += stripW) {
     const int right = left + stripW;
-    if (levelOnly && right <= sx(TouchControls::footerVolumeValue.x)) {
-      bool dirty = false;
+    int firstRow = 0, rows = FOOTER_REGION_H;
+    if (levelOnly) {
+      // Include both the old and new bar heights when shrinking. Reserve all
+      // three digit cells for 100 -> 99 -> 9, but leave the fixed % untouched.
+      int radius = right > labelLeft && left < signX ? (zero.height + 1) / 2 + 2 : 0;
       for (const Column& bar : columns)
-        dirty |= bar.changed && bar.x < right && bar.x + VU_BAR_W > left;
-      if (!dirty) continue;
+        if (bar.x < right && bar.x + VU_BAR_W > left) radius = max(radius, bar.dirtyRadius);
+      if (!radius) continue;
+      firstRow = axis - FOOTER_REGION_Y - radius;
+      rows = radius * 2 + 1;
     }
-    for (int row = 0; row < FOOTER_REGION_H; ++row)
+    for (int row = firstRow; row < firstRow + rows; ++row)
       std::fill_n(pixels + row * stripW, stripW, background[row]);
     if (audio && !live.classic && mix < 255)
       strip.drawFastHLine(live.meterX - left, live.axisY - FOOTER_REGION_Y, live.meterW, axisColor);
@@ -3517,13 +3552,16 @@ static void paintFooterVolume(const DisplayModel& m, uint8_t level, int mix) {
       if (bar.height) strip.fillRoundRect(bar.x - left, bar.top - FOOTER_REGION_Y,
                                           VU_BAR_W, bar.height, 3, cAccent);
     }
-    if (mix && right > valueX && left < sx(468)) {
+    if (mix && right > valueX && left < labelRight) {
       drawUiTextOnSprite(strip, value, valueX - left, baseline - zero.height - zero.yOffset,
                          digits, digitsColor, paper, stripW, FOOTER_REGION_H);
       drawUiTextOnSprite(strip, "%", signX - left, baseline - sign.height - sign.yOffset,
                           unit, unitColor, paper, stripW, FOOTER_REGION_H);
     }
-    strip.pushSprite(left, FOOTER_REGION_Y);
+    // Like drawSpectrumBarBuffered, send the wire-order RGB565 synchronously.
+    // pushSprite can leave DMA reading this strip while the next one is drawn.
+    lcd.setAddrWindow(left, FOOTER_REGION_Y + firstRow, stripW, rows);
+    lcd.writePixels(pixels + firstRow * stripW, stripW * rows, false);
   }
   lcd.endWrite();
 }
@@ -3555,12 +3593,125 @@ static void renderInlineVolume(const DisplayModel& m) {
   paintedVolumeLevel = level;
 }
 
+static String brightnessPercent(int value) {
+  return String((value * 100 + 127) / 255) + "%";
+}
+
+static void drawBrightnessRow(int row, int value, int previous = -1) {
+  using namespace TouchControls;
+  const auto& t = I18n::current();
+  const int y = brightnessY(row), cy = sy(y);
+  setUiFont(FONT_MEDIUM);
+  if (previous < 0) {
+    const char* label = row == 0 ? t.TOUCH_BRIGHTNESS : row == 1 ? t.TOUCH_DAY : t.TOUCH_NIGHT;
+    drawUiText(label, sx(24), sy(y - 36), *currentUiFont, cText, cBg, middle_left);
+  } else {
+    lcd.fillRect(sx(368), sy(y - 54), sx(94), sy(36), cBg);
+    lcd.fillCircle(sx(brightnessThumb(previous)), cy, ss(13), cBg);
+  }
+  const auto ink = touchAccentInk(cBg);
+  drawUiText(brightnessPercent(value), sx(456), sy(y - 36), *currentUiFont, ink, cBg, middle_right);
+  const int left = sx(brightnessLeft), thumb = sx(brightnessThumb(value));
+  const int right = sx(brightnessLeft + brightnessWidth);
+  if (thumb < right) lcd.fillRect(thumb, cy - sy(3), right - thumb, sy(6), cLine);
+  if (thumb > left) lcd.fillRect(left, cy - sy(3), thumb - left, sy(6), ink);
+  lcd.fillCircle(thumb, cy, ss(12), ink);
+  lcd.fillCircle(thumb, cy, ss(5), cBg);
+}
+
+static void drawBrightnessSettings(const AppConfig& config) {
+  const auto& t = I18n::current();
+  setUiFont(FONT_MEDIUM);
+  for (int i = 0; i < 2; ++i) {
+    const auto r = TouchControls::brightnessModeRect(i);
+    const bool active = i == int(config.autoBrightness);
+    const auto paper = active ? blend565(cAccent, cPanelAlt, 42) : cPanelAlt;
+    lcd.fillRoundRect(sx(r.x), sy(r.y), sx(r.w), sy(r.h), ss(12), paper);
+    const int cy = sy(r.y + r.h / 2);
+    drawUiText(i ? t.TOUCH_SCHEDULED : t.TOUCH_MANUAL, sx(r.x + r.w / 2), cy,
+               *currentUiFont, active ? touchAccentInk(paper) : cText, paper, middle_center);
+    if (active) drawTouchIcon(lcd, TouchIcons::Check, sx(r.x + r.w - 20), cy, cAccent, paper);
+  }
+  if (config.autoBrightness) {
+    drawBrightnessRow(1, config.dayBrightness);
+    drawBrightnessRow(2, config.nightBrightness);
+  } else drawBrightnessRow(0, config.brightness);
+}
+
+static void previewTouchBrightness(const AppConfig& config, const TouchControls::Command& command) {
+  if (gesture.start.action != Action::BrightnessDrag) return;
+  const int row = gesture.start.item;
+  const int stored = row == 0 ? config.brightness : row == 1 ? config.dayBrightness : config.nightBrightness;
+  if (gesture.down && !gesture.consumed) {
+    const int value = TouchControls::brightnessValue(gesture.startX + gesture.dx);
+    if (value != brightnessPreview) {
+      drawBrightnessRow(row, value, brightnessPreview < 0 ? stored : brightnessPreview);
+      brightnessPreview = value;
+    }
+  } else if (command.action == Action::BrightnessDrag) {
+    using TouchSettings::Field;
+    const auto field = row == 0 ? Field::Brightness : row == 1 ? Field::DayBrightness : Field::NightBrightness;
+    if (TouchSettings::submit(field, command.value)) {
+      submittedPage = touchPage;
+      return;
+    }
+    drawBrightnessRow(row, stored, brightnessPreview);
+    brightnessPreview = -1;
+  } else if (brightnessPreview >= 0) {
+    // Cancelled by a second contact, a vertical escape or a new configuration.
+    drawBrightnessRow(row, stored, brightnessPreview);
+    brightnessPreview = -1;
+  }
+}
+
+static void drawFooterChoices() {
+  using namespace TouchControls;
+  using namespace TouchSettings;
+  const auto& t = I18n::current();
+  const int footer = selectedFooter();
+  const char* labels[] = {t.TOUCH_PLAYER, "VU", t.TOUCH_INFO, t.TOUCH_OFF};
+  for (int i = 0; i < 4; ++i) {
+    const auto r = footerGroupRect(i);
+    const int cy = sy(r.y + r.h / 2);
+    const bool active = i == footerGroup;
+    const auto paper = active ? blend565(cAccent, cPanelAlt, 44) : cPanelAlt;
+    lcd.fillRoundRect(sx(r.x), sy(r.y), sx(r.w), sy(r.h), ss(10), paper);
+    setUiFont(FONT_MEDIUM);
+    if (uiTextWidth(labels[i], *currentUiFont) > sx(r.w - 48)) setUiFont(FONT_SMALL);
+    drawUiText(fitText(labels[i], sx(r.w - 48)), sx(r.x + 14), cy, *currentUiFont,
+               active ? touchAccentInk(paper) : cText, paper, middle_left);
+    if (active) lcd.fillRoundRect(sx(r.x), sy(r.y + 10), sx(4), sy(r.h - 20), ss(2), touchAccentInk(paper));
+    if (i < 3) drawTouchIcon(lcd, TouchIcons::Chevron, sx(r.x + r.w - 19), cy, active ? cAccent : cMuted, paper);
+    else if (footer == footerOff) drawTouchIcon(lcd, TouchIcons::Check, sx(r.x + r.w - 19), cy, cAccent, paper);
+  }
+  for (int row = 0; row < 3; ++row) {
+    const auto r = footerOptionRect(row);
+    const int index = footerGroups[footerGroup][row];
+    if (index < 0) {
+      lcd.fillRect(sx(r.x), sy(r.y), sx(r.w), sy(r.h), cBg);
+      continue;
+    }
+    const int cy = sy(r.y + r.h / 2);
+    const bool selected = index == footer;
+    const auto paper = selected ? blend565(cAccent, cPanelAlt, 32) : cPanelAlt;
+    lcd.fillRoundRect(sx(r.x), sy(r.y), sx(r.w), sy(r.h), ss(10), paper);
+    const char* label = t.*footers[index].label;
+    const int space = sx(r.w - 52);
+    setUiFont(FONT_MEDIUM);
+    if (uiTextWidth(label, *currentUiFont) > space) setUiFont(FONT_SMALL);
+    drawUiText(fitText(label, space), sx(r.x + 16), cy, *currentUiFont, cText, paper, middle_left);
+    if (selected) drawTouchIcon(lcd, TouchIcons::Check, sx(r.x + r.w - 20), cy, cAccent, paper);
+  }
+}
+
 static void drawTouchSettings() {
   using namespace TouchSettings;
   const auto& t = I18n::current();
+  const auto& config = AppConfig::instance();
   const int footer = selectedFooter(), theme = selectedTheme();
   const bool main = touchPage == View::Settings, palette = touchPage == View::ThemeChoices;
-  const char* title = main ? t.TOUCH_SETTINGS : palette ? t.TOUCH_THEME : t.TOUCH_FOOTER;
+  const char* title = main ? t.TOUCH_SETTINGS : palette ? t.TOUCH_THEME :
+                      touchPage == View::Brightness ? t.TOUCH_BRIGHTNESS : t.TOUCH_FOOTER;
   lcd.fillScreen(cBg);
   drawTouchIcon(lcd, TouchIcons::Chevron, sx(36), sy(31), cAccent, cBg, true);
   setUiFont(FONT_MEDIUM);
@@ -3569,54 +3720,75 @@ static void drawTouchSettings() {
     setUiFont(FONT_SMALL);
     drawUiText(t.TOUCH_SAVE_FAILED, sx(462), sy(31), *currentUiFont, cAccent, cBg, middle_right);
   }
-  settingsRevision = AppConfig::instance().revision();
+  settingsRevision = config.revision();
+  if (touchPage == View::Brightness) return drawBrightnessSettings(config);
+  if (touchPage == View::FooterChoices) return drawFooterChoices();
   if (main) {
-    const bool led = ledAvailable(), enabled = AppConfig::instance().frontLedEnabled;
+    const bool led = ledAvailable();
+    const auto ink = touchAccentInk(cPanelAlt);
+    const String brightness = config.autoBrightness ? String(t.TOUCH_SCHEDULED) : brightnessPercent(config.brightness);
     for (const auto& button : TouchControls::settingsRows) {
       const auto& r = button.rect;
       const int cy = sy(r.y + r.h / 2);
       const bool isFooter = button.action == Action::FooterChoices;
       const bool isLed = button.action == Action::ToggleLed;
-      const char* name = isFooter ? t.TOUCH_FOOTER : isLed ? t.TOUCH_LED : t.TOUCH_THEME;
+      const bool isInvert = button.action == Action::ToggleInvert;
+      const bool isBrightness = button.action == Action::Brightness;
+      const bool toggle = isLed || isInvert;
+      const bool enabled = isInvert ? config.displayInvert : config.frontLedEnabled;
+      const char* name = isFooter ? t.TOUCH_FOOTER : isLed ? t.TOUCH_LED : isInvert ? t.TOUCH_INVERT :
+                         isBrightness ? t.TOUCH_BRIGHTNESS : t.TOUCH_THEME;
       const char* value = isFooter ? (footer >= 0 ? t.*footers[footer].label : "") :
-          isLed ? (!led ? t.TOUCH_LED_MISSING : enabled ? t.TOUCH_ON : t.TOUCH_OFF) :
+          toggle ? (isLed && !led ? t.TOUCH_LED_MISSING : enabled ? t.TOUCH_ON : t.TOUCH_OFF) :
+          isBrightness ? brightness.c_str() :
           (theme >= 0 ? t.*themes[theme].label : "");
       lcd.fillRoundRect(sx(r.x), sy(r.y), sx(r.w), sy(r.h), ss(12), cPanelAlt);
       if (isFooter || isLed) drawTouchIcon(lcd, isLed ? TouchIcons::Bulb : TouchIcons::Meter, sx(50), cy,
                                             isLed && !led ? cMuted : cAccent, cPanelAlt);
-      else lcd.fillCircle(sx(50), cy, ss(10), cAccent);
+      else if (isBrightness) {
+        lcd.fillCircle(sx(50), cy, ss(6), ink);
+        for (int i = -1; i <= 1; ++i) for (int j = -1; j <= 1; ++j) {
+          if (!i && !j) continue;
+          const int offset = ss(i && j ? 8 : 11);
+          lcd.fillCircle(sx(50) + offset * i, cy + offset * j, ss(2), ink);
+        }
+      } else {
+        lcd.fillCircle(sx(50), cy, ss(10), isInvert ? ink : cAccent);
+        if (isInvert) {
+          lcd.fillRect(sx(50), cy - ss(10), ss(11), ss(21), cPanelAlt);
+          lcd.drawCircle(sx(50), cy, ss(10), ink);
+        }
+      }
       setUiFont(FONT_MEDIUM);
       if (uiTextWidth(value, *currentUiFont) > sx(172)) setUiFont(FONT_SMALL);
       const String valueText = fitText(value, sx(172));
-      const int valueRight = sx(isLed ? 382 : 407);
+      const int valueRight = sx(toggle ? 382 : 407);
       const int labelWidth = valueRight - uiTextWidth(valueText, *currentUiFont) - sx(94);
       drawUiText(valueText, valueRight, cy, *currentUiFont,
                  blend565(cText, cMuted, 76), cPanelAlt, middle_right);
       setUiFont(FONT_MEDIUM);
       if (uiTextWidth(name, *currentUiFont) > labelWidth) setUiFont(FONT_SMALL);
       drawUiText(fitText(name, labelWidth), sx(82), cy, *currentUiFont, isLed && !led ? cMuted : cText, cPanelAlt, middle_left);
-      if (!isLed) drawTouchIcon(lcd, TouchIcons::Chevron, sx(434), cy, cMuted, cPanelAlt);
-      else if (led) {
-        lcd.fillRoundRect(sx(399), cy - sy(11), sx(44), sy(22), ss(11), enabled ? cAccent : cLine);
+      if (!toggle) drawTouchIcon(lcd, TouchIcons::Chevron, sx(434), cy, cMuted, cPanelAlt);
+      else if (isInvert || led) {
+        lcd.fillRoundRect(sx(399), cy - sy(11), sx(44), sy(22), ss(11), enabled ? ink : cLine);
         lcd.fillCircle(sx(enabled ? 432 : 410), cy, ss(8), enabled ? cBg : cText);
       }
     }
     return;
   }
-  const int count = palette ? std::size(themes) : std::size(footers);
+  const int count = std::size(themes);
   for (int i = 0; i < count; ++i) {
-    const auto r = TouchControls::choiceRect(touchPage, i);
+    const auto r = TouchControls::themeRect(i);
     const int cy = sy(r.y + r.h / 2);
-    const bool selected = i == (palette ? theme : footer);
+    const bool selected = i == theme;
     const auto paper = selected ? blend565(cAccent, cPanelAlt, 32) : cPanelAlt;
     lcd.fillRoundRect(sx(r.x), sy(r.y), sx(r.w), sy(r.h), ss(10), paper);
-    if (palette) {
-      const auto rgb = themeAccentRgb(themes[i].key);
-      lcd.fillCircle(sx(r.x + 24), cy, ss(10), lcd.color565(rgb.r, rgb.g, rgb.b));
-      lcd.drawCircle(sx(r.x + 24), cy, ss(10), cMuted);
-    }
-    const char* label = palette ? t.*themes[i].label : t.*footers[i].label;
-    const int inset = palette ? 47 : 14;
+    const auto rgb = themeAccentRgb(themes[i].key);
+    lcd.fillCircle(sx(r.x + 24), cy, ss(10), lcd.color565(rgb.r, rgb.g, rgb.b));
+    lcd.drawCircle(sx(r.x + 24), cy, ss(10), cMuted);
+    const char* label = t.*themes[i].label;
+    const int inset = 47;
     const int space = sx(r.w - inset - (selected ? 28 : 12));
     setUiFont(FONT_MEDIUM);
     if (uiTextWidth(label, *currentUiFont) > space) setUiFont(FONT_SMALL);
@@ -4464,6 +4636,13 @@ void Display::applyConfigNow() {
   if (!idle && config.autoBrightness) {
     targetBrightness = scheduledBrightness(config);
   }
+#if HAS_TOUCH
+  if (touchPage == View::Brightness) {
+    // Even a zero level set from the web must leave the editor usable.
+    if (brightnessPreview >= 0) targetBrightness = brightnessPreview;
+    else if (targetBrightness < TouchControls::brightnessMin) targetBrightness = TouchControls::brightnessMin;
+  }
+#endif
 
   if (clockRequested) {
     String style = config.displayClockStyleId == DisplayClockStyle::Analog ? "analog" : "digital";
@@ -4670,23 +4849,21 @@ void Display::renderPartial(const DisplayModel& previous, bool footerModeChanged
 
   const DisplayModel& m = lastModel;
 
-  bool logoMissing = !m.logoPath.length() ||
-                     (m.logoPath.startsWith("/") && !ArtworkCache::instance().artworkExists(m.logoPath));
-  String previousArtKey = artRenderKeyFor(previous);
-  String currentArtKey = artRenderKeyFor(m);
-  bool equivalentStationLogoSwap = previous.logoPath != m.logoPath &&
-                                   previous.station == m.station &&
-                                   !previous.hasStreamImage &&
-                                   !m.hasStreamImage &&
-                                   !previous.albumArtworkMode &&
-                                   !m.albumArtworkMode &&
-                                   readyArtKey(previousArtKey) &&
-                                   readyArtKey(currentArtKey);
-  if (equivalentStationLogoSwap) {
-    lastRenderedArtKey = currentArtKey;
+  // Volume changes arrive throughout a drag. Avoid looking up two thumbnails
+  // and touching LittleFS when neither the station nor the image has changed.
+  bool logoMissing = previous.station != m.station &&
+                     (!m.logoPath.length() ||
+                      (m.logoPath.startsWith("/") && !ArtworkCache::instance().artworkExists(m.logoPath)));
+  bool artChanged = logoMissing || previous.logoPath != m.logoPath;
+  if (artChanged && previous.station == m.station &&
+      !previous.hasStreamImage && !m.hasStreamImage &&
+      !previous.albumArtworkMode && !m.albumArtworkMode) {
+    String currentArtKey = artRenderKeyFor(m);
+    if (readyArtKey(currentArtKey) && readyArtKey(artRenderKeyFor(previous))) {
+      lastRenderedArtKey = currentArtKey;
+      artChanged = false;
+    }
   }
-  bool artChanged = (!equivalentStationLogoSwap && previous.logoPath != m.logoPath) ||
-                    (logoMissing && previous.station != m.station);
   bool infoChanged = previous.station != m.station ||
                      previous.artist != m.artist ||
                      previous.title != m.title ||
@@ -4830,10 +5007,14 @@ void Display::renderStationPickerMarqueeFrame() {
 
 void Display::pollTouch() {
 #if HAS_TOUCH
-  if (!touchReady) return;
+  if (!touchReady) {
+    if (!TouchPanel::retry()) return;
+    touchReady = true;
+    if (!AppConfig::instance().touchGuideSeen) touchGuideRequested.store(true);
+  }
   const uint32_t now = millis();
   static uint32_t lastPoll = 0;
-  if (now - lastPoll < 16) return;
+  if (now - lastPoll < (playerVolumeDragging() ? 12 : 16)) return;
   lastPoll = now;
 
   auto& config = AppConfig::instance();
@@ -4847,8 +5028,15 @@ void Display::pollTouch() {
     temporaryToolbar = config.displayFooterModeId == DisplayFooterMode::Off;
     renderCurrent();
     temporaryToolbar = false;
+  } else if (saved == TouchSettings::Save::Saved && touchPage == View::Brightness &&
+             brightnessPreview >= 0 && !settingsSaveError) {
+    // The released value is already painted. Restore the scheduled backlight
+    // without blanking and redrawing the entire editor on each adjustment.
+    brightnessPreview = -1;
+    settingsRevision = config.revision();
   } else if (touchSettingsOpen() && (saved == TouchSettings::Save::Failed ||
              saved == TouchSettings::Save::Saved || settingsRevision != config.revision())) {
+    brightnessPreview = -1;
     settingsSaveError = saved == TouchSettings::Save::Failed;
     drawTouchSettings();
   }
@@ -4874,7 +5062,7 @@ void Display::pollTouch() {
   const auto sample = TouchPanel::read();
   const int x = sample.x * 480 / SCREEN_W;
   const int y = sample.y * 320 / SCREEN_H;
-  target.action = TouchControls::target(target.view, x, y);
+  target.action = TouchControls::target(target.view, x, y, footerGroup, config.autoBrightness);
   if (touchGuideVisible && target.view == View::Player && TouchControls::guideClose.contains(x, y))
     target.action = Action::DismissGuide;
   if (target.view == View::Player && playerLayout.active()) target.action = Action::None;
@@ -4884,7 +5072,11 @@ void Display::pollTouch() {
   if (target.view == View::Toolbar && target.action == Action::Dismiss && !temporaryToolbar) target.action = Action::None;
   if (touchSettingsOpen()) {
     target.revision = config.revision();
-    if (target.action == Action::SelectChoice) target.item = TouchControls::choiceAt(touchPage, x, y);
+    if (target.action == Action::FooterGroup) target.item = TouchControls::footerGroupAt(x, y);
+    if (target.action == Action::SelectChoice) target.item = TouchControls::choiceAt(touchPage, x, y, footerGroup);
+    if (target.action == Action::BrightnessMode) target.item = TouchControls::brightnessModeAt(x, y);
+    if (target.action == Action::BrightnessDrag) target.item = TouchControls::brightnessRowAt(x, y, config.autoBrightness);
+    if (target.action == Action::ToggleInvert) target.item = !config.displayInvert;
     if (target.action == Action::ToggleLed) {
       if (TouchSettings::ledAvailable()) target.item = !config.frontLedEnabled;
       else target.action = Action::None;
@@ -4907,7 +5099,10 @@ void Display::pollTouch() {
     }
   }
 
-  auto command = gesture.update(sample.contact, target, sample.id, x, y);
+  if (onPlayer) target.revision = baseKey;
+  auto command = gesture.update(sample.contact, target, sample.id, x, y, now,
+                                !touchGuideVisible && !playerLayout.active(), config.touchDoubleTapMs);
+  if (touchPage == View::Brightness && saved != TouchSettings::Save::Pending) previewTouchBrightness(config, command);
   if (playerVolumeDragging() || (onPlayer && footerVolume.active && gesture.down &&
       !gesture.consumed && gesture.start.action == Action::Volume)) {
     footerVolume.touch(now);
@@ -4935,11 +5130,30 @@ void Display::pollTouch() {
       break;
     case Action::Settings:
     case Action::FooterChoices:
+    case Action::Brightness:
     case Action::ThemeChoices:
       touchPage = command.action == Action::Settings ? View::Settings :
+                  command.action == Action::Brightness ? View::Brightness :
                   command.action == Action::FooterChoices ? View::FooterChoices : View::ThemeChoices;
+      if (touchPage == View::FooterChoices) footerGroup = TouchControls::footerGroupFor(TouchSettings::selectedFooter());
       settingsSaveError = false;
       drawTouchSettings();
+      break;
+    case Action::FooterGroup:
+      if (footerGroup != command.value) {
+        footerGroup = command.value;
+        if (settingsSaveError) {
+          settingsSaveError = false;
+          drawTouchSettings();
+        } else drawFooterChoices();
+      }
+      break;
+    case Action::BrightnessMode:
+      if (TouchSettings::submit(TouchSettings::Field::AutoBrightness, command.value)) submittedPage = touchPage;
+      break;
+    case Action::BrightnessDrag: break; // Submitted once by previewTouchBrightness on release.
+    case Action::ToggleInvert:
+      if (TouchSettings::submit(TouchSettings::Field::Invert, command.value)) submittedPage = touchPage;
       break;
     case Action::SelectChoice:
       if (TouchSettings::submit(touchPage == View::FooterChoices ? TouchSettings::Field::Footer : TouchSettings::Field::Theme, command.value))
@@ -4958,8 +5172,9 @@ void Display::pollTouch() {
       break;
     case Action::Back:
       if (target.view == View::Stations) InputController::instance().postTouch(command);
-      else if (target.view == View::ThemeChoices || target.view == View::FooterChoices) {
+      else if (target.view == View::ThemeChoices || target.view == View::FooterChoices || target.view == View::Brightness) {
         touchPage = View::Settings;
+        brightnessPreview = -1;
         settingsSaveError = false;
         drawTouchSettings();
       } else {

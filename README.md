@@ -22,9 +22,19 @@ The reference build uses an **ESP32-S3 N16R8**, an **ILI9488 480×320 SPI LCD** 
 2. In PlatformIO, upload the firmware with `pio run -t upload` and the web interface with `pio run -t uploadfs`. The first install needs both.
 3. For initial Wi-Fi setup, join the radio’s **ESP32-WebRadio** network. Choose your language on the setup page, then connect the radio to your Wi-Fi. For later updates, use **System → Software update** in the web interface.
 
-**Optional touch controls.** For an ST7796 module with FT6236/FT6336U touch, select `DISPLAY_PROFILE_ST7796_480X320`, set `HAS_TOUCH` to 1 and set `TOUCH_SDA_PIN` and `TOUCH_SCL_PIN` to the GPIOs wired to the touch controller. Its I²C address is 0x38. Check the four corners on the panel and adjust `TOUCH_OFFSET_ROTATION` for the orientation of the glass. Encoders and IR work alongside touch. Set `ENCODER_COUNT` and `HAS_IR` to 0 for a touch-only build.
+**Display.** The display profile sets panel color inversion automatically. Select `DISPLAY_PROFILE_ST7796_480X320` for the MSP4031 (ST7796S + FT6336U). In landscape, set `DISPLAY_ROTATION` to `3` with the SD slot at the top or `1` with the slot at the bottom. Touch follows the display rotation, so leave `TOUCH_OFFSET_ROTATION` at `0`.
 
-Tap the player to reveal the icon bar in the footer. It provides previous station, play/stop, next station, the station list, volume and settings. Tap the artwork or leave the bar idle for 8.5 seconds to restore the selected footer. With the footer off, the artwork changes size using the player's existing transition. Select **Player footer → Controls** on the LCD or in the web settings to keep the bar visible. The gear also opens the VU styles, theme colors and the switch for a configured front LED.
+**Touch.** For FT6236/FT6336U touch, set `HAS_TOUCH` to 1 and match `TOUCH_SDA_PIN` and `TOUCH_SCL_PIN` to your wiring. The tested ESP32-S3 setup uses CTP_SDA → GPIO13, CTP_SCL → GPIO21 and CTP_RST → GPIO4. Set `TOUCH_RST_PIN` to `-1` if there is no separate reset wire. CTP_INT can remain disconnected.
+
+The touch controller uses I²C address `0x38`. On the radio's `/api/hardware` page, `touch.status` reads `ready` after detection and `touch.contacts` increases with each new touch. Check the four corners and adjust `TOUCH_OFFSET_ROTATION` if needed. Encoders and IR work alongside touch. Set `ENCODER_COUNT` and `HAS_IR` to 0 for a touch-only build.
+
+**Player.** Tap the artwork or track details to reveal the icon bar. Double-tap to play or stop. Swipe left for the next station or right for the previous one. These shortcuts also work when the controls are pinned.
+
+The icon bar provides previous station, play/stop, next station, the station list, volume and settings. Tap the artwork or leave the bar idle for 8.5 seconds to restore the selected footer. In the web interface, **Controls → Touch** sets the gap between taps from 160 to 500 ms. The default is 240 ms. A longer interval also delays the toolbar after a single tap.
+
+**Appearance.** Tap the gear and open **Player footer**. Pick a category on the left, then a view on the right. **VU** offers three meter styles. **Player → Controls** pins the icon bar. **Off** hides the footer.
+
+The gear also opens the theme colors, display inversion and the switch for a configured front LED. **Brightness** previews changes as you drag and saves when you let go. The minimum on the LCD is 5%. In **Scheduled** mode you can adjust daytime and nighttime levels separately. Set the switching times or sunrise and sunset schedule in the web interface.
 
 **Volume in one gesture.** Swipe up on the artwork or track information to raise the volume, or down to lower it. The VU or spectrum bars turn into a volume meter with the percentage at its right edge. Tap the percentage to open the detailed volume view. With the footer off, the usual artwork transition makes room for the meter and expands the cover or logo again afterwards. Other footer views and pinned controls also return after the adjustment.
 

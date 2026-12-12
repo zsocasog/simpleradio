@@ -4,9 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SimpleRadio</title>
-  <link rel="icon" type="image/svg+xml" sizes="any" href="favicon.svg?v=1.3.29&amp;ui=7e3c8ab265e6">
-  <link rel="stylesheet" href="style.css?v=1.3.29&amp;ui=7e3c8ab265e6">
-  <link rel="stylesheet" href="ui.css?v=1.3.29&amp;ui=7e3c8ab265e6">
+  <link rel="icon" type="image/svg+xml" sizes="any" href="favicon.svg?v=1.3.29&amp;ui=0549182835b0">
+  <link rel="stylesheet" href="style.css?v=1.3.29&amp;ui=0549182835b0">
+  <link rel="stylesheet" href="ui.css?v=1.3.29&amp;ui=0549182835b0">
 </head>
 <body>
   <div class="app-shell">
@@ -400,6 +400,13 @@
 
         <article class="panel settings-surface">
           <div class="settings-columns">
+            <div id="touchTiming" class="hidden">
+              <label class="setting-row">
+                <span data-i18n="ui.doubleTapTime">Dupla koppintás ideje</span>
+                <span class="setting-range"><input id="touchDoubleTapMs" type="range" min="160" max="500" step="10" value="240" aria-describedby="touchTimingHint" oninput="syncTouchTiming()"><strong id="touchDoubleTapMsValue">240 ms</strong></span>
+              </label>
+              <p id="touchTimingHint" class="muted" data-i18n="ui.doubleTapHint">Ennyi idő telhet el a két koppintás között. Nagyobb értéknél az ikonsáv is később jelenik meg.</p>
+            </div>
             <div id="encoderHardwarePanel" class="settings-column">
               <section class="settings-section">
                 <header class="settings-section-head settings-section-head-inline">
@@ -744,14 +751,14 @@
       <span id="footerVersion">v-</span>
     </footer>
   </div>
-  <script src="theme.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
-  <script src="i18n-catalog.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
-  <script src="i18n.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
-  <script src="ir-profiles.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
-  <script src="ir-editor.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
-  <script src="station-playlist.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
-  <script src="led-settings.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
-  <script src="ui.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
-  <script src="app.js?v=1.3.29&amp;ui=7e3c8ab265e6"></script>
+  <script src="theme.js?v=1.3.29&amp;ui=0549182835b0"></script>
+  <script src="i18n-catalog.js?v=1.3.29&amp;ui=0549182835b0"></script>
+  <script src="i18n.js?v=1.3.29&amp;ui=0549182835b0"></script>
+  <script src="ir-profiles.js?v=1.3.29&amp;ui=0549182835b0"></script>
+  <script src="ir-editor.js?v=1.3.29&amp;ui=0549182835b0"></script>
+  <script src="station-playlist.js?v=1.3.29&amp;ui=0549182835b0"></script>
+  <script src="led-settings.js?v=1.3.29&amp;ui=0549182835b0"></script>
+  <script src="ui.js?v=1.3.29&amp;ui=0549182835b0"></script>
+  <script src="app.js?v=1.3.29&amp;ui=0549182835b0"></script>
 </body>
 </html>

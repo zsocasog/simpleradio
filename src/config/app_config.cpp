@@ -236,6 +236,7 @@ bool AppConfig::save() {
   }
   doc["displayInvert"] = displayInvert;
   doc["brightness"] = brightness;
+  doc["touchDoubleTapMs"] = touchDoubleTapMs;
   doc["displayIdleEnabled"] = displayIdleEnabled;
   doc["displayIdleBlank"] = displayIdleBlank;
   doc["displayIdleSeconds"] = displayIdleSeconds;
@@ -363,6 +364,7 @@ String AppConfig::toJson() const {
   doc["irRemoteCustom"] = irRemoteCustom;
   doc["displayInvert"] = displayInvert;
   doc["brightness"] = brightness;
+  doc["touchDoubleTapMs"] = touchDoubleTapMs;
   doc["displayIdleEnabled"] = displayIdleEnabled;
   doc["displayIdleBlank"] = displayIdleBlank;
   doc["displayIdleSeconds"] = displayIdleSeconds;
@@ -525,6 +527,10 @@ bool AppConfig::applyJson(const JsonDocument& doc) {
 
   if (doc["displayInvert"].is<bool>()) displayInvert = doc["displayInvert"];
   if (doc["brightness"].is<int>()) brightness = constrain(doc["brightness"].as<int>(), 0, 255);
+  if (doc["touchDoubleTapMs"].is<int>()) {
+    const int ms = constrain(doc["touchDoubleTapMs"].as<int>(), 160, 500);
+    touchDoubleTapMs = ((ms + 5) / 10) * 10;
+  }
   if (doc["displayIdleEnabled"].is<bool>()) displayIdleEnabled = doc["displayIdleEnabled"];
   if (doc["displayIdleBlank"].is<bool>()) displayIdleBlank = doc["displayIdleBlank"];
   if (doc["displayIdleSeconds"].is<int>()) displayIdleSeconds = constrain(doc["displayIdleSeconds"].as<int>(), 10, 3600);

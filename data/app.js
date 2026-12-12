@@ -2157,6 +2157,12 @@ function applyHardwareCapabilitiesToUI() {
   window.SRUI?.syncInputs?.();
 }
 
+function syncTouchTiming() {
+  const ms = $("touchDoubleTapMs").value + " ms";
+  setText("touchDoubleTapMsValue", ms);
+  $("touchDoubleTapMs").setAttribute("aria-valuetext", ms);
+}
+
 function collectConfig() {
   const dualEncoder = !!hardwareCapabilities.encoder2?.available && $("secondEncoderEnabled").checked;
   syncDisplayIdleMode();
@@ -2217,6 +2223,7 @@ function collectConfig() {
     frontLedReverse: $("frontLedReverse").value || "0"
   });
   if (typeof currentConfig.monoOutput === "boolean") data.monoOutput = $("monoOutput").checked ? "1" : "0";
+  if (typeof currentConfig.touchDoubleTapMs === "number" && $("touchDoubleTapMs")) data.touchDoubleTapMs = $("touchDoubleTapMs").value;
   if (typeof currentConfig.solarBrightness === "boolean") data.solarBrightness = $("solarBrightness").checked ? "1" : "0";
   const lastFmApiKey = $("lastFmApiKey").value.trim();
   if (lastFmApiKey) data.lastFmApiKey = lastFmApiKey;
@@ -2473,6 +2480,11 @@ function applyConfigToUI(config) {
   setConfigValue("encoderLongPressMs", config.encoderLongPressMs || 700);
   $("encoderAutoPlayStation").checked = config.encoderAutoPlayStation !== false;
   setConfigValue("encoderAutoPlayMs", config.encoderAutoPlayMs || 2500);
+  if ($("touchTiming")) {
+    $("touchTiming").classList.toggle("hidden", typeof config.touchDoubleTapMs !== "number");
+    setConfigValue("touchDoubleTapMs", config.touchDoubleTapMs ?? 240);
+    syncTouchTiming();
+  }
   syncEncoderControls();
 
   $("mqttEnabled").checked = !!config.mqttEnabled;

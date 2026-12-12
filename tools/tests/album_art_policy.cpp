@@ -9,6 +9,7 @@ static_assert(!internalReady(Format::Png, 30 * 1024, 8 * 1024));
 static_assert(!internalReady(Format::Jpeg, 23 * 1024, 8 * 1024));
 static_assert(!internalReady(Format::Jpeg, 30 * 1024, 3900));
 static_assert(!internalReady(Format::Jpeg, 22988, 7668)); // The reported Nickelback log.
+static_assert(!internalReady(Format::Jpeg, 15104, 4084)); // Def Leppard, Adrenalize. Preserve the decoder reserve.
 static_assert(ramRetryRemaining(100, 100, 0) == 1500);
 static_assert(ramRetryRemaining(100, 1599, 0) == 1);
 static_assert(ramRetryRemaining(100, 1600, 0) == 0);

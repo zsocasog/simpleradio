@@ -37,6 +37,7 @@
 #include "../display/display.h"
 #include "../display/display_presenter.h"
 #include "../input/touch_settings.h"
+#include "../input/touch_panel.h"
 #include "../i18n/i18n.h"
 #include "../led/status_led.h"
 #include "../config/version.h"
@@ -658,6 +659,28 @@ static String hardwareCapabilitiesJson() {
   doc["schemaVersion"] = 1;
   doc["transientPlayerControls"] = true;
   doc["touchControls"] = Display::touchAvailable();
+  JsonObject display = doc["display"].to<JsonObject>();
+  display["driver"] = DISPLAY_DRIVER;
+  display["rotation"] = DISPLAY_ROTATION;
+  display["panelInverted"] = bool(DISPLAY_INVERT_PANEL);
+  display["rgbOrder"] = DISPLAY_RGB_ORDER ? "RGB" : "BGR";
+#if HAS_TOUCH
+  const auto diagnostic = TouchPanel::diagnostics();
+  JsonObject touch = doc["touch"].to<JsonObject>();
+  touch["sda"] = TOUCH_SDA_PIN;
+  touch["scl"] = TOUCH_SCL_PIN;
+  touch["reset"] = TOUCH_RST_PIN;
+  touch["status"] = diagnostic.status;
+  touch["chipId"] = diagnostic.chipId;
+  touch["vendorId"] = diagnostic.vendorId;
+  if (diagnostic.otherAddress >= 0) touch["otherAddress"] = diagnostic.otherAddress;
+  touch["frames"] = diagnostic.frames;
+  touch["errors"] = diagnostic.errors;
+  touch["contacts"] = diagnostic.contacts;
+  touch["invalidPoints"] = diagnostic.invalidPoints;
+  touch["lastX"] = diagnostic.lastX;
+  touch["lastY"] = diagnostic.lastY;
+#endif
   doc["encoderCount"] = HardwareCapabilities::encoderCount;
 
   JsonObject encoder1 = doc["encoder1"].to<JsonObject>();
@@ -2904,6 +2927,7 @@ void webServerBegin() {
 
     setBool("displayInvert");
     setInt("brightness");
+    setInt("touchDoubleTapMs");
     setBool("displayIdleEnabled");
     setBool("displayIdleBlank");
     setInt("displayIdleSeconds");

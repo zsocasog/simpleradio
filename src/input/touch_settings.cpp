@@ -1,5 +1,6 @@
 #include "touch_settings.h"
 #if HAS_TOUCH
+#include "touch_controls.h"
 #include "../config/app_config.h"
 #include "../led/status_led.h"
 #include <atomic>
@@ -37,8 +38,9 @@ bool ledAvailable() {
 
 bool submit(Field field, int choice) {
   if (state.load() != Save::Idle || choice < 0) return false;
-  const int count = field == Field::Footer ? std::size(footers) : field == Field::Theme ? std::size(themes) : 2;
-  if (choice >= count) return false;
+  const bool level = field == Field::Brightness || field == Field::DayBrightness || field == Field::NightBrightness;
+  const int count = field == Field::Footer ? std::size(footers) : field == Field::Theme ? std::size(themes) : level ? 256 : 2;
+  if (choice >= count || (level && choice < TouchControls::brightnessMin)) return false;
   pendingField = field;
   pendingChoice = choice;
   state.store(Save::Pending);
@@ -88,6 +90,31 @@ bool service(bool writable) {
       changed = config.frontLedEnabled != bool(pendingChoice);
       previous["frontLedEnabled"] = config.frontLedEnabled;
       change["frontLedEnabled"] = bool(pendingChoice);
+      break;
+    case Field::Invert:
+      changed = config.displayInvert != bool(pendingChoice);
+      previous["displayInvert"] = config.displayInvert;
+      change["displayInvert"] = bool(pendingChoice);
+      break;
+    case Field::AutoBrightness:
+      changed = config.autoBrightness != bool(pendingChoice);
+      previous["autoBrightness"] = config.autoBrightness;
+      change["autoBrightness"] = bool(pendingChoice);
+      break;
+    case Field::Brightness:
+      changed = config.brightness != pendingChoice;
+      previous["brightness"] = config.brightness;
+      change["brightness"] = pendingChoice;
+      break;
+    case Field::DayBrightness:
+      changed = config.dayBrightness != pendingChoice;
+      previous["dayBrightness"] = config.dayBrightness;
+      change["dayBrightness"] = pendingChoice;
+      break;
+    case Field::NightBrightness:
+      changed = config.nightBrightness != pendingChoice;
+      previous["nightBrightness"] = config.nightBrightness;
+      change["nightBrightness"] = pendingChoice;
       break;
   }
   bool saved = writable && !previous.overflowed() && !change.overflowed();

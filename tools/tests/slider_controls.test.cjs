@@ -12,7 +12,7 @@ const names=['setValue','setText','sliderIsProtected','setConfigValue','beginSli
  'sendPlayerControls','flushReleasedSliders','acknowledgePlayerSliders','acknowledgeConfigSliders','initSliderControls',
  'sendCommand','setVolume','changeVolume','numberValue','eqValue','setEq','mirrorEq','setBalance','syncBalance','mirrorBalance',
  'clampNumber','percentFrom255','balanceLabel','dbLabel','setPercentLabel','setRawPercentLabel',
- 'syncEncoderSensitivity','syncIrSensitivity','syncEqLabels','validHexColor','normalizeHexColor',
+ 'syncEncoderSensitivity','syncIrSensitivity','syncTouchTiming','syncEqLabels','validHexColor','normalizeHexColor',
  'syncThemeCustomColorFromPicker','syncThemeCustomColorFromText','syncFrontLedColorFromPicker','syncFrontLedColorFromText',
  'collectConfig','postConfig','queueConfigSave','saveConfigNow',
  'applyConfigToUI','updateUI','timeToMinutes','minutesToTime'];
@@ -60,7 +60,7 @@ function harness({live=true,hold=false}={}){
   'let hardwareCapabilities={transientPlayerControls:'+live+',encoder2:{available:false}};',
   'const $=id=>document.getElementById(id);',functions,'initSliderControls();'
  ].join('\n'),context);
- const defaults={brightness:128,dayBrightness:255,nightBrightness:16,displayIdleBrightness:16,
+ const defaults={brightness:128,dayBrightness:255,nightBrightness:16,displayIdleBrightness:16,touchDoubleTapMs:240,
   encoderSensitivity:8,irSensitivity:40,frontLedBrightness:128,frontLedStandbyBrightness:13,
   themeCustomColor:'#a9f7bf',frontLedColor:'#a9f7bf',themeAccent:'custom'};
  context.applyConfigToUI(defaults);context.updateUI({volume:50,eqLow:0,eqMid:0,eqHigh:0,balance:0,stationId:-1,playing:true});
@@ -78,11 +78,33 @@ function harness({live=true,hold=false}={}){
   commits:()=>frames.filter(f=>f.persist===true),
   previews:()=>frames.filter(f=>f.persist===false)};
 }
-const finalValue=s=>s.type==='color'?'#123456':s.min==='-12'?3:s.id==='soundBalance'?45:s.id==='encoderSensitivity'?5:s.id==='irSensitivity'?55:75;
+const finalValue=s=>s.type==='color'?'#123456':s.min==='-12'?3:s.id==='soundBalance'?45:s.id==='encoderSensitivity'?5:s.id==='irSensitivity'?55:s.id==='touchDoubleTapMs'?330:75;
 test('every range and native color control uses shared release handlers without input autosave',()=>{
- assert.equal(sliders.length,15);assert.equal(sliders.filter(s=>s.type==='range').length,13);
+ assert.equal(sliders.length,16);assert.equal(sliders.filter(s=>s.type==='range').length,14);
  for(const s of sliders){assert.doesNotMatch(s.oninput,/queueConfigSave|saveConfigNow/);assert.equal(s.onchange,undefined);assert.equal(s.onblur,undefined);}
  assert.match(app,/initSliderControls\(\);/);
+});
+test('touch timing shows the live gap and never sends it to firmware missing the field',()=>{
+ const h=harness();
+ assert.equal(h.nodes.get('touchDoubleTapMsValue').textContent,'240 ms');
+ h.context.applyConfigToUI({touchDoubleTapMs:390});
+ assert.equal(h.nodes.get('touchDoubleTapMsValue').textContent,'390 ms');
+ h.context.applyConfigToUI({brightness:128});
+ assert.equal('touchDoubleTapMs' in h.context.collectConfig(),false);
+});
+test('touch timing uses matching UI and firmware limits and survives save and load',()=>{
+ const config=fs.readFileSync(path.join(__dirname,'../../src/config/app_config.cpp'),'utf8');
+ const server=fs.readFileSync(path.join(__dirname,'../../src/web/web_server.cpp'),'utf8');
+ const slider=sliders.find(s=>s.id==='touchDoubleTapMs');
+ assert.deepEqual([slider.min,slider.max,slider.step,slider.value],['160','500','10','240']);
+ assert.match(server,/setInt\("touchDoubleTapMs"\)/);
+ assert.equal((config.match(/doc\["touchDoubleTapMs"\] = touchDoubleTapMs;/g)||[]).length,2);
+ const normalize=config.match(/const int ms = constrain\(doc\["touchDoubleTapMs"\].*\r?\n\s+touchDoubleTapMs = .*?;/)[0]
+   .replace('const int ms','const ms').replace('doc["touchDoubleTapMs"].as<int>()','input')
+   .replace('touchDoubleTapMs =','return').replace('((ms + 5) / 10)','Math.floor((ms + 5) / 10)');
+ const check=new Function('input','constrain',normalize);
+ const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
+ assert.deepEqual([-1,160,244,245,500,700].map(n=>check(n,clamp)),[160,160,240,250,500,500]);
 });
 test('all configuration sliders and color pickers wait through long pauses and save once on release',async()=>{
  for(const s of sliders.filter(s=>!['volume','soundEqLow','soundEqMid','soundEqHigh','soundBalance'].includes(s.id))){

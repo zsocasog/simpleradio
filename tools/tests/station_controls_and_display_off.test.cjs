@@ -65,6 +65,7 @@ function lcd() {
   const c=vm.createContext({configRef:config,now:200000,millis:()=>c.now,
     lastModel:{playing:false,apMode:false},lastActivityMs:1000,stationPickerActive:false,
     touchSettingsOpen:()=>false,touchStandby:false,volumePopupUntil:0,isVolumeScreenActive:()=>false,panelSleeping:false,idleBlanked:false,idleClockActive:false,
+    touchPage:'Player',View:{Brightness:'Brightness'},TouchControls:{brightnessMin:13},brightnessPreview:-1,
     idleGuardBlanked:false,idleGuardLastMs:0,idleGuardRestoreMs:0,IDLE_LCD_GUARD_MS:600000,IDLE_LCD_GUARD_BLACK_MS:450,
     lastBrightness:-1,lastInvert:false,lastThemeAccent:'amber',lastThemeCustomColor:'',lastLanguage:'hu',lastClockStamp:-1,
     lastClockStyle:'',hasRenderedModel:true,TFT_BLACK:0,TFT_BL:14,
@@ -79,12 +80,18 @@ function lcd() {
     .replace(/static_cast<unsigned long>\(([^)]+)\)/g,'Number($1)')
     .replace(/\b(?:const )?(?:bool|uint8_t|uint16_t|unsigned long|String) /g,'let ')
     .replace('struct tm timeinfo;','const timeinfo = {};').replace('getLocalTime(&timeinfo, 5)','getLocalTime(timeinfo,5)')
-    .replace(/DisplayClockStyle::/g,'DisplayClockStyle.').replace(/StatusLed::/g,'StatusLed.').replace(/I18n::/g,'I18n.')
+    .replace(/::/g,'.')
     .replace(/(\d+)UL/g,'$1').replace(/^#(?:if|endif).*$/gm,'');
   vm.runInContext('function apply() '+code,c);
   return {c,config,calls,run:()=>c.apply()};
 }
 
+test('the brightness editor previews without overwriting the configured level or the standby policy',()=>{
+  const h=lcd();h.c.lastModel.playing=true;h.config.brightness=0;
+  h.c.touchPage='Brightness';h.run();assert.equal(h.c.lastBrightness,13);
+  h.c.brightnessPreview=187;h.run();assert.equal(h.c.lastBrightness,187);assert.equal(h.config.brightness,0);
+  h.c.touchPage='Player';h.run();assert.equal(h.c.lastBrightness,0);
+});
 test('off means black pixels, backlight zero and one panel sleep command',()=>{
   const h=lcd();h.run();h.run();assert.equal(h.c.panelSleeping,true);assert.equal(h.c.lastBrightness,0);
   assert.deepEqual(h.calls,['black',['brightness',0],'sleep']);

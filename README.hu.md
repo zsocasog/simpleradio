@@ -22,9 +22,19 @@ A referencia-összeállítás egy **ESP32-S3 N16R8** modulra, egy **ILI9488 480�
 2. PlatformIO-ban töltsd fel a firmware-t a `pio run -t upload`, a webfelületet pedig a `pio run -t uploadfs` paranccsal. Első telepítéskor mindkettő szükséges.
 3. Az első beállításhoz csatlakozz a rádió **ESP32-WebRadio** hálózatához. A beállítóoldalon válassz nyelvet, majd csatlakoztasd a rádiót a saját Wi-Fi-hálózatodhoz. Később a webfelület **Rendszer → Szoftverfrissítés** oldalán frissíthetsz.
 
-**Opcionális érintővezérlés.** ST7796 + FT6236/FT6336U modulhoz válaszd a `DISPLAY_PROFILE_ST7796_480X320` profilt, állítsd a `HAS_TOUCH` értékét 1-re, és add meg a ténylegesen bekötött `TOUCH_SDA_PIN` és `TOUCH_SCL_PIN` GPIO-kat. Az érintővezérlő I²C-címe 0x38. A négy sarkot ellenőrizd a panelen, az eltérő tájolás a `TOUCH_OFFSET_ROTATION` értékével korrigálható. Az enkóder és az IR ettől függetlenül használható. Csak érintős építéshez állítsd az `ENCODER_COUNT` és a `HAS_IR` értékét 0-ra.
+**Kijelző.** A profil automatikusan beállítja a panel színinverzióját. Az MSP4031 (ST7796S + FT6336U) modulhoz válaszd a `DISPLAY_PROFILE_ST7796_480X320` profilt. Fekvő helyzetben, ha az SD-nyílás felül van, a `DISPLAY_ROTATION` értéke `3`, ha alul, akkor `1`. Az érintés követi a kép forgatását, a `TOUCH_OFFSET_ROTATION` maradjon `0`.
 
-Koppints a lejátszóra az alsó ikonsáv előhívásához. Innen léptethetsz az adók között, indíthatod vagy leállíthatod a lejátszást, és megnyithatod az állomáslistát, a hangerőt vagy a beállításokat. A borítóra koppintva vagy 8,5 másodperc tétlenség után visszatér a választott alsó nézet. Kikapcsolt alsó sávnál a borító a megszokott átmenettel vált méretet. Állandó ikonsávhoz válaszd a webfelületen vagy a fogaskerék alatt az **Alsó kijelzősáv → Vezérlőelemek** lehetőséget. A fogaskerékkel a VU stílusát, a témaszínt és a beállított előlapi LED kapcsolóját is eléred.
+**Érintés.** FT6236/FT6336U vezérlőhöz állítsd a `HAS_TOUCH` értékét 1-re, és add meg a bekötött `TOUCH_SDA_PIN` és `TOUCH_SCL_PIN` GPIO-kat. Az ESP32-S3-on kipróbált bekötés CTP_SDA → GPIO13, CTP_SCL → GPIO21, CTP_RST → GPIO4. Ha nincs külön resetvezeték, legyen a `TOUCH_RST_PIN` értéke `-1`. A CTP_INT szabadon maradhat.
+
+Az érintővezérlő I²C-címe `0x38`. A rádió `/api/hardware` oldalán a `touch.status` értéke sikeres felismeréskor `ready`, a `touch.contacts` számláló pedig minden új érintésnél nő. Ellenőrizd a négy sarkot, és ha kell, korrigáld a tájolást a `TOUCH_OFFSET_ROTATION` értékével. Az enkóder és az IR párhuzamosan használható. Csak érintős építéshez állítsd az `ENCODER_COUNT` és a `HAS_IR` értékét 0-ra.
+
+**Lejátszó.** Koppints egyszer a borítóra vagy a számadatokra az ikonsávhoz, kétszer a lejátszás indításához vagy leállításához. Suhints balra a következő, jobbra az előző adóhoz. Ezek a mozdulatok rögzített ikonsáv mellett is működnek.
+
+Az ikonsávról léptethetsz az adók között, indíthatod vagy leállíthatod a lejátszást, és megnyithatod az állomáslistát, a hangerőt vagy a beállításokat. A borítóra koppintva vagy 8,5 másodperc tétlenség után visszatér a választott alsó nézet. A webes **Kezelőszervek → Érintés** menüben a két koppintás közötti idő 160–500 ms között állítható. Az alapérték 240 ms. Hosszabb időnél az ikonsáv is később jelenik meg.
+
+**Megjelenés.** A fogaskerék alatt az **Alsó kijelzősáv** bal oldalán válassz kategóriát, majd a jobb oldalon koppints a kívánt nézetre. A **VU** három stílust kínál. A **Lejátszó → Vezérlőelemek** rögzíti az ikonsávot, a **Kikapcsolva** elrejti az alsó sávot.
+
+A fogaskerékkel a témaszínt, az inverz kijelzőt és a beállított előlapi LED-et is eléred. A **Fényerő** csúszkái húzás közben előnézetet adnak és elengedéskor mentenek. A kijelzőn legalább 5% választható. **Időzített** módban a nappali és éjszakai szint külön állítható. A váltás időpontjait vagy a napkelte és napnyugta szerinti ütemezést a webfelületen adhatod meg.
 
 **Hangerő egy mozdulattal.** Húzd az ujjad felfelé a borítón vagy a számadatokon a hangosításhoz, lefelé a halkításhoz. A VU vagy a spektrum oszlopai hangerősávvá alakulnak, jobb oldalon az aktuális százalékkal. A százalékra koppintva megnyílik a részletes hangerőnézet. Kikapcsolt alsó sávnál a borító vagy a logó a megszokott átmenettel helyet ad a hangerőnek, majd visszanő. Más alsó nézetek és a rögzített ikonsáv a beállítás után szintén visszatérnek.
 

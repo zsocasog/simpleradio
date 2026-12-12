@@ -20,7 +20,7 @@ constexpr ThemeChoice themes[] = {
   {"blue", &I18n::Language::TOUCH_BLUE}, {"cyan", &I18n::Language::TOUCH_CYAN},
   {"red", &I18n::Language::TOUCH_RED}, {"custom", &I18n::Language::TOUCH_CUSTOM}
 };
-enum class Field { Footer, Theme, Led };
+enum class Field { Footer, Theme, Led, Invert, AutoBrightness, Brightness, DayBrightness, NightBrightness };
 enum class Save { Idle, Pending, Saved, Failed };
 int selectedFooter();
 int selectedTheme();

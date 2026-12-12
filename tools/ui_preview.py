@@ -46,7 +46,7 @@ CONFIG = dict(configurationRevision=1, displayInvert=False, brightness=230, disp
     nightStartMinute=1200, irEnabled=True, irSensitivity=40, irActionLearning='',
     encoderEnabled=True, secondEncoderEnabled=False, encoderMode='single_volume_picker',
     encoderSensitivity=8, encoderVolumeStep=5, encoderLongPressMs=700,
-    encoderAutoPlayStation=True, encoderAutoPlayMs=2500, mqttEnabled=True,
+    encoderAutoPlayStation=True, encoderAutoPlayMs=2500, touchDoubleTapMs=240, mqttEnabled=True,
     mqttHost='broker.example', mqttPort=1883, mqttUser='', mqttPassword='',
     mqttRootTopic='simpleradio', streamRetryEnabled=True, streamRetryMs=5000,
     autoStart=False, volumeCurve='soft', frontLedEnabled=False, frontLedUseTheme=True,

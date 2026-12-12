@@ -109,6 +109,15 @@ test('a local logo becoming ready in album mode redraws even without metadata or
   assert.equal(h.c.lastModel.artist, ''); assert.equal(h.c.lastModel.title, '');
 });
 
+test('a volume-only player swipe leaves the current artwork and filesystem alone', () => {
+  const { c, draws } = harness();
+  c.artRenderKeyFor = () => assert.fail('no thumbnail lookup during a volume swipe');
+  c.ArtworkCache.instance = () => assert.fail('no filesystem access during a volume swipe');
+  c.lastModel = model({volume:51, volumeFromPlayerSwipe:true});
+  c.renderPartial(model({volume:50}), false);
+  assert.deepEqual(draws, []);
+});
+
 test('a volume change takes over settings and updates an open touch meter in place', () => {
   const { c } = harness();
   const frames = [];

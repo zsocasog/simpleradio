@@ -694,7 +694,7 @@
         feedback.textContent = tr("ui.guideFailed", "Az útmutatót nem sikerült megnyitni. Próbáld újra.");
       } finally { replay.disabled = false; }
     });
-    touch.append(make("p", "", tr("ui.touchHelp", "Húzd fel vagy le az ujjad a lejátszón a hangerőhöz.")), replay, feedback);
+    touch.append(make("p", "", tr("ui.touchHelp", "Húzd fel vagy le az ujjad a lejátszón a hangerőhöz.")), id("touchTiming"), replay, feedback);
     const knob = disclosure(tr("ui.encoder", "Forgatógomb"), "encoderSettings");
     knob.querySelector("summary").append(id("encoderHardwareBadge"));
     encoder.querySelector(".settings-section-head").remove(); knob.append(encoder);

@@ -50,7 +50,7 @@ label { font-size: 14px; font-weight: 600; }
 .network-open { font-size: 12px; color: var(--muted); }
 .password-field { margin-top: 16px; }
 .password-field label { display: block; margin-bottom: 8px; }
-.host-suffix { padding-right: 14px; color: var(--muted); }
+.host-suffix { flex: none; white-space: nowrap; padding-right: 14px; color: var(--muted); }
 #setupHostnameHelp { display: block; margin-top: 6px; color: var(--muted); font-size: 13px; }
 #joinedHostname { overflow-wrap: anywhere; }
 .password-input:focus-within { border-color: var(--gold); }
