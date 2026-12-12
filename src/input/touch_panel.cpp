@@ -15,7 +15,10 @@ constexpr uint32_t busHz = 100000;
 // Only the LCD task owns Wire. The web server reads the last observations.
 std::atomic<const char*> status{"starting"};
 std::atomic<int> chipId{-1}, vendorId{-1}, otherAddress{-1};
-std::atomic<uint32_t> frames{0}, errors{0}, contacts{0}, invalidPoints{0};
+std::atomic<uint32_t> frames{0}, errors{0}, contacts{0}, invalidPoints{0}, pairedFrames{0};
+std::atomic<uint32_t> invalidPairs{0}, pairMutes{0}, pairBrightness{0}, pairViews{0}, pairRejected{0};
+std::atomic<const char*> lastPair{"idle"};
+std::atomic<uint32_t> stationSwipes{0}, footerSwipes{0};
 std::atomic<int> lastX{-1}, lastY{-1};
 bool busStarted = false, inContact = false;
 uint32_t lastProbe = 0;
@@ -76,7 +79,7 @@ bool detect() {
   Wire.write(0xa4);
   Wire.write(0x00);
   Wire.endTransmission();
-  uint8_t frame[5];
+  Frame frame;
   if (!readRegisters(0x02, frame, sizeof(frame)) || (frame[0] & 15) > 2) {
     status = "frame_read_failed";
     return false;
@@ -122,14 +125,33 @@ bool retry() {
 
 Diagnostics diagnostics() {
   return {status.load(), chipId.load(), vendorId.load(), otherAddress.load(),
-          frames.load(), errors.load(), contacts.load(), invalidPoints.load(), lastX.load(), lastY.load()};
+          frames.load(), errors.load(), contacts.load(), invalidPoints.load(), pairedFrames.load(),
+          invalidPairs.load(), pairMutes.load(), pairBrightness.load(), pairViews.load(), pairRejected.load(),
+          stationSwipes.load(), footerSwipes.load(), lastPair.load(), lastX.load(), lastY.load()};
+}
+
+void recordSwipe(TouchControls::Action action) {
+  using TouchControls::Action;
+  if (action == Action::CycleFooter) ++footerSwipes;
+  if (action == Action::Next || action == Action::Previous) ++stationSwipes;
+}
+
+void recordPair(const char* result, TouchControls::Action action) {
+  using TouchControls::Action;
+  switch (action) {
+    case Action::PlayerMute: ++pairMutes; break;
+    case Action::CommitBrightness: ++pairBrightness; break;
+    case Action::CycleFooter: ++pairViews; break;
+    default: ++pairRejected; break;
+  }
+  lastPair = result;
 }
 
 Sample read() {
   static bool retrying = false;
   static uint32_t failedAt = 0;
   if (retrying && millis() - failedAt < 250) return {Contact::Cancel};
-  uint8_t frame[5];
+  Frame frame;
   retrying = !readRegisters(0x02, frame, sizeof(frame));
   if (retrying) {
     failedAt = millis();
@@ -141,14 +163,16 @@ Sample read() {
   status = "ready";
   constexpr int rotation = (DISPLAY_ROTATION + TOUCH_OFFSET_ROTATION) & 3;
   const Sample sample = decode(frame, rotation, TOUCH_OFFSET_ROTATION & 4, DISPLAY_WIDTH, DISPLAY_HEIGHT);
-  if (sample.contact == Contact::Single) {
+  if (sample.contact == Contact::Single || sample.contact == Contact::Pair) {
+    if (sample.contact == Contact::Pair) ++pairedFrames;
     if (!inContact) ++contacts;
     lastX = sample.x;
     lastY = sample.y;
-  } else if ((frame[0] & 15) == 1) {
+    inContact = true;
+  } else if (sample.contact == Contact::Unstable || sample.contact == Contact::Cancel) {
     ++invalidPoints;
-  }
-  inContact = sample.contact == Contact::Single;
+    if ((frame[0] & 15) == 2) ++invalidPairs;
+  } else inContact = false;
   return sample;
 }
 }

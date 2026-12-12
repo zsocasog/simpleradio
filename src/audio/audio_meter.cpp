@@ -1,4 +1,5 @@
 #include "audio_meter.h"
+#include "eq_settings.h"
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/portmacro.h>
@@ -28,6 +29,16 @@ void AudioMeter::update(uint16_t vuLevel, bool isActive) {
   active = isActive;
   left = isActive ? static_cast<uint8_t>(vuLevel & 0xFF) : 0;
   right = isActive ? static_cast<uint8_t>((vuLevel >> 8) & 0xFF) : 0;
+  // Keep the strongest block from each channel until the LCD consumes it.
+  // Discard the old window when a menu or an artwork redraw held up the LCD.
+  if (!isActive || now - peakStartMs >= 45 || (!peakL && !peakR)) {
+    peakStartMs = now;
+    peakL = left;
+    peakR = right;
+  } else {
+    if (left > peakL) peakL = left;
+    if (right > peakR) peakR = right;
+  }
   updatedMs = now;
   portEXIT_CRITICAL(&meterMux);
 }
@@ -35,13 +46,8 @@ void AudioMeter::update(uint16_t vuLevel, bool isActive) {
 void AudioMeter::updateFromSamples(int32_t* samples, int16_t validSamples) {
   if (!enabled || !samples || validSamples <= 0) return;
 
-  static unsigned long lastSampleUpdateMs = 0;
-  unsigned long now = millis();
-  if (now - lastSampleUpdateMs < 18) return;
-  lastSampleUpdateMs = now;
-
-  int step = validSamples / 96;
-  if (step < 1) step = 1;
+  // Consider every decoded block. Bound work to 96 stereo frames per call.
+  const int step = (int(validSamples) + 95) / 96;
 
   uint8_t peakLeft = 0;
   uint8_t peakRight = 0;
@@ -51,8 +57,8 @@ void AudioMeter::updateFromSamples(int32_t* samples, int16_t validSamples) {
   for (int i = 0; i < validSamples; i += step) {
     int32_t leftSample = samples[i * 2];
     int32_t rightSample = samples[i * 2 + 1];
-    uint32_t absLeft = leftSample < 0 ? static_cast<uint32_t>(-leftSample) : static_cast<uint32_t>(leftSample);
-    uint32_t absRight = rightSample < 0 ? static_cast<uint32_t>(-rightSample) : static_cast<uint32_t>(rightSample);
+    uint32_t absLeft = leftSample < 0 ? 0U - static_cast<uint32_t>(leftSample) : static_cast<uint32_t>(leftSample);
+    uint32_t absRight = rightSample < 0 ? 0U - static_cast<uint32_t>(rightSample) : static_cast<uint32_t>(rightSample);
     sumLeft += absLeft >> 8;
     sumRight += absRight >> 8;
     ++count;
@@ -71,12 +77,14 @@ void AudioMeter::updateFromSamples(int32_t* samples, int16_t validSamples) {
   update(static_cast<uint16_t>(leftLevel) | (static_cast<uint16_t>(rightLevel) << 8), true);
 }
 
-AudioMeterSnapshot AudioMeter::snapshot() const {
+AudioMeterSnapshot AudioMeter::takeFrame() {
   AudioMeterSnapshot out;
 
   portENTER_CRITICAL(&meterMux);
-  out.left = left;
-  out.right = right;
+  const bool recent = millis() - peakStartMs < 45;
+  out.left = recent && peakL > left ? peakL : left;
+  out.right = recent && peakR > right ? peakR : right;
+  peakL = peakR = 0;
   out.active = active;
   out.updatedMs = updatedMs;
   portEXIT_CRITICAL(&meterMux);
@@ -85,6 +93,7 @@ AudioMeterSnapshot AudioMeter::snapshot() const {
 
 void audio_process_raw_samples(int32_t* outBuff, int16_t validSamples) {
   AudioMeter::instance().updateFromSamples(outBuff, validSamples);
+  GraphicEq::process(outBuff, validSamples);
 }
 
 // Spectrum observes the actual I2S DMA output in audio_output.cpp. The decoder's

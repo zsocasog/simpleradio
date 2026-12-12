@@ -4,11 +4,15 @@
 
 namespace TouchControls {
 enum class View { Player, Toolbar, InlineVolume, Settings, FooterChoices, ThemeChoices, Brightness, VolumeFeedback, Volume, Stations, Standby, Disabled };
-enum class Contact { Released, Single, Cancel };
+// Incomplete FT6x36 reports can occur between valid points at lift-off.
+// Keep them separate from a bus failure or an unsupported third finger.
+enum class Contact { Released, Single, Pair, Unstable, Cancel };
+struct Point { int x = 0, y = 0, id = -1; };
 enum class Action {
-  None, Reveal, Dismiss, DismissGuide, Back, Previous, TogglePlay, Next, Stations, Volume, Settings,
+  None, Reveal, Dismiss, DismissGuide, GuidePrevious, GuideNext, Back, Previous, TogglePlay, Next, Stations, Volume, Settings,
   FooterChoices, FooterGroup, ThemeChoices, SelectChoice, ToggleLed, ToggleInvert, Brightness, BrightnessMode, BrightnessDrag,
-  Quieter, Louder, Mute, VolumeDrag, PlayerVolume, StationRow, HoldList, Browse, Wake
+  Quieter, Louder, Mute, VolumeDrag, PlayerVolume, PlayerMute, PreviewBrightness, CommitBrightness, CycleFooter,
+  StationRow, HoldList, Browse, Wake
 };
 struct Rect {
   int x, y, w, h;
@@ -77,13 +81,40 @@ constexpr int brightnessThumb(int value) {
   return brightnessLeft + (value <= brightnessMin ? 0 :
       ((value - brightnessMin) * brightnessWidth + (255 - brightnessMin) / 2) / (255 - brightnessMin));
 }
+constexpr int dragBrightness(int initial, int dy) {
+  const int travel = dy < -10 ? -dy - 10 : dy > 10 ? 10 - dy : 0;
+  const int level = initial + travel * (255 - brightnessMin) / 180;
+  return level < brightnessMin ? brightnessMin : level > 255 ? 255 : level;
+}
 constexpr Button volumeButtons[] = {
   {Action::Back, backButton}, {Action::Mute, {412, 4, 64, 54}},
   {Action::Quieter, {18, 218, 80, 58}}, {Action::Louder, {382, 218, 80, 58}}
 };
 constexpr Rect dragArea{20, 118, 440, 88};
-constexpr Rect footerVolumeValue{396, 248, 84, 64};
+constexpr Rect playerLevelValue{214, 82, 244, 106};
+// Cycle related styles together, in both directions. Values are footer choice IDs.
+constexpr int cycleFooter(int selected, int direction) {
+  constexpr int order[] = {0, 2, 3, 4, 1, 5, 6, 7, footerOff};
+  constexpr int count = sizeof(order) / sizeof(order[0]);
+  for (int i = 0; i < count; ++i)
+    if (order[i] == selected) return order[(i + count + (direction < 0 ? -1 : 1)) % count];
+  return order[0];
+}
 constexpr Rect guideClose{414, 246, 60, 72};
+// The bottom quarter remains reachable even with the footer hidden.
+constexpr int footerSwipeTop = 240;
+constexpr int guidePages = 5;
+constexpr Action guideTarget(int x, int y) {
+  if (y < toolbarButtons[0].rect.y) return Action::Reveal;
+  if (x >= guideClose.x) return Action::DismissGuide;
+  return x < 60 ? Action::GuidePrevious : Action::GuideNext;
+}
+constexpr bool inGuide(Action action) {
+  return action == Action::GuideNext || action == Action::GuidePrevious || action == Action::DismissGuide;
+}
+constexpr int turnGuide(int page, Action action) {
+  return (page + (action == Action::GuideNext ? 1 : guidePages - 1)) % guidePages;
+}
 template<unsigned N>
 constexpr Action buttonAt(const Button (&buttons)[N], int x, int y) {
   for (const auto& button : buttons) if (button.rect.contains(x, y)) return button.action;

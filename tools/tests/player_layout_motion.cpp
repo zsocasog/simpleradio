@@ -1,4 +1,5 @@
 #include "../../src/display/player_layout_motion.h"
+#include "../../src/display/vu_dynamics.h"
 
 using namespace PlayerLayout;
 
@@ -96,3 +97,27 @@ static_assert(eraseOnlyExposedPixels(old, {0,2,4,4}));
 static_assert(eraseOnlyExposedPixels(old, {5,0,2,3}));
 static_assert(eraseOnlyExposedPixels(old, {7,7,1,1}));
 static_assert(eraseOnlyExposedPixels({}, old));
+
+constexpr bool vuResponse() {
+  VuDynamics::Channel l, r;
+  // A beat is visible from the centre to the outermost bar in frame one.
+  if (l.update(80, 80, 18) < 100 || r.update(2, 80, 18) != 0) return false;
+  for (int i = 0; i < 12; ++i) {
+    if (l.level(i,12) < 88 || l.level(i,12) > 127 || r.level(i,12)) return false;
+  }
+  const int attack = l.level(0,12);
+  if (l.update(0,80,18) >= attack || l.level(0,12) < 60) return false;
+  for (int i = 0; i < 4; ++i) l.update(0,80,18);
+  if (l.level(0,12) > 15 || l.level(11,12) > 17) return false;
+  for (int i = 0; i < 6; ++i) l.update(0,80,18);
+  if (l.level(11,12) || l.level(0,12)) return false;
+  // Equivalent wall-clock time at different draw rates must give the same envelope.
+  VuDynamics::Channel a, b;
+  for (int i = 0; i < 2; ++i) a.update(70,80,33);
+  b.update(70,80,66);
+  if (a.level(0,12) > b.level(0,12)+2 || b.level(0,12) > a.level(0,12)+2) return false;
+  if (a.update(0,80,480) || a.level(11,12)) return false;
+  for (int i = 0; i < 15; ++i) b.update(127,0,33);
+  return b.level(0,12)==127 && b.level(11,12)==127;
+}
+static_assert(vuResponse());

@@ -10,6 +10,7 @@
 #include "../artwork/picker_logo_loader.h"
 #include "../config/app_config.h"
 #include "solar_brightness.h"
+#include "vu_dynamics.h"
 #include "../config/hardware_config.h"
 #include "../config/logging.h"
 #include "../i18n/i18n.h"
@@ -96,6 +97,7 @@ static int footerGroup = 0;
 static int brightnessPreview = -1;
 static bool temporaryToolbar = false;
 static bool touchGuideVisible = false;
+static int touchGuidePage = 0;
 static void finishTouchGuide() {
   if (!touchGuideVisible) return;
   touchGuideVisible = false;
@@ -107,6 +109,15 @@ static uint32_t touchActivityMs = 0, settingsRevision = 0;
 static bool settingsSaveError = false;
 static FooterVolume::Motion footerVolume;
 static int paintedVolumeMix = -1, paintedVolumeLevel = -1;
+static struct PlayerLight {
+  FooterVolume::Motion motion;
+  TouchSettings::Field field = TouchSettings::Field::Brightness;
+  int initial = 0, level = 0;
+  uint32_t revision = 0;
+  bool held = false, saving = false;
+} playerLight;
+static int paintedLightMix = -1, paintedLightLevel = -1;
+static void clearPlayerFeedback();
 #endif
 static constexpr uint32_t TOUCH_TIMEOUT_MS = 8500;
 static bool playerVolumeDragging() {
@@ -190,7 +201,7 @@ static constexpr int FOOTER_REGION_Y = PLAYER_METER_TOP - sy(4);
 static constexpr int FOOTER_REGION_W = SCREEN_W;
 static constexpr int FOOTER_REGION_H = SCREEN_H - FOOTER_REGION_Y;
 static constexpr int FOOTER_TEXT_CENTER_Y = SCREEN_H - sy(34);
-static constexpr unsigned long METER_RENDER_MS = 42;
+static constexpr unsigned long BOOT_METER_RENDER_MS = 42;
 static constexpr unsigned long SPECTRUM_RENDER_MS = 33;
 static constexpr int VU_BAR_COUNT = 24;
 static_assert(SpectrumMath::BAND_COUNT <= VU_BAR_COUNT, "Spectrum exceeds the shared meter buffers");
@@ -281,20 +292,16 @@ static bool vuRendered = false;
 static uint8_t vuRenderedStyleKey = 255;
 static int vuRenderedClearY = 0;
 static int vuRenderedClearH = 0;
-static uint16_t vuFrame = 0;
+static uint32_t nextVuFrameMs = 0;
 static uint16_t vuRefLevel = 80;
-static uint8_t vuScaledL = 0;
-static uint8_t vuScaledR = 0;
+static VuDynamics::Channel vuChannelL, vuChannelR;
 static uint8_t vuAutoIdleFrames = 0;
-static bool vuAutoScaleReady = false;
 static unsigned long lastVuRefReleaseMs = 0;
 static uint8_t lastVuLevelL = 0;
 static uint8_t lastVuLevelR = 0;
 static uint8_t vuMotionL = 0;
 static uint8_t vuMotionR = 0;
-static uint8_t vuHistoryL[VU_HALF_COUNT] = {0};
-static uint8_t vuHistoryR[VU_HALF_COUNT] = {0};
-static unsigned long lastVuHistoryPushMs = 0;
+static unsigned long lastVuEnvelopeMs = 0;
 static uint8_t volumeMeterBars[VU_BAR_COUNT] = {0};
 static bool volumeRestoreInProgress = false;
 static int32_t volumeMeterSweepUnits = 0;
@@ -653,8 +660,16 @@ static void displayTaskEntry(void*) {
       vTaskDelay(elapsed < budget ? budget - elapsed : 1);
       continue;
     }
+    if (gesture.down && !playerLayout.active()) {
+      vTaskDelay(pdMS_TO_TICKS(4));
+      continue;
+    }
 #endif
-    vTaskDelay(playerLayout.active() ? 1 : pdMS_TO_TICKS(8));
+    // Sleep only until the next live VU frame if it falls inside the
+    // ordinary display task sleep. Always yield to audio and other tasks.
+    const int32_t untilVu = static_cast<int32_t>(nextVuFrameMs - millis());
+    const uint32_t waitMs = nextVuFrameMs && untilVu > 0 && untilVu < 8 ? untilVu : 8;
+    vTaskDelay(playerLayout.active() ? 1 : max<TickType_t>(1, pdMS_TO_TICKS(waitMs)));
   }
 }
 
@@ -1066,7 +1081,7 @@ static void drawPlayerSurfaceRegion(int32_t x, int32_t y, int32_t w, int32_t h) 
 
 static void drawPlayerSurface() {
 #if HAS_TOUCH
-  paintedVolumeMix = -1;
+  paintedVolumeMix = paintedLightMix = -1;
 #endif
   drawPlayerSurfaceRegion(0, 0, SCREEN_W, SCREEN_H);
 }
@@ -1373,7 +1388,7 @@ static uint8_t footerKeyFor(DisplayFooterMode mode) {
 }
 static uint8_t footerRenderKey() {
 #if HAS_TOUCH
-  if (touchGuideVisible) return 0xfe; // Same artwork size as controls, different footer contents.
+  if (touchGuideVisible) return 0xf0 + touchGuidePage; // Repaint only the strip on page changes.
 #endif
   return footerKeyFor(footerMode());
 }
@@ -1422,80 +1437,34 @@ static void setSpectrumDisplayVisibility(bool visible) {
 
 static void resetVuAutoScale() {
   vuRefLevel = 80;
-  vuScaledL = 0;
-  vuScaledR = 0;
+  vuChannelL = {};
+  vuChannelR = {};
   vuAutoIdleFrames = 0;
-  vuAutoScaleReady = false;
   lastVuLevelL = 0;
   lastVuLevelR = 0;
   vuMotionL = 0;
   vuMotionR = 0;
-  for (int i = 0; i < VU_HALF_COUNT; ++i) {
-    vuHistoryL[i] = 0;
-    vuHistoryR[i] = 0;
-  }
-  lastVuHistoryPushMs = 0;
+  lastVuEnvelopeMs = 0;
   lastVuRefReleaseMs = millis();
 }
 
-static uint8_t updateVuAutoScaleChannel(uint8_t raw, uint8_t& outputValue) {
-  static constexpr uint8_t kNoiseFloor = 2;
-
-  if (raw <= kNoiseFloor) {
-    outputValue = outputValue > 12 ? outputValue - 12 : 0;
-    return outputValue;
-  }
-
-  if (!vuAutoScaleReady) {
-    outputValue = min<uint8_t>(70, raw);
-  }
-
-  uint8_t target = static_cast<uint8_t>(min<uint16_t>(127, (static_cast<uint16_t>(raw) * 127U) / max<uint16_t>(50, vuRefLevel)));
-
-  if (target > outputValue) {
-    uint8_t rise = max<uint8_t>(8, (target - outputValue + 1) / 2);
-    outputValue = min<uint8_t>(target, outputValue + rise);
-  } else if (outputValue > target) {
-    uint8_t fall = max<uint8_t>(4, (outputValue - target + 2) / 3);
-    outputValue = outputValue > fall ? max<uint8_t>(target, outputValue - fall) : target;
-  }
-
-  return outputValue;
-}
-
-static void updateVuAutoScale(uint8_t& left, uint8_t& right, bool hasSignal) {
-  if (!hasSignal) {
-    if (vuAutoIdleFrames < 250) ++vuAutoIdleFrames;
-    vuScaledL = vuScaledL > 10 ? vuScaledL - 10 : 0;
-    vuScaledR = vuScaledR > 10 ? vuScaledR - 10 : 0;
-    left = vuScaledL;
-    right = vuScaledR;
-    if (vuAutoIdleFrames > 18 && vuScaledL == 0 && vuScaledR == 0) {
-      resetVuAutoScale();
+static void updateVuAutoScale(uint8_t& left, uint8_t& right, uint32_t now) {
+  const uint32_t elapsed = lastVuEnvelopeMs ? now - lastVuEnvelopeMs : VuDynamics::FrameMs;
+  lastVuEnvelopeMs = now;
+  const uint8_t peak = max(left, right);
+  if (peak > 2) {
+    vuAutoIdleFrames = 0;
+    vuRefLevel = max<uint16_t>(vuRefLevel, peak);
+    if (now - lastVuRefReleaseMs >= 2000) {
+      lastVuRefReleaseMs = now;
+      if (vuRefLevel > 60) vuRefLevel = max<uint16_t>(peak, vuRefLevel - 10);
     }
-    return;
+  } else if (vuAutoIdleFrames < 20) {
+    ++vuAutoIdleFrames;
+    if (vuAutoIdleFrames == 20) vuRefLevel = 80;
   }
-
-  vuAutoIdleFrames = 0;
-  uint8_t maxVu = max(left, right);
-  if (maxVu > vuRefLevel) {
-    vuRefLevel = maxVu;
-  }
-  if (vuRefLevel < 50) {
-    vuRefLevel = 50;
-  }
-
-  unsigned long now = millis();
-  if (now - lastVuRefReleaseMs >= 2000) {
-    lastVuRefReleaseMs = now;
-    if (vuRefLevel > 60) {
-      vuRefLevel -= 10;
-    }
-  }
-
-  left = updateVuAutoScaleChannel(left, vuScaledL);
-  right = updateVuAutoScaleChannel(right, vuScaledR);
-  vuAutoScaleReady = true;
+  left = vuChannelL.update(left, vuRefLevel, elapsed);
+  right = vuChannelR.update(right, vuRefLevel, elapsed);
 }
 
 static void updateVuMotion(uint8_t left, uint8_t right, bool hasSignal) {
@@ -1509,40 +1478,19 @@ static void updateVuMotion(uint8_t left, uint8_t right, bool hasSignal) {
 
   uint8_t deltaL = left > lastVuLevelL ? left - lastVuLevelL : lastVuLevelL - left;
   uint8_t deltaR = right > lastVuLevelR ? right - lastVuLevelR : lastVuLevelR - right;
-  vuMotionL = max<uint8_t>(vuMotionL > 5 ? vuMotionL - 5 : 0, min<uint8_t>(64, deltaL * 3));
-  vuMotionR = max<uint8_t>(vuMotionR > 5 ? vuMotionR - 5 : 0, min<uint8_t>(64, deltaR * 3));
+  vuMotionL = max<int>(vuMotionL * 2 / 3, min<int>(64, deltaL * 3));
+  vuMotionR = max<int>(vuMotionR * 2 / 3, min<int>(64, deltaR * 3));
   lastVuLevelL = left;
   lastVuLevelR = right;
-}
-
-static void pushVuHistory(uint8_t left, uint8_t right, bool hasSignal, unsigned long now) {
-  if (lastVuHistoryPushMs && now - lastVuHistoryPushMs < METER_RENDER_MS - 4) return;
-  lastVuHistoryPushMs = now;
-
-  for (int i = VU_HALF_COUNT - 1; i > 0; --i) {
-    vuHistoryL[i] = vuHistoryL[i - 1];
-    vuHistoryR[i] = vuHistoryR[i - 1];
-  }
-
-  if (hasSignal) {
-    vuHistoryL[0] = left;
-    vuHistoryR[0] = right;
-  } else {
-    vuHistoryL[0] = 0;
-    vuHistoryR[0] = 0;
-    for (int i = 1; i < VU_HALF_COUNT; ++i) {
-      vuHistoryL[i] = vuHistoryL[i] > 8 ? vuHistoryL[i] - 8 : 0;
-      vuHistoryR[i] = vuHistoryR[i] > 8 ? vuHistoryR[i] - 8 : 0;
-    }
-  }
 }
 
 static uint8_t shapedVuHeight(uint8_t level, int index, uint8_t maxHeight, uint8_t motion) {
   if (level <= 2) return 0;
   uint8_t seed = kVuSeed[index % VU_BAR_COUNT];
   uint8_t contour = kVuShape[index % VU_BAR_COUNT];
-  uint8_t pulse = triWave8(static_cast<uint16_t>(vuFrame * 3 + seed));
-  int16_t shape = static_cast<int16_t>(contour) + ((static_cast<int16_t>(pulse) - 128) * min<uint8_t>(motion, 48)) / 160;
+  // Modulate the existing contour with the actual change in signal,
+  // independent of a slowly advancing animation phase.
+  int16_t shape = static_cast<int16_t>(contour) + ((int(seed) - 128) * min<uint8_t>(motion, 48)) / 160;
   shape = constrain(shape, 76, 246);
   uint32_t shaped = static_cast<uint32_t>(level) * static_cast<uint16_t>(shape) * maxHeight;
   uint8_t target = static_cast<uint8_t>(min<uint32_t>(maxHeight, shaped / (127UL * 255UL)));
@@ -1562,71 +1510,40 @@ static uint8_t classicVuActiveBars(uint8_t level) {
   if (level <= kNoiseFloor) return 0;
 
   float normalized = static_cast<float>(level - kNoiseFloor) / static_cast<float>(127 - kNoiseFloor);
-  uint8_t bars = static_cast<uint8_t>(roundf(sqrtf(normalized) * 10.5f));
-  if (level > 124) {
-    bars = half;
-  }
+  uint8_t bars = static_cast<uint8_t>(roundf((normalized + sqrtf(normalized)) * (half / 2.0f)));
   return min<uint8_t>(half, bars);
 }
 
 static bool updateVuBars(bool playing) {
-  AudioMeterSnapshot meter = AudioMeter::instance().snapshot();
-  unsigned long now = millis();
-  bool fresh = meter.active && playing && now - meter.updatedMs < 260;
+  const AudioMeterSnapshot meter = AudioMeter::instance().takeFrame();
+  const uint32_t now = millis();
+  const bool fresh = meter.active && playing && now - meter.updatedMs < 150;
   uint8_t left = fresh ? meter.left : 0;
   uint8_t right = fresh ? meter.right : 0;
-  bool hasFreshSignal = fresh && max(left, right) > 2;
-  updateVuAutoScale(left, right, hasFreshSignal);
-  hasFreshSignal = max(left, right) > 2;
-  updateVuMotion(left, right, hasFreshSignal);
-  pushVuHistory(left, right, hasFreshSignal, now);
-  bool classic = vuClassicStyle();
-  uint8_t maxHeight = (vuSymmetricStyle() || classic) ? VU_SYMMETRIC_MAX_H : VU_MAX_H;
+  updateVuAutoScale(left, right, now);
+  const bool signal = max(left, right) > 2;
+  updateVuMotion(left, right, signal);
+  const bool classic = vuClassicStyle();
+  const uint8_t maxHeight = (vuSymmetricStyle() || classic) ? VU_SYMMETRIC_MAX_H : VU_MAX_H;
+  const uint8_t leftBars = classic ? classicVuActiveBars(left) : VU_HALF_COUNT;
+  const uint8_t rightBars = classic ? classicVuActiveBars(right) : VU_HALF_COUNT;
+
   bool changed = false;
-  uint8_t classicLeftBars = classic ? classicVuActiveBars(max<uint8_t>(left, vuHistoryL[0])) : 0;
-  uint8_t classicRightBars = classic ? classicVuActiveBars(max<uint8_t>(right, vuHistoryR[0])) : 0;
-  vuFrame++;
-
   for (int i = 0; i < VU_BAR_COUNT; ++i) {
-    int halfIndex = i < VU_HALF_COUNT ? i : i - VU_HALF_COUNT;
-    int historyIndex = classic
-      ? halfIndex
-      : (i < VU_HALF_COUNT ? VU_HALF_COUNT - 1 - halfIndex : halfIndex);
-    uint8_t level = i < VU_HALF_COUNT ? vuHistoryL[historyIndex] : vuHistoryR[historyIndex];
-    uint8_t motion = i < VU_HALF_COUNT ? vuMotionL : vuMotionR;
-
-    uint8_t target = 0;
-    if (hasFreshSignal) {
-      if (classic) {
-        const int half = VU_HALF_COUNT;
-        int distanceFromCenter = i < half ? i : i - half;
-        uint8_t activeBars = i < half ? classicLeftBars : classicRightBars;
-        target = distanceFromCenter < activeBars ? shapedVuHeight(level, i, maxHeight, motion) : 0;
-      } else {
-        target = shapedVuHeight(level, i, maxHeight, motion);
-      }
-    }
-
-    uint8_t current = vuBars[i];
-    uint8_t next = current;
-    if (classic) {
-      next = target;
-    } else if (target > current) {
-      uint8_t rise = max<uint8_t>(12, (target - current) * 6 / 7);
-      next = min<uint8_t>(target, current + rise);
-    } else if (current > target) {
-      uint8_t fall = hasFreshSignal ? max<uint8_t>(10, (current - target + 1) * 5 / 7) : 18;
-      next = current > fall ? current - fall : target;
-      if (next < target) next = target;
-    }
-
-    if (next != current) {
+    const bool isLeft = i < VU_HALF_COUNT;
+    const int distance = isLeft ? (classic ? i : VU_HALF_COUNT - 1 - i) : i - VU_HALF_COUNT;
+    const auto& channel = isLeft ? vuChannelL : vuChannelR;
+    const uint8_t level = channel.level(distance, VU_HALF_COUNT);
+    const uint8_t motion = isLeft ? vuMotionL : vuMotionR;
+    // The channel is already smoothed in elapsed time, exactly once.
+    const uint8_t next = signal && distance < (isLeft ? leftBars : rightBars)
+        ? shapedVuHeight(level, i, maxHeight, motion) : 0;
+    if (next != vuBars[i]) {
       vuBars[i] = next;
       changed = true;
     }
   }
-
-  return changed || hasFreshSignal || vuBarsHaveSignal();
+  return changed || (signal && !vuRendered);
 }
 
 static bool updateSpectrumBars(bool playing, AudioSpectrumSnapshot& spectrum) {
@@ -1737,28 +1654,9 @@ static void drawVuBarInLayout(const VuLayout& layout, int index, int height) {
   int x = vuBarXInLayout(layout, index);
   int y = layout.axisY - height;
   int barH = (layout.symmetric || layout.classic) ? height * 2 + 1 : height;
-  lcd.fillRoundRect(x, y, layout.barWidth, barH, 3, vuBarColor());
-}
-
-static void restoreVuRect(int x, int y, int w, int h) {
-  if (w <= 0 || h <= 0) return;
-  drawPlayerSurfaceRegion(x, y, w, h);
-}
-
-static void restoreShrinkingVuBar(const VuLayout& layout, int index, int oldHeight, int newHeight) {
-  oldHeight = min<int>(oldHeight, layout.maxH);
-  newHeight = min<int>(newHeight, layout.maxH);
-  if (oldHeight <= newHeight) return;
-
-  int x = vuBarXInLayout(layout, index);
-  int exposed = oldHeight - newHeight;
-
-  if (layout.symmetric || layout.classic) {
-    restoreVuRect(x - 1, layout.axisY - oldHeight - 1, layout.barWidth + 2, exposed + 3);
-    restoreVuRect(x - 1, layout.axisY + newHeight - 1, layout.barWidth + 2, exposed + 3);
-  } else {
-    restoreVuRect(x - 1, layout.axisY - oldHeight - 1, layout.barWidth + 2, exposed + 3);
-  }
+  // A fixed three-pixel radius can paint below the axis on a short upright bar.
+  const int radius = layout.symmetric || layout.classic ? 3 : min(3, barH >> 1);
+  lcd.fillRoundRect(x, y, layout.barWidth, barH, radius, vuBarColor());
 }
 
 static void drawVuBaselineInLayout(const VuLayout& layout, int x, int w) {
@@ -1766,15 +1664,18 @@ static void drawVuBaselineInLayout(const VuLayout& layout, int x, int w) {
   lcd.drawFastHLine(x, layout.axisY, w, base);
 }
 
-static void drawSpectrumBarBuffered(const VuLayout& layout, int index, int height) {
+static void drawMeterBarBuffered(const VuLayout& layout, int index, int height, int oldHeight) {
   // Compose ONE column off-screen. Erasing a shrinking cap directly on the
   // LCD briefly blanked pixels that the new rounded cap immediately restored.
   // A fixed stack buffer avoids heap/PSRAM allocation and full-screen sprites.
-  constexpr int bufferH = VU_SYMMETRIC_MAX_H * 2 + 1;
-  uint16_t pixels[VU_BAR_W * bufferH + 1];
+  const bool centered = layout.symmetric || layout.classic;
+  // Cover both rounded ends, including the old cap on a falling edge.
+  const int extent = min(layout.maxH, max(oldHeight, height) + 3);
+  const int bufferH = (centered ? extent * 2 : extent) + 1;
+  uint16_t pixels[VU_BAR_W * (VU_MAX_H + 1) + 1];
   lgfx::LGFX_Sprite bar(&lcd);
   bar.setBuffer(pixels, VU_BAR_W, bufferH, 16);
-  const int top = layout.axisY - VU_SYMMETRIC_MAX_H;
+  const int top = layout.axisY - extent;
   for (int row = 0; row < bufferH; ++row) {
     const uint16_t color = playerSurfaceColorAtY(top + row);
     const uint16_t wire = (color << 8) | (color >> 8);
@@ -1783,10 +1684,11 @@ static void drawSpectrumBarBuffered(const VuLayout& layout, int index, int heigh
     // Keep its wire byte order: the rounded cap and LCD transfer use it too.
     for (int x = 0; x < VU_BAR_W; ++x) pixels[row * VU_BAR_W + x] = wire;
   }
-  bar.drawFastHLine(0, VU_SYMMETRIC_MAX_H, VU_BAR_W, blend565(cLine, cBg, 150));
-  height = constrain(height, 0, VU_SYMMETRIC_MAX_H);
+  if (!layout.classic) bar.drawFastHLine(0, extent, VU_BAR_W, blend565(cLine, cBg, 150));
+  height = constrain(height, 0, layout.maxH);
   if (height > 0) {
-    bar.fillRoundRect(0, VU_SYMMETRIC_MAX_H - height, VU_BAR_W, height * 2 + 1, 3, vuBarColor());
+    const int radius = centered ? 3 : min(3, height >> 1);
+    bar.fillRoundRect(0, extent - height, VU_BAR_W, centered ? height * 2 + 1 : height, radius, vuBarColor());
   }
   // Sprite pixels are already in wire RGB565 order. A synchronous transfer
   // sends the final background + baseline + cap, with no intermediate erase.
@@ -1812,6 +1714,12 @@ static void rememberVuLayout(const VuLayout& layout) {
   vuRenderedStyleKey = layout.styleKey;
   vuRenderedClearY = layout.clearY;
   vuRenderedClearH = layout.clearH;
+}
+
+// Count completed frames with changed pixels, excluding static idle passes.
+static std::atomic<uint32_t> vuFrames{0}, spectrumFrames{0};
+uint32_t Display::meterFrames(bool spectrum) {
+  return (spectrum ? spectrumFrames : vuFrames).load(std::memory_order_relaxed);
 }
 
 static void drawVuMeter(const DisplayModel& m, bool forceFull = false) {
@@ -1850,23 +1758,17 @@ static void drawVuMeter(const DisplayModel& m, bool forceFull = false) {
     return;
   }
 
+  bool painted = false;
   lcd.startWrite();
   for (int i = 0; i < layout.barCount; ++i) {
     if (renderedVuBars[i] == vuBars[i]) continue;
-    if (footerMode() == DisplayFooterMode::Spectrum) {
-      drawSpectrumBarBuffered(layout, i, vuBars[i]);
-      renderedVuBars[i] = vuBars[i];
-      continue;
-    }
-    restoreShrinkingVuBar(layout, i, renderedVuBars[i], vuBars[i]);
-    int x = vuBarXInLayout(layout, i);
-    if (!layout.classic) {
-      drawVuBaselineInLayout(layout, x, layout.barWidth);
-    }
-    drawVuBarInLayout(layout, i, vuBars[i]);
+    drawMeterBarBuffered(layout, i, vuBars[i], renderedVuBars[i]);
+    painted = true;
     renderedVuBars[i] = vuBars[i];
   }
   lcd.endWrite();
+  if (painted)
+    (footerMode() == DisplayFooterMode::Spectrum ? spectrumFrames : vuFrames).fetch_add(1, std::memory_order_relaxed);
 }
 
 static void displayTitleArtist(const DisplayModel& m, String& title, String& artist) {
@@ -1909,7 +1811,8 @@ static LayoutRect captionRect(int growth, const TextBand& band, int availableWid
           min(availableWidth, band.width) + 2 * CAPTION_PAD, band.height};
 }
 
-static TextBand drawInfoContents(const DisplayModel& m, lgfx::LovyanGFX& surface, int x, int top, int width) {
+static TextBand drawInfoContents(const DisplayModel& m, lgfx::LovyanGFX& surface, int x, int top, int width,
+                                 uint8_t opacity = 255) {
   String title;
   String artist;
   displayTitleArtist(m, title, artist);
@@ -1952,13 +1855,13 @@ static TextBand drawInfoContents(const DisplayModel& m, lgfx::LovyanGFX& surface
   int y = top + firstLine;
   int widest = 0;
   for (int i = 0; i < titleCount; ++i) {
-    const int lineWidth = drawUiText(titleLines[i], x, y, *heading, cText, cBg, top_left, surface);
+    const int lineWidth = drawUiText(titleLines[i], x, y, *heading, blend565(cText, cBg, opacity), cBg, top_left, surface);
     widest = max(widest, lineWidth);
     y += fontLineHeight(*heading) + sy(3);
   }
   if (artistCount) y += sy(5);
   for (int i = 0; i < artistCount; ++i) {
-    const int lineWidth = drawUiText(artistLines[i], x, y, *byline, cAccent, cBg, top_left, surface);
+    const int lineWidth = drawUiText(artistLines[i], x, y, *byline, blend565(cAccent, cBg, opacity), cBg, top_left, surface);
     widest = max(widest, lineWidth);
     y += fontLineHeight(*byline) + sy(3);
   }
@@ -1970,6 +1873,10 @@ static void invalidateSlideCaptions();
 
 static void drawInfoRegion(const DisplayModel& m) {
   invalidateSlideCaptions();
+#if HAS_TOUCH
+  // Keep the new model but leave the temporary level in place until it fades.
+  if (footerVolume.active || playerLight.motion.active) return;
+#endif
   const int growth = playerLayout.position;
   const int top = INFO_REGION_Y + infoShiftY(growth);
   drawPlayerSurfaceRegion(INFO_REGION_X + growth, top, INFO_REGION_W - growth, INFO_REGION_H);
@@ -2172,6 +2079,9 @@ struct PlayerSlide {
 
   void warm(const DisplayModel& m) {
     if (!storage) return;
+#if HAS_TOUCH
+    if (footerVolume.active || playerLight.motion.active) return;
+#endif
     const bool expanded = playerLayout.position != 0;
     const int target = expanded ? 0 : ART_GROWTH;
     if (!captions[target != 0].ready) { captureText(m, target); return; }
@@ -2308,6 +2218,7 @@ static void drawArt(const DisplayModel& m) {
 static int growthForFooter(uint8_t key) {
 #if HAS_TOUCH
   if (footerVolume.active) return 0;
+  if (playerLight.motion.active && !playerLayout.active()) return playerLayout.position;
 #endif
   return key == static_cast<uint8_t>(DisplayFooterMode::Off) ? ART_GROWTH : 0;
 }
@@ -2327,19 +2238,64 @@ void Display::drawArtIfNeeded(const DisplayModel& m, bool force) {
   lastRenderedArtKey = artRenderKeyFor(m);
 }
 
+namespace StationFooter {
+constexpr int width = SCREEN_W - sx(44);
+constexpr int pitch = (width + 3) & ~3;
+constexpr int left = (SCREEN_W - width) / 2;
+constexpr uint32_t holdMs = 1400;
+constexpr uint32_t stepMs = COMPACT_LCD ? 54 : 36;
+String text;
+int travel = 0, offset = 0, direction = 1;
+uint32_t due = 0;
+
+static void paint() {
+  const LcdFont& font = *uiFontForSize(3);
+  const int height = fontLineHeight(font);
+  const int top = FOOTER_TEXT_CENTER_Y - height / 2;
+  if (!playerSlide.storage) {
+    drawPlayerSurfaceRegion(left, top, width, height);
+    drawUiTextClipped(text, left - offset, top, font, cAccent, cBg, left, top, width, height);
+    return;
+  }
+  // Reuse the idle transition plane. Composite only the text strip so the
+  // background never flashes between the erase and the next position.
+  playerSlide.scratchCaption = nullptr;
+  playerSlide.scratchIsFooter = false;
+  lgfx::LGFX_Sprite line;
+  line.setColorDepth(SlidePixel::depth);
+  line.setBuffer(playerSlide.scratch, pitch, height);
+  for (int row = 0; row < height; ++row)
+    std::fill_n(playerSlide.scratch + row * pitch, pitch, slidePixel(playerSurfaceColorAtY(top + row)));
+  drawUiTextOnSprite(line, text, -offset, 0, font, cAccent, cBg, width, height);
+  lcd.startWrite();
+  PlayerSlide::send({left, top, pitch, height}, playerSlide.scratch);
+  lcd.waitDMA();
+  lcd.endWrite();
+}
+
+static void tick(uint32_t now) {
+  if (!travel || static_cast<int32_t>(now - due) < 0) return;
+  offset += direction;
+  const bool atEnd = offset == travel || offset == 0;
+  if (atEnd) direction = -direction;
+  due = now + (atEnd ? holdMs : stepMs);
+  paint();
+}
+}
+
 static void drawStationFooter(const DisplayModel& m) {
   drawPlayerSurfaceRegion(FOOTER_REGION_X, FOOTER_REGION_Y, FOOTER_REGION_W, FOOTER_REGION_H);
   resetRenderedVuMeter();
 
-  String station = lcdSafeText(m.station.length() ? m.station : I18n::current().NO_STATION);
   setUiFont(3);
-  drawUiText(fitText(station, SCREEN_W - sx(44)),
-             SCREEN_W / 2,
-             FOOTER_TEXT_CENTER_Y,
-             *currentUiFont,
-             cAccent,
-             cBg,
-             middle_center);
+  StationFooter::text = lcdSafeText(m.station.length() ? m.station : I18n::current().NO_STATION);
+  StationFooter::offset = 0;
+  StationFooter::direction = 1;
+  StationFooter::travel = max<int>(0, uiTextWidth(StationFooter::text) - StationFooter::width);
+  StationFooter::due = millis() + StationFooter::holdMs;
+  if (StationFooter::travel) StationFooter::paint();
+  else drawUiText(StationFooter::text, SCREEN_W / 2, FOOTER_TEXT_CENTER_Y,
+                  *currentUiFont, cAccent, cBg, middle_center);
 }
 
 static void resetDateTimeFooter() {
@@ -3155,8 +3111,8 @@ static void drawVolumeMeterBar(lgfx::LGFX_Sprite* sprite,
   }
 }
 
-static uint32_t volumeMeterFillUnits(uint8_t volume) {
-  return (static_cast<uint32_t>(constrain(volume, 0, 100)) * VU_BAR_COUNT * 256U + 50U) / 100U;
+static uint32_t volumeMeterFillUnits(uint8_t volume, int count = VU_BAR_COUNT) {
+  return (static_cast<uint32_t>(constrain(volume, 0, 100)) * count * 256U + 50U) / 100U;
 }
 
 static int volumeFooterHeight(int column, int maxH, uint32_t units) {
@@ -3429,13 +3385,37 @@ static void drawToolbar(bool playing) {
 
 static void drawTouchGuide() {
   drawPlayerSurfaceRegion(FOOTER_REGION_X, FOOTER_REGION_Y, FOOTER_REGION_W, FOOTER_REGION_H);
-  lcd.fillRoundRect(sx(12), sy(249), sx(456), sy(64), ss(16), cPanelAlt);
   const auto& t = I18n::current();
+  struct Tip { TouchIcons::Icon icon; const char* text; };
+  const Tip pages[][2] = {
+    {{TouchIcons::Stations, t.TOUCH_GUIDE_CONTROLS}, {TouchIcons::Play, t.TOUCH_GUIDE_PLAY}},
+    {{TouchIcons::Next, t.TOUCH_GUIDE_STATION}, {TouchIcons::Meter, t.TOUCH_GUIDE_FOOTER}},
+    {{TouchIcons::Volume, t.TOUCH_GUIDE_VOLUME}, {TouchIcons::Chevron, t.TOUCH_GUIDE_DETAIL}},
+    {{TouchIcons::Muted, t.TOUCH_GUIDE_MUTE}, {TouchIcons::Bulb, t.TOUCH_GUIDE_LIGHT}},
+    {{TouchIcons::Meter, t.TOUCH_GUIDE_NEXT}, {TouchIcons::Meter, t.TOUCH_GUIDE_PREVIOUS}}
+  };
+  static_assert(sizeof(pages) / sizeof(pages[0]) == TouchControls::guidePages);
+  const uint16_t paper = cPanelAlt, ink = touchAccentInk(paper, 45);
+  lcd.fillRoundRect(sx(12), sy(249), sx(456), sy(64), ss(16), paper);
+  lcd.drawRoundRect(sx(12), sy(249), sx(456), sy(64), ss(16), cLine);
+  drawTouchIcon(lcd, TouchIcons::Chevron, sx(36), sy(281), ink, paper, true);
+  drawTouchIcon(lcd, TouchIcons::Chevron, sx(389), sy(281), ink, paper);
+  lcd.drawFastVLine(sx(414), sy(265), sy(32), cLine);
   setUiFont(FONT_SMALL);
-  drawTouchIcon(lcd, TouchIcons::Volume, sx(37), sy(265), cAccent, cPanelAlt);
-  drawTouchIcon(lcd, TouchIcons::Stations, sx(37), sy(296), cAccent, cPanelAlt);
-  drawUiText(fitText(t.TOUCH_GUIDE_VOLUME, sx(350)), sx(62), sy(266), *currentUiFont, cText, cPanelAlt, middle_left);
-  drawUiText(fitText(t.TOUCH_GUIDE_CONTROLS, sx(350)), sx(62), sy(295), *currentUiFont, cText, cPanelAlt, middle_left);
+  const auto label = touchGuidePage < 3 ? t.TOUCH_GUIDE_ONE : t.TOUCH_GUIDE_TWO;
+  drawUiText(fitText(label, sx(80)), sx(96), sy(272), *currentUiFont, ink, paper, middle_center);
+  for (int i = 0; i < TouchControls::guidePages; ++i) {
+    const bool active = i == touchGuidePage;
+    const int w = active ? sx(12) : ss(5);
+    lcd.fillRoundRect(sx(68 + i * 14) - w / 2, sy(294), w, ss(5), ss(2), active ? ink : cMuted);
+  }
+  constexpr int textX = COMPACT_LCD ? 144 : 184;
+  for (int row = 0; row < 2; ++row) {
+    const auto& tip = pages[touchGuidePage][row];
+    const int y = sy(row ? 296 : 266);
+    if (!COMPACT_LCD) drawTouchIcon(lcd, tip.icon, sx(163), y, ink, paper);
+    drawUiText(fitText(tip.text, sx(364 - textX)), sx(textX), y, *currentUiFont, cText, paper, middle_left);
+  }
   const auto& close = TouchControls::guideClose;
   const int cx = sx(close.x + close.w / 2), cy = sy(close.y + close.h / 2), d = ss(6);
   lcd.drawLine(cx-d, cy-d, cx+d, cy+d, cText);
@@ -3464,59 +3444,36 @@ static void drawTouchVolumeControls(bool muted) {
 
 static void paintFooterVolume(const DisplayModel& m, uint8_t level, int mix) {
   using FooterVolume::interpolate;
-  const VuLayout live = currentVuLayout();
-  const bool audio = audioFooterMode() && (m.playing || vuBarsHaveSignal());
+  // Only height and colour change. Use the actual VU/spectrum geometry even
+  // during silence, including the bottom-aligned and centre-out styles.
+  VuLayout layout = currentVuLayout();
+  const bool meter = audioFooterMode();
+  const bool audio = meter && (m.playing || vuBarsHaveSignal());
   const bool volumeBase = footerMode() == DisplayFooterMode::Volume;
-  const int axis = VU_SYMMETRIC_CENTER_Y;
-  const int maxH = VU_SYMMETRIC_MAX_H - ss(4);
-  // Slide the whole spectrum grid left without compressing its gaps. At
-  // 480px each settled bar now fits in exactly one 16px transfer strip.
-  const int volumeLeft = COMPACT_LCD ? ss(8) : sx(16);
-  const int labelRight = SCREEN_W - (COMPACT_LCD ? ss(8) : sx(12));
-  const uint32_t units = volumeMeterFillUnits(level);
-  const uint32_t previousUnits = volumeMeterFillUnits(paintedVolumeLevel < 0 ? level : paintedVolumeLevel);
+  if (!meter) {
+    layout = volumeMeterLayout();
+    layout.axisY = VU_SYMMETRIC_CENTER_Y;
+    layout.maxH = VU_SYMMETRIC_MAX_H;
+  }
+  const int axis = layout.axisY, count = layout.barCount;
+  const bool mirrored = layout.symmetric || layout.classic;
+  const uint32_t units = volumeMeterFillUnits(level, count);
+  const uint32_t previousUnits = volumeMeterFillUnits(paintedVolumeLevel < 0 ? level : paintedVolumeLevel, count);
   const bool levelOnly = mix == 255 && paintedVolumeMix == 255;
-  struct Column { int x, top, height, ghost, dirtyRadius; };
-  Column columns[VU_BAR_COUNT];
-  for (int i = 0; i < VU_BAR_COUNT; ++i) {
-    const int index = FooterVolume::liveIndex(i, VU_BAR_COUNT, audio && live.classic);
-    const int filled = volumeFooterHeight(i, maxH, units);
-    const int source = audio ? min<int>(vuBars[index], live.maxH) :
-                       (volumeBase ? volumeFooterHeight(i, VU_SYMMETRIC_MAX_H, units) : 0);
-    const int fromAxis = audio ? live.axisY : axis;
-    const bool twoSided = !audio || live.symmetric || live.classic;
-    const int sourceHeight = source && twoSided ? 2 * source + 1 : source;
-    const int ghost = volumeMeterGhostHeight(i, maxH);
-    const int fromX = audio ? vuBarXInLayout(live, index) : live.meterX + i * (VU_BAR_W + VU_BAR_GAP);
-    const int columnX = volumeLeft + i * (live.barWidth + live.barGap);
-    const int previous = levelOnly ? volumeFooterHeight(i, maxH, previousUnits) : filled;
-    const int oldGhost = volumeBase ? volumeMeterGhostHeight(i, VU_SYMMETRIC_MAX_H) : 0;
-    columns[i] = {interpolate(fromX, columnX, mix),
-                  interpolate(fromAxis - source, axis - filled, mix),
-                  interpolate(sourceHeight, filled ? 2 * filled + 1 : 0, mix),
-                  interpolate(oldGhost, ghost, mix),
+  struct Column { int x, height, ghost, dirtyRadius; };
+  Column columns[VU_BAR_COUNT]{};
+  for (int i = 0; i < count; ++i) {
+    const int index = FooterVolume::liveIndex(i, count, layout.classic);
+    const int filled = volumeFooterHeight(i, layout.maxH, units);
+    const int source = audio ? min<int>(vuBars[index], layout.maxH) : volumeBase ? filled : 0;
+    const int ghost = volumeMeterGhostHeight(i, layout.maxH);
+    const int previous = levelOnly ? volumeFooterHeight(i, layout.maxH, previousUnits) : filled;
+    columns[i] = {vuBarXInLayout(layout, index), interpolate(source, filled, mix),
+                  volumeBase ? ghost : interpolate(0, ghost, mix),
                   previous == filled ? 0 : max(previous, filled)};
   }
-
-  const LcdFont& large = COMPACT_LCD ? kLcdFontArtist : kLcdFontTitle;
-  const LcdFont& unit = COMPACT_LCD ? kLcdFontSmall : kLcdFontMedium;
-  const int signX = labelRight - uiTextWidth("%", unit);
-  const int labelLeft = volumeLeft + live.meterW + ss(5);
-  const LcdFont& digits = uiTextWidth("100", large) + sx(3) <= signX - labelLeft
-                       ? large : (COMPACT_LCD ? kLcdFontMedium : kLcdFontArtist);
-  const String value(level);
-  const int valueX = signX - sx(3) - uiTextWidth(value, digits);
-  GlyphInfo zero, sign;
-  findGlyph(digits, '0', zero);
-  findGlyph(unit, '%', sign);
-  const int baseline = axis - FOOTER_REGION_Y + (zero.height + 1) / 2;
-  const uint16_t paper = playerSurfaceColorAtY(axis);
-  const uint16_t digitsColor = blend565(cText, paper, mix), unitColor = blend565(blend565(cText, cMuted, 130), paper, mix);
   const uint16_t ghostColor = blend565(cLine, cBg, 118);
-  const uint16_t axisColor = blend565(blend565(cLine, cBg, 150), paper, 255 - mix);
-
-  // Keep the scratch area below 2.5 KiB on the existing display task stack.
-  // Both supported landscape widths divide evenly into these strips.
+  const uint16_t axisColor = blend565(cLine, cBg, 150);
   constexpr int stripW = 16;
   static_assert(SCREEN_W % stripW == 0, "Footer must end on a complete strip");
   alignas(4) uint16_t pixels[stripW * FOOTER_REGION_H + 2];
@@ -3532,38 +3489,122 @@ static void paintFooterVolume(const DisplayModel& m, uint8_t level, int mix) {
     const int right = left + stripW;
     int firstRow = 0, rows = FOOTER_REGION_H;
     if (levelOnly) {
-      // Include both the old and new bar heights when shrinking. Reserve all
-      // three digit cells for 100 -> 99 -> 9, but leave the fixed % untouched.
-      int radius = right > labelLeft && left < signX ? (zero.height + 1) / 2 + 2 : 0;
+      int radius = 0;
       for (const Column& bar : columns)
-        if (bar.x < right && bar.x + VU_BAR_W > left) radius = max(radius, bar.dirtyRadius);
+        if (bar.x < right && bar.x + layout.barWidth > left) radius = max(radius, bar.dirtyRadius);
       if (!radius) continue;
       firstRow = axis - FOOTER_REGION_Y - radius;
-      rows = radius * 2 + 1;
+      rows = mirrored ? radius * 2 + 1 : radius;
     }
     for (int row = firstRow; row < firstRow + rows; ++row)
       std::fill_n(pixels + row * stripW, stripW, background[row]);
-    if (audio && !live.classic && mix < 255)
-      strip.drawFastHLine(live.meterX - left, live.axisY - FOOTER_REGION_Y, live.meterW, axisColor);
+    if (audio && !layout.classic)
+      strip.drawFastHLine(layout.meterX - left, axis - FOOTER_REGION_Y, layout.meterW, axisColor);
     for (const Column& bar : columns) {
-      if (bar.x >= right || bar.x + VU_BAR_W <= left) continue;
+      if (bar.x >= right || bar.x + layout.barWidth <= left) continue;
       if (bar.ghost) strip.fillRoundRect(bar.x - left, axis - FOOTER_REGION_Y - bar.ghost,
-                                         VU_BAR_W, 2 * bar.ghost + 1, 3, ghostColor);
-      if (bar.height) strip.fillRoundRect(bar.x - left, bar.top - FOOTER_REGION_Y,
-                                          VU_BAR_W, bar.height, 3, cAccent);
+              layout.barWidth, mirrored ? 2 * bar.ghost + 1 : bar.ghost, 3, ghostColor);
+      if (bar.height) strip.fillRoundRect(bar.x - left, axis - FOOTER_REGION_Y - bar.height,
+              layout.barWidth, mirrored ? 2 * bar.height + 1 : bar.height, 3, vuBarColor());
     }
-    if (mix && right > valueX && left < labelRight) {
-      drawUiTextOnSprite(strip, value, valueX - left, baseline - zero.height - zero.yOffset,
-                         digits, digitsColor, paper, stripW, FOOTER_REGION_H);
-      drawUiTextOnSprite(strip, "%", signX - left, baseline - sign.height - sign.yOffset,
-                          unit, unitColor, paper, stripW, FOOTER_REGION_H);
-    }
-    // Like drawSpectrumBarBuffered, send the wire-order RGB565 synchronously.
-    // pushSprite can leave DMA reading this strip while the next one is drawn.
+    // Send synchronously so the next strip never overwrites an in-flight DMA buffer.
     lcd.setAddrWindow(left, FOOTER_REGION_Y + firstRow, stripW, rows);
     lcd.writePixels(pixels + firstRow * stripW, stripW * rows, false);
   }
   lcd.endWrite();
+}
+
+static void drawTouchSun(lgfx::LGFXBase& surface, int x, int y, uint16_t color) {
+  surface.fillCircle(x, y, ss(6), color);
+  for (int i = -1; i <= 1; ++i) for (int j = -1; j <= 1; ++j) {
+    if (!i && !j) continue;
+    const int distance = ss(i && j ? 8 : 11);
+    surface.fillCircle(x + distance * i, y + distance * j, ss(2), color);
+  }
+}
+
+// Reuse the artwork transition's idle scratch plane. The level never covers
+// the cover art, and a steady drag transfers only the numeric cells.
+static void paintPlayerLevel(const DisplayModel& m, int value, int mix, bool light) {
+  const int growth = playerLayout.position;
+  const int top = INFO_REGION_Y + infoShiftY(growth);
+  const int previousMix = light ? paintedLightMix : paintedVolumeMix;
+  const int previousValue = light ? paintedLightLevel : paintedVolumeLevel;
+  const bool digitsOnly = mix == 255 && previousMix == 255 && (light || (value == 0) == (previousValue == 0));
+  const bool caption = mix < 128;
+  const LcdFont& digits = light ? (COMPACT_LCD ? kLcdFontArtist : kLcdFontLarge)
+                                : (COMPACT_LCD ? kLcdFontTitle : kLcdFontLevel);
+  const LcdFont& unit = COMPACT_LCD ? kLcdFontSmall : kLcdFontMedium;
+  const int labelH = light ? 0 : fontLineHeight(unit) + sy(6);
+  const int mid = top + INFO_REGION_H / 2 + labelH / 2;
+  const int start = INFO_X + growth;
+  const int width = INFO_W - growth;
+  const int digitW = (uiTextWidth("100", digits) + 2 * ss(4) + 3) & ~3;
+  const int iconW = ss(TouchIcons::Size);
+  const int iconLeft = start + (width - digitW - iconW - ss(10) - uiTextWidth("%", unit)) / 2;
+  const int digitLeft = iconLeft + iconW + ss(10);
+  const int digitRight = digitLeft + digitW - ss(4);
+  // The volume font contains only digits. Skip its empty ascender/descender
+  // margins on the wire and keep the label outside the drag update.
+  const int bandH = light ? fontLineHeight(digits) + sy(8) : sy(44);
+  LayoutRect region{start - CAPTION_PAD, top, (width + 2 * CAPTION_PAD) & ~3, INFO_REGION_H};
+  if (!caption) {
+    const int heading = digitsOnly ? 0 : labelH;
+    region.y = mid - bandH / 2 - heading;
+    region.h = bandH + heading;
+    if (digitsOnly) { region.x = digitLeft; region.w = digitW; }
+  }
+  if (!digitsOnly) PlayerLayout::clearUncovered(paintedCaption, region, drawPlayerSurfaceRegion);
+  const bool buffered = playerSlide.storage && !playerSlide.running;
+  lgfx::LGFX_Sprite canvas;
+  if (buffered) {
+    playerSlide.scratchCaption = nullptr;
+    playerSlide.scratchIsFooter = false;
+    canvas.setColorDepth(SlidePixel::depth);
+    canvas.setBuffer(playerSlide.scratch, region.w, region.h);
+    for (int row = 0; row < region.h; ++row)
+      std::fill_n(playerSlide.scratch + row * region.w, region.w, slidePixel(playerSurfaceColorAtY(region.y + row)));
+  } else drawPlayerSurfaceRegion(region.x, region.y, region.w, region.h);
+  lgfx::LovyanGFX& out = buffered ? static_cast<lgfx::LovyanGFX&>(canvas) : static_cast<lgfx::LovyanGFX&>(lcd);
+  const int ox = buffered ? region.x : 0, oy = buffered ? region.y : 0;
+  if (caption) {
+    const auto band = drawInfoContents(m, out, start - ox, top - oy, width, 255 - mix * 2);
+    if (buffered) {
+      // Only the lines with text and the preceding caption need transferring.
+      // Include the old band when the song changes during the fade.
+      int first = band.top, last = band.top + band.height;
+      if (paintedCaption.h) {
+        first = min(first, max(0, paintedCaption.y - top));
+        last = max(last, min(INFO_REGION_H, paintedCaption.y + paintedCaption.h - top));
+      }
+      region.y += first;
+      region.h = last - first;
+    }
+  } else {
+    const int alpha = 2 * mix - 255;
+    const auto ink = blend565(cText, cBg, alpha);
+    const auto accent = blend565(touchAccentInk(cBg), cBg, alpha);
+    if (!digitsOnly) {
+      if (light) drawTouchSun(out, iconLeft + iconW / 2 - ox, mid - oy, accent);
+      else {
+        drawUiText(fitTextForFont(I18n::current().VOLUME_TITLE, width, unit),
+                   start + width / 2 - ox, region.y - oy, unit, accent, cBg, top_center, out);
+        drawTouchIcon(out, value ? TouchIcons::Volume : TouchIcons::Muted,
+                      iconLeft + iconW / 2 - ox, mid - oy, accent, cBg);
+      }
+      drawUiText("%", digitLeft + digitW - ox, mid + sy(4) - oy, unit, accent, cBg, middle_left, out);
+    }
+    if (light) drawUiText(String(value), digitRight - ox, mid - oy, digits, ink, cBg, middle_right, out);
+    else drawUiText(String(value), digitLeft + digitW / 2 - ox, mid - oy, digits, ink, cBg, middle_center, out);
+  }
+  if (buffered) {
+    lcd.startWrite();
+    const int offset = caption ? (region.y - top) * region.w : 0;
+    PlayerSlide::send(region, playerSlide.scratch + offset);
+    lcd.waitDMA();
+    lcd.endWrite();
+  }
+  if (!digitsOnly) paintedCaption = region;
 }
 
 static void renderInlineVolume(const DisplayModel& m) {
@@ -3571,6 +3612,7 @@ static void renderInlineVolume(const DisplayModel& m) {
   const int mix = footerVolume.frame(millis());
   if (!footerVolume.active) {
     paintedVolumeMix = -1;
+    drawInfoRegion(m);
     if (audioFooterMode()) {
       // Hand the last composited frame to the normal incremental renderer.
       // Its very next column update uses the live envelope with no clear.
@@ -3589,8 +3631,24 @@ static void renderInlineVolume(const DisplayModel& m) {
   if (!PlayerState::instance().tryVolume(level) && paintedVolumeMix >= 0) level = paintedVolumeLevel;
   if (mix == paintedVolumeMix && level == paintedVolumeLevel) return;
   paintFooterVolume(m, level, mix);
+  paintPlayerLevel(m, level, mix, false);
   paintedVolumeMix = mix;
   paintedVolumeLevel = level;
+}
+
+static void renderPlayerBrightness(const DisplayModel& m) {
+  if (!playerLight.motion.active || playerLayout.active()) return;
+  const int mix = playerLight.motion.frame(millis());
+  if (!playerLight.motion.active) {
+    paintedLightMix = -1;
+    drawInfoRegion(m);
+    return;
+  }
+  const int value = (playerLight.level * 100 + 127) / 255;
+  if (mix == paintedLightMix && value == paintedLightLevel) return;
+  paintPlayerLevel(m, value, mix, true);
+  paintedLightMix = mix;
+  paintedLightLevel = value;
 }
 
 static String brightnessPercent(int value) {
@@ -3745,14 +3803,8 @@ static void drawTouchSettings() {
       lcd.fillRoundRect(sx(r.x), sy(r.y), sx(r.w), sy(r.h), ss(12), cPanelAlt);
       if (isFooter || isLed) drawTouchIcon(lcd, isLed ? TouchIcons::Bulb : TouchIcons::Meter, sx(50), cy,
                                             isLed && !led ? cMuted : cAccent, cPanelAlt);
-      else if (isBrightness) {
-        lcd.fillCircle(sx(50), cy, ss(6), ink);
-        for (int i = -1; i <= 1; ++i) for (int j = -1; j <= 1; ++j) {
-          if (!i && !j) continue;
-          const int offset = ss(i && j ? 8 : 11);
-          lcd.fillCircle(sx(50) + offset * i, cy + offset * j, ss(2), ink);
-        }
-      } else {
+      else if (isBrightness) drawTouchSun(lcd, sx(50), cy, ink);
+      else {
         lcd.fillCircle(sx(50), cy, ss(10), isInvert ? ink : cAccent);
         if (isInvert) {
           lcd.fillRect(sx(50), cy - ss(10), ss(11), ss(21), cPanelAlt);
@@ -4573,10 +4625,10 @@ void Display::applyConfig() {
   pendingConfigApply.store(true);
 }
 
-static uint8_t scheduledBrightness(const AppConfig& config) {
+static bool scheduledDaytime(const AppConfig& config) {
   // Avoid a blocking SNTP wait on every LCD frame during initial Wi-Fi setup.
   const time_t now = time(nullptr);
-  if (now < 1483228800) return config.dayBrightness;
+  if (now < 1483228800) return true;
   bool day;
   if (config.solarBrightness) {
     static SolarBrightness::MinuteCache sun;
@@ -4589,7 +4641,11 @@ static uint8_t scheduledBrightness(const AppConfig& config) {
         minute >= config.dayStartMinute && minute < config.nightStartMinute :
         minute >= config.dayStartMinute || minute < config.nightStartMinute;
   }
-  return day ? config.dayBrightness : config.nightBrightness;
+  return day;
+}
+
+static uint8_t scheduledBrightness(const AppConfig& config) {
+  return scheduledDaytime(config) ? config.dayBrightness : config.nightBrightness;
 }
 
 void Display::applyConfigNow() {
@@ -4637,7 +4693,9 @@ void Display::applyConfigNow() {
     targetBrightness = scheduledBrightness(config);
   }
 #if HAS_TOUCH
-  if (touchPage == View::Brightness) {
+  if (touchPage == View::Player && !idle && (playerLight.held || playerLight.saving)) {
+    targetBrightness = playerLight.level;
+  } else if (touchPage == View::Brightness) {
     // Even a zero level set from the web must leave the editor usable.
     if (brightnessPreview >= 0) targetBrightness = brightnessPreview;
     else if (targetBrightness < TouchControls::brightnessMin) targetBrightness = TouchControls::brightnessMin;
@@ -4747,6 +4805,14 @@ void Display::renderNow(const DisplayModel& m) {
   bool dismissSettings = touchSettingsOpen() && (playbackChanged || (volumeChanged && !inlineVolume));
   if (dismissSettings) closeTouchSettings();
   bool dismissVolumePopup = hasRenderedModel && isVolumeScreenActive() && playbackChanged;
+  bool dismissLevel = false;
+#if HAS_TOUCH
+  dismissLevel = playbackChanged && (footerVolume.active || playerLight.motion.active);
+  if (dismissLevel) {
+    clearPlayerFeedback();
+    if (gesture.down) gesture.consumed = true;
+  }
+#endif
 
   if (dismissVolumePopup) {
     dismissVolumePopupNow();
@@ -4762,7 +4828,7 @@ void Display::renderNow(const DisplayModel& m) {
   lastModel = m;
   hasRenderedModel = true;
 
-  if (dismissVolumePopup || dismissSettings) {
+  if (dismissVolumePopup || dismissSettings || dismissLevel) {
     renderCurrent();
     finishRender(true);
     return;
@@ -4898,6 +4964,11 @@ void Display::renderPartial(const DisplayModel& previous, bool footerModeChanged
   if (footerModeChanged || playerLayout.active()) {
     renderFooterConfigFrame();
   } else if (footerChanged) {
+#if HAS_TOUCH
+    // The pinned volume view receives the same level updates as the overlay.
+    // Let the overlay update just its dirty strips until it gives the footer back.
+    if (footerVolume.active && currentFooterMode == DisplayFooterMode::Volume) return;
+#endif
     const uint8_t drawnFooter = footerRenderKey();
     drawFooterRegion(m);
     lastFooterMode = drawnFooter;
@@ -5005,6 +5076,71 @@ void Display::renderStationPickerMarqueeFrame() {
   drawStationPickerMarqueeText(row, stationName, stationPickerMarqueeOffset);
 }
 
+#if HAS_TOUCH
+static TouchControls::Point secondPoint(const TouchPanel::Sample& s) {
+  return {s.second.x * 480 / SCREEN_W, s.second.y * 320 / SCREEN_H, s.second.id};
+}
+
+static void clearPlayerFeedback() {
+  playerLight = {};
+  footerVolume = {};
+  paintedVolumeMix = paintedLightMix = -1;
+}
+
+static void stopPlayerBrightness(const DisplayModel& m) {
+  if (!playerLight.motion.active) return;
+  playerLight = {};
+  paintedLightMix = -1;
+  drawInfoRegion(m);
+}
+
+static void stopPlayerVolume(const DisplayModel& m) {
+  if (!footerVolume.active) return;
+  footerVolume = {};
+  paintedVolumeMix = -1;
+  drawInfoRegion(m);
+  if (footerMode() == DisplayFooterMode::Off)
+    drawPlayerSurfaceRegion(FOOTER_REGION_X, FOOTER_REGION_Y, FOOTER_REGION_W, FOOTER_REGION_H);
+  drawFooterRegion(m);
+}
+
+static void handlePlayerBrightness(const DisplayModel& m, const TouchControls::Command& command,
+                                   TouchSettings::Save saved, uint32_t now) {
+  using TouchSettings::Field;
+  const auto& config = AppConfig::instance();
+  if (playerLight.saving && saved != TouchSettings::Save::Pending) {
+    playerLight.saving = false;
+    if (saved == TouchSettings::Save::Failed) stopPlayerBrightness(m);
+  }
+  if (playerLight.held && (gesture.consumed || config.revision() != playerLight.revision)) {
+    gesture.consumed = gesture.down;
+    stopPlayerBrightness(m);
+    return;
+  }
+  if (command.action == Action::PreviewBrightness) {
+    if (!playerLight.held) {
+      if (saved == TouchSettings::Save::Pending) { gesture.consumed = true; return; }
+      stopPlayerVolume(m);
+      playerLight.revision = config.revision();
+      playerLight.held = true;
+      playerLight.field = !config.autoBrightness ? Field::Brightness :
+                          scheduledDaytime(config) ? Field::DayBrightness : Field::NightBrightness;
+      playerLight.initial = playerLight.field == Field::Brightness ? config.brightness :
+                            playerLight.field == Field::DayBrightness ? config.dayBrightness : config.nightBrightness;
+    }
+    playerLight.level = TouchControls::dragBrightness(playerLight.initial, command.value);
+    playerLight.motion.touch(now);
+  } else if (command.action == Action::CommitBrightness && playerLight.held) {
+    playerLight.held = false;
+    playerLight.motion.touch(now);
+    if (TouchSettings::submit(playerLight.field, playerLight.level)) {
+      submittedPage = View::Player;
+      playerLight.saving = true;
+    } else stopPlayerBrightness(m);
+  } else if (playerLight.held && !gesture.down) stopPlayerBrightness(m);
+}
+#endif
+
 void Display::pollTouch() {
 #if HAS_TOUCH
   if (!touchReady) {
@@ -5014,7 +5150,7 @@ void Display::pollTouch() {
   }
   const uint32_t now = millis();
   static uint32_t lastPoll = 0;
-  if (now - lastPoll < (playerVolumeDragging() ? 12 : 16)) return;
+  if (now - lastPoll < (playerVolumeDragging() ? 12 : gesture.down ? 8 : 16)) return;
   lastPoll = now;
 
   auto& config = AppConfig::instance();
@@ -5053,6 +5189,7 @@ void Display::pollTouch() {
   else if (playerLayout.active() || lastFooterMode != footerRenderKey()) target.view = View::Disabled;
   else {
     if (!gesture.down && touchGuideRequested.exchange(false) && !touchGuideVisible) {
+      touchGuidePage = 0;
       touchGuideVisible = true;
       target.view = View::Disabled; // Wait for the guide and the artwork transition to be painted.
     } else if (touchGuideVisible) target.view = View::Player;
@@ -5063,11 +5200,11 @@ void Display::pollTouch() {
   const int x = sample.x * 480 / SCREEN_W;
   const int y = sample.y * 320 / SCREEN_H;
   target.action = TouchControls::target(target.view, x, y, footerGroup, config.autoBrightness);
-  if (touchGuideVisible && target.view == View::Player && TouchControls::guideClose.contains(x, y))
-    target.action = Action::DismissGuide;
+  if (touchGuideVisible && target.view == View::Player)
+    target.action = TouchControls::guideTarget(x, y);
   if (target.view == View::Player && playerLayout.active()) target.action = Action::None;
   const bool onPlayer = target.view == View::Player || target.view == View::Toolbar || target.view == View::InlineVolume;
-  if (target.view == View::InlineVolume && paintedVolumeMix >= 128 && TouchControls::footerVolumeValue.contains(x, y))
+  if (target.view == View::InlineVolume && paintedVolumeMix >= 128 && TouchControls::playerLevelValue.contains(x, y))
     target.action = Action::Volume;
   if (target.view == View::Toolbar && target.action == Action::Dismiss && !temporaryToolbar) target.action = Action::None;
   if (touchSettingsOpen()) {
@@ -5100,15 +5237,27 @@ void Display::pollTouch() {
   }
 
   if (onPlayer) target.revision = baseKey;
-  auto command = gesture.update(sample.contact, target, sample.id, x, y, now,
-                                !touchGuideVisible && !playerLayout.active(), config.touchDoubleTapMs);
+  if (onPlayer && gesture.pair.active) target.view = gesture.start.view;
+  const auto second = secondPoint(sample);
+  const bool guideButton = touchGuideVisible && !gesture.pair.active &&
+      (TouchControls::inGuide(target.action) || (sample.contact == TouchPanel::Contact::Pair &&
+       TouchControls::inGuide(TouchControls::guideTarget(second.x, second.y))));
+  auto command = gesture.poll(sample.contact, target, sample.id, x, y, now,
+                              !guideButton && !playerLayout.active(), config.touchDoubleTapMs, second);
+  if (gesture.pairResult) TouchPanel::recordPair(gesture.pairResult, command.action);
+  else if (command.action == Action::CycleFooter || (gesture.stationSwipe &&
+           (command.action == Action::Next || command.action == Action::Previous)))
+    TouchPanel::recordSwipe(command.action);
   if (touchPage == View::Brightness && saved != TouchSettings::Save::Pending) previewTouchBrightness(config, command);
-  if (playerVolumeDragging() || (onPlayer && footerVolume.active && gesture.down &&
-      !gesture.consumed && gesture.start.action == Action::Volume)) {
-    footerVolume.touch(now);
-  } else if (!onPlayer) {
-    footerVolume = {};
-    paintedVolumeMix = -1;
+  if (onPlayer) {
+    handlePlayerBrightness(lastModel, command, saved, now);
+    if (footerVolume.active && gesture.down && !gesture.consumed &&
+        (playerVolumeDragging() || gesture.pair.active || gesture.start.action == Action::Volume))
+      footerVolume.touch(now);
+  } else {
+    if (target.view == View::Disabled && hasRenderedModel && !lastModel.apMode && !playerLayout.active())
+      stopPlayerBrightness(lastModel);
+    clearPlayerFeedback();
   }
   if (gesture.down && !gesture.consumed && target.view != View::Disabled) {
     lastActivityMs = touchActivityMs = now;
@@ -5117,12 +5266,30 @@ void Display::pollTouch() {
   // The user can spend as long as needed on stations or volume, then return
   // to the toolbar that opened the page with a fresh inactivity interval.
   if (stationPickerActive || isVolumeScreenActive()) touchActivityMs = now;
+  if (command.action == Action::CommitBrightness || command.action == Action::CycleFooter)
+    finishTouchGuide();
   switch (command.action) {
     case Action::None: break;
+    case Action::PreviewBrightness:
+    case Action::CommitBrightness: break; // Handled on the display task above.
+    case Action::CycleFooter:
+      if (TouchSettings::submit(TouchSettings::Field::Footer,
+                                TouchControls::cycleFooter(TouchSettings::selectedFooter(), command.value))) {
+        submittedPage = View::Player;
+        stopPlayerBrightness(lastModel);
+        stopPlayerVolume(lastModel);
+        temporaryToolbar = false;
+      }
+      break;
     case Action::Wake: notifyActivityNow(); break;
+    case Action::GuidePrevious:
+    case Action::GuideNext:
+      if (touchGuideVisible) touchGuidePage = TouchControls::turnGuide(touchGuidePage, command.action);
+      break;
     case Action::DismissGuide: finishTouchGuide(); break;
     case Action::Reveal:
     case Action::Dismiss:
+      stopPlayerBrightness(lastModel);
       finishTouchGuide();
       temporaryToolbar = command.action == Action::Reveal;
       toolbarBaseKey = baseKey;
@@ -5132,6 +5299,7 @@ void Display::pollTouch() {
     case Action::FooterChoices:
     case Action::Brightness:
     case Action::ThemeChoices:
+      clearPlayerFeedback();
       touchPage = command.action == Action::Settings ? View::Settings :
                   command.action == Action::Brightness ? View::Brightness :
                   command.action == Action::FooterChoices ? View::FooterChoices : View::ThemeChoices;
@@ -5191,9 +5359,16 @@ void Display::pollTouch() {
       break;
     }
     default:
-      if (InputController::instance().postTouch(command) && (command.action == Action::VolumeDrag || command.action == Action::PlayerVolume)) {
-        gesture.sentSteps += command.value;
-        if (command.action == Action::PlayerVolume) finishTouchGuide();
+      if (InputController::instance().postTouch(command)) {
+        if (command.action == Action::Next || command.action == Action::Previous || command.action == Action::TogglePlay)
+          finishTouchGuide();
+        if (command.action == Action::VolumeDrag || command.action == Action::PlayerVolume)
+          gesture.sentSteps += command.value;
+        if (command.action == Action::PlayerVolume || command.action == Action::PlayerMute) {
+          stopPlayerBrightness(lastModel);
+          finishTouchGuide();
+          footerVolume.touch(now);
+        }
       }
       break;
   }
@@ -5211,7 +5386,7 @@ void Display::tickNow() {
   if (bootActive) {
     setSpectrumDisplayVisibility(false);
     unsigned long now = millis();
-    if (!lastBootFrameMs || now - lastBootFrameMs >= METER_RENDER_MS) {
+    if (!lastBootFrameMs || now - lastBootFrameMs >= BOOT_METER_RENDER_MS) {
       if (bootProgress < bootProgressTarget) {
         uint8_t remaining = bootProgressTarget - bootProgress;
         uint8_t step = max<uint8_t>(1, static_cast<uint8_t>((remaining + 5) / 6));
@@ -5267,7 +5442,7 @@ void Display::tickNow() {
 
   renderFooterConfigFrame();
   renderAudioMeterFrame(false);
-  renderDateTimeFooterFrame(false);
+  renderTextFooterFrame();
   renderStationPickerMarqueeFrame();
 
   bool popupExpired = volumePopupUntil && !isVolumeScreenActive();
@@ -5279,8 +5454,10 @@ void Display::tickNow() {
   }
   renderVolumePopupFrame(false);
 #if HAS_TOUCH
-  if (hasRenderedModel && !idleBlanked && !idleClockActive && !lastModel.apMode && !stationPickerActive && !isVolumeScreenActive())
+  if (hasRenderedModel && !idleBlanked && !idleClockActive && !lastModel.apMode && !stationPickerActive && !isVolumeScreenActive()) {
     renderInlineVolume(lastModel);
+    renderPlayerBrightness(lastModel);
+  }
 #endif
   applyConfigNow();
 }
@@ -5341,21 +5518,16 @@ bool Display::renderPlayerLayout(uint8_t footerKey) {
   return true;
 }
 
-void Display::renderDateTimeFooterFrame(bool force) {
+void Display::renderTextFooterFrame() {
 #if HAS_TOUCH
   if (footerVolume.active) return;
 #endif
-  if (!hasRenderedModel || playerLayout.active() || playerLayout.position != 0 ||
-      idleBlanked ||
-      idleClockActive ||
-      lastModel.apMode ||
-      stationPickerActive ||
-      isVolumeScreenActive() ||
-      footerMode() != DisplayFooterMode::DateTime) {
-    return;
-  }
-
-  drawDateTimeFooter(force);
+  if (!hasRenderedModel || bootActive || playerLayout.active() || playerLayout.position != 0 ||
+      playerSlide.running || idleBlanked || idleClockActive || idleGuardBlanked ||
+      lastModel.apMode || stationPickerActive || isVolumeScreenActive()) return;
+  const auto mode = footerMode();
+  if (mode == DisplayFooterMode::DateTime) drawDateTimeFooter();
+  else if (mode == DisplayFooterMode::Station) StationFooter::tick(millis());
 }
 
 void Display::renderAudioMeterFrame(bool force) {
@@ -5367,14 +5539,16 @@ void Display::renderAudioMeterFrame(bool force) {
   // while the LCD retains its envelope and decays towards silence below.
   const bool spectrum = footerMode() == DisplayFooterMode::Spectrum;
   setSpectrumDisplayVisibility(visible && spectrum);
+  if (!visible || spectrum || !lastModel.playing) nextVuFrameMs = 0;
   if (!visible) {
     return;
   }
 
   unsigned long now = millis();
-  const unsigned long frameInterval = spectrum ? SPECTRUM_RENDER_MS : METER_RENDER_MS;
-  if (!force && now - lastMeterRenderMs < frameInterval) return;
+  const uint32_t interval = spectrum ? SPECTRUM_RENDER_MS : VuDynamics::FrameMs;
+  if (!force && now - lastMeterRenderMs < interval) return;
   lastMeterRenderMs = now;
+  if (!spectrum && lastModel.playing) nextVuFrameMs = now + interval;
 
   if (!lastModel.playing && !spectrum) {
     // Visibility changes already zero the input bars. The LCD can still hold

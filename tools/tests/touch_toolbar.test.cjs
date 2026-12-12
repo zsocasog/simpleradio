@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../../src/display/display.cpp'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../../src/display/display.cpp'), 'utf8').replace(/\r\n/g,'\n');
 const body = signature => source.split(signature + ' {')[1].split(/\r?\n\}/)[0];
 const names = new Proxy({}, {get: (_, key) => key});
 function harness(initial = 'Spectrum') {
@@ -18,11 +18,23 @@ function harness(initial = 'Spectrum') {
       selectedFooter:()=>c.footerIndex,submit:(field, value)=>{saves.push([field,value]);return true;}},
     TouchControls:{target:(view)=>['Disabled','InlineVolume'].includes(view) ? 'None' : c.action, choiceAt:()=>c.choice,
       footerGroupAt:()=>c.choice,footerGroupFor:i=>[2,3,4].includes(i)?1:0,brightnessModeAt:()=>c.choice,
-      brightnessRowAt:()=>c.choice,brightnessValue:x=>x,footerVolumeValue:{contains:()=>c.onValue},guideClose:{contains:()=>c.overClose}},
-    TouchPanel:{Contact:names,retry:()=>c.panelResponds,read:()=>({contact:'Single',id:1,x:50,y:100})},
+      dragBrightness:(initial,dy)=>initial-dy,cycleFooter:(_,dir)=>dir===1?2:8,
+      brightnessRowAt:()=>c.choice,brightnessValue:x=>x,playerLevelValue:{contains:()=>c.onValue},
+      guideTarget:()=>c.overClose?'DismissGuide':c.action,inGuide:a=>['GuideNext','GuidePrevious','DismissGuide'].includes(a),
+      turnGuide:(page,a)=>(page+(a==='GuideNext'?1:4))%5},
+    pairReports:[],TouchPanel:{Contact:names,retry:()=>c.panelResponds,read:()=>({contact:'Single',id:1,x:50,y:100}),
+      recordPair:(reason,action)=>c.pairReports.push([reason,action]),
+      recordSwipe:action=>c.swipes.push(action)},swipes:[],
     StationManager:{instance:()=>({})}, InputController:{instance:()=>({postTouch:cmd=>{posted.push(cmd.action);return c.enqueue;}})},
-    gesture:{down:false,sentSteps:0,start:{},update(_contact, hit,_id,_x,_y,_now,_shortcuts,delay){
-      c.delay=delay;views.push(hit.view);return {action:hit.action,value:hit.item};}},
+    gesture:{down:false,sentSteps:0,start:{},pair:{active:false},poll(_contact, hit,_id,_x,_y,_now,shortcuts,delay){
+      c.delay=delay;c.allowShortcuts=shortcuts;views.push(hit.view);
+      // Vertical drags are independent of whether the moving player accepts a tap.
+      const action=c.dragging&&c.action==='PlayerVolume'?'PlayerVolume':hit.action;
+      return {action,value:c.delta??hit.item};}},
+    secondPoint:()=>({}),day:true,scheduledDaytime:()=>c.day,
+    playerLight:{motion:{touch(){this.active=true;}}},clearPlayerFeedback(){c.footerVolume.active=false;c.playerLight.held=false;},
+    drawFooterRegion(){},stopPlayerBrightness(){c.playerLight.held=c.playerLight.motion.active=false;},
+    stopPlayerVolume(){c.footerVolume.active=false;},
     now:10000, lastPoll:0, TOUCH_TIMEOUT_MS:8500, SCREEN_W:480, SCREEN_H:320,
     millis:()=>c.now, touchReady:true, hasRenderedModel:true, lastModel:{apMode:false,volume:35},
     touchStandby:false,idleBlanked:false,idleClockActive:false,idleGuardBlanked:false,panelSleeping:false,
@@ -30,7 +42,7 @@ function harness(initial = 'Spectrum') {
     isVolumeScreenActive:()=>c.volumePopupUntil>c.now, dismissVolumePopupNow(){c.volumePopupUntil=0;c.touchVolumeOpen=false;},
     temporaryToolbar:false,toolbarBaseKey:initial,touchActivityMs:0,lastActivityMs:0,
     playerVolumeDragging:()=>Boolean(c.dragging),footerVolume:{active:false,touch(){this.active=true;}},paintedVolumeMix:-1,
-    pendingGuide:false,touchGuideVisible:false,acknowledgements:0,enqueue:true,
+    pendingGuide:false,touchGuideVisible:false,touchGuidePage:0,acknowledgements:0,enqueue:true,
     touchGuideRequested:{store(value){c.pendingGuide=value;},exchange(value){const old=c.pendingGuide;c.pendingGuide=value;return old;}},
     footerKeyFor:mode=>mode,lastFooterMode:initial,
     playerLayout:{active:()=>c.moving,target:0}, ART_GROWTH:28, moving:false, touchPage:'Player', submittedPage:'Player',
@@ -43,7 +55,7 @@ function harness(initial = 'Spectrum') {
   const js = code => code.replace(/^#(?:if HAS_TOUCH|endif).*$/gm,'').replace(/::/g,'.')
     .replace('static uint32_t lastPoll = 0;', '')
     .replace('TouchControls.Target target;', "const target = {view:'Disabled', action:'None', item:-1};")
-    .replace(/\bconst (?:auto|bool|uint8_t|uint32_t|int) /g,'const ')
+    .replace(/\bconst (?:auto&?|bool|uint8_t|uint32_t|int) /g,'const ')
     .replace(/\bauto&? /g,'let ').replace(/\bint next/g,'let next');
   vm.runInContext('function footerMode(){'+js(body('static DisplayFooterMode footerMode()'))+'\n}',c);
   vm.runInContext('function footerRenderKey(){'+js(body('static uint8_t footerRenderKey()'))+'\n}',c);
@@ -51,6 +63,9 @@ function harness(initial = 'Spectrum') {
   const preview=js(body('static void previewTouchBrightness(const AppConfig& config, const TouchControls::Command& command)'))
     .replace('using TouchSettings.Field;', 'const Field=TouchSettings.Field;');
   vm.runInContext('function previewTouchBrightness(config, command){'+preview+'\n}',c);
+  const light=js(body('static void handlePlayerBrightness(const DisplayModel& m, const TouchControls::Command& command,\n                                   TouchSettings::Save saved, uint32_t now)'))
+    .replace('using TouchSettings.Field;', 'const Field=TouchSettings.Field;');
+  vm.runInContext('function handlePlayerBrightness(m,command,saved,now){'+light+'\n}',c);
   vm.runInContext('function poll(){'+js(body('void Display::pollTouch()'))+'\n}',c);
   const poll=(action='None',ms=17)=>{c.action=action;c.now+=ms;c.poll();return views.at(-1);};
   const paint=()=>{c.lastFooterMode=c.footerRenderKey();};
@@ -81,6 +96,42 @@ test('the first guide and a web replay wait for the player, keep the selected fo
   h.poll('PlayerVolume'); assert.equal(h.c.touchGuideVisible,true);
   h.c.enqueue=true; h.poll('PlayerVolume'); assert.equal(h.c.touchGuideVisible,false);
   assert.equal(h.c.acknowledgements,3); assert.equal(h.cfg.displayFooterModeId,'Off');
+});
+
+test('all guide captions fit the LCD font without clipping in both resolutions',()=>{
+  const font=fs.readFileSync(path.join(__dirname,'../../src/display/lcd_font_data.h'),'utf8')
+    .split('kLcdFontSmallGlyphs[]')[1].split('};')[0];
+  const glyphs=new Map([...font.matchAll(/\{0x([a-fA-F0-9]+),[^\n]+?, (\d+)\}/g)]
+    .map(m=>[String.fromCodePoint(parseInt(m[1],16)),Number(m[2])]));
+  for(const lang of ['en','hu','template']){
+    const pack=fs.readFileSync(path.join(__dirname,'../../data/i18n',lang+'.js'),'utf8');
+    const tips=[...pack.matchAll(/"TOUCH_GUIDE_([A-Z]+)": "([^"]+)"/g)];
+    assert.equal(tips.length,12);
+    for (const [,key,text] of tips) {
+      const width=[...text].reduce((w,char)=>w+glyphs.get(char),0);
+      for (const scale of [1,2/3]) {
+        const available=['ONE','TWO'].includes(key)?80:scale===1?180:220;
+        assert.ok(width<=Math.round(scale*available),lang+' '+key+' '+width);
+      }
+    }
+  }
+});
+
+test('the guide pages stay on the footer and gestures are available on the player above it',()=>{
+  const h=harness('Spectrum');const {c}=h;
+  for(const action of ['CycleFooter','PlayerMute','CommitBrightness','TogglePlay','Next']) {
+    c.footerVolume.active=false; h.paint(); c.pendingGuide=true; h.poll();h.paint();
+    assert.equal(c.touchGuidePage,0);
+    for (const page of [1,2,3,4,0]) {
+      h.poll('GuideNext');assert.equal(c.touchGuidePage,page); assert.equal(c.allowShortcuts,false);
+      assert.notEqual(c.footerRenderKey(),c.lastFooterMode); h.paint();
+    }
+    h.poll('GuidePrevious');assert.equal(c.touchGuidePage,4);h.paint();
+    assert.equal(c.touchGuideVisible,true); h.poll(action);
+    assert.equal(c.allowShortcuts,true); assert.equal(c.touchGuideVisible,false);
+  }
+  assert.equal(c.acknowledgements,5);
+  assert.deepEqual(h.posted,['PlayerMute','TogglePlay','Next']);
 });
 
 test('a tap reveals over Off, touches wait for the painted bar, and repeated station steps keep it open',()=>{
@@ -142,7 +193,37 @@ test('brightness previews while dragging, cancels cleanly and saves just the rel
   assert.equal(h.pages.length,paints);
   h.poll('Back'); assert.equal(c.touchPage,'Settings');
 });
-test('only the visible footer percentage opens volume, and covered controls take no taps',()=>{
+test('paired commands use the active schedule slot, save once on release and never post a station change',()=>{
+  for(const [auto,day,field,value] of [[false,false,'Brightness',210],[true,true,'DayBrightness',165],[true,false,'NightBrightness',20]]){
+    const h=harness('Spectrum'); h.cfg.autoBrightness=auto;h.c.day=day;
+    h.c.gesture.down=true; h.c.delta=16; h.poll('PreviewBrightness'); h.c.delta=20;h.poll('PreviewBrightness');
+    assert.equal(h.c.playerLight.level,value); assert.deepEqual(h.saves,[]);
+    h.c.day=!day;h.c.gesture.down=false;h.poll('CommitBrightness');
+    assert.deepEqual(h.saves,[[field,value]]); assert.deepEqual(h.posted,[]);
+    h.c.result='Saved';h.poll();assert.equal(h.c.playerLight.saving,false);
+  }
+  const h=harness('Spectrum');h.c.delta=1;h.poll('CycleFooter');h.c.delta=-1;h.poll('CycleFooter');
+  assert.deepEqual(h.saves,[['Footer',2],['Footer',8]]); assert.deepEqual(h.posted,[]);
+  assert.deepEqual(h.c.swipes,['CycleFooter','CycleFooter']);
+  h.poll('PlayerMute');assert.deepEqual(h.posted,['PlayerMute']);assert.equal(h.c.footerVolume.active,true);
+});
+test('only completed pair outcomes are forwarded to the panel diagnostics',()=>{
+  const h=harness('Spectrum');
+  h.poll('PreviewBrightness');
+  assert.deepEqual(h.c.pairReports,[]);
+  h.c.gesture.pairResult='brightness'; h.poll('CommitBrightness');
+  h.c.gesture.pairResult='bad_report'; h.poll('None');
+  h.c.gesture.pairResult=null; h.poll('None');
+  assert.deepEqual(h.c.pairReports,[['brightness','CommitBrightness'],['bad_report','None']]);
+});
+test('cancelled and stale paired brightness edits discard their preview without writing',()=>{
+  for(const stale of [false,true]){
+    const h=harness('Spectrum');h.c.gesture.down=true;h.c.delta=25;h.poll('PreviewBrightness');
+    if(stale)h.cfg.revision=()=>6;else h.c.gesture.consumed=true;
+    h.poll('CommitBrightness');assert.equal(h.c.playerLight.held,false);assert.deepEqual(h.saves,[]);
+  }
+});
+test('only the visible metadata percentage opens volume, and covered controls take no taps',()=>{
   const h=harness('Controls'); h.c.footerVolume.active=true;
   assert.equal(h.poll('Next'),'InlineVolume'); assert.deepEqual(h.posted,[]);
   h.c.onValue=true;
@@ -153,7 +234,7 @@ test('only the visible footer percentage opens volume, and covered controls take
 
 test('a volume drag from Off keeps its original player target while artwork is shrinking',()=>{
   const h=harness('Off'); h.c.gesture.start={view:'Player'}; h.c.dragging=true;
-  assert.equal(h.poll(),'Player'); assert.equal(h.c.footerVolume.active,true);
+  assert.equal(h.poll('PlayerVolume'),'Player'); assert.equal(h.c.footerVolume.active,true);
   h.c.moving=true; assert.equal(h.poll(),'Player');
   h.c.dragging=false; assert.equal(h.poll(),'InlineVolume');
   assert.equal(h.cfg.displayFooterModeId,'Off'); assert.equal(h.c.temporaryToolbar,false);
@@ -162,11 +243,14 @@ test('a volume drag from Off keeps its original player target while artwork is s
 test('a fresh swipe can reverse the return to expanded artwork without tapping hidden controls',()=>{
   const h=harness('Off'); h.c.moving=true; h.c.playerLayout.target=28;
   assert.equal(h.poll('Reveal'),'Player'); assert.equal(h.c.temporaryToolbar,false);
-  h.c.dragging=true; assert.equal(h.poll(),'Player'); assert.equal(h.c.footerVolume.active,true);
+  h.c.dragging=true; assert.equal(h.poll('PlayerVolume'),'Player'); assert.equal(h.c.footerVolume.active,true);
 });
 
-test('volume strips cover the whole transition but update only changed bars and digits during a drag',()=>{
+test('volume strips use the live grid and update only changed columns during a drag',()=>{
   const paint=body('static void paintFooterVolume(const DisplayModel& m, uint8_t level, int mix)');
+  assert.match(paint,/vuBarXInLayout\(layout, index\)/);
+  assert.match(paint,/volumeFooterHeight\(i, layout.maxH, units\)/);
+  assert.doesNotMatch(paint,/drawUiText|volumeLeft|labelRight/);
   const width=Number(paint.match(/constexpr int stripW = (\d+);/)[1]);
   // LovyanGFX pushSprite permits DMA to retain pixels across iterations of
   // startWrite. Exercise the same synchronous transfer as the spectrum bars.
@@ -191,12 +275,13 @@ test('volume strips cover the whole transition but update only changed bars and 
           frame.set(src.subarray(row*width,(row+1)*width),(offset+row)*screen+dest);
       }
     };
-    const axis=screen===480?278:209, labelLeft=screen===480?398:267, signX=screen===480?451:305;
-    const send=vm.runInNewContext('(left,levelOnly)=>{'+crop+transfer+'}',{
-      pixels,lcd,stripW:width,FOOTER_REGION_Y:top,FOOTER_REGION_H:height,axis,labelLeft,signX,
-      zero:{height:screen===480?22:16},VU_BAR_W:screen===480?9:6,max:Math.max,
+    const axis=screen===480?278:209, signX=screen===480?451:305;
+    const geometry={
+      pixels,lcd,stripW:width,FOOTER_REGION_Y:top,FOOTER_REGION_H:height,axis,
+      layout:{barWidth:screen===480?9:6},mirrored:true,max:Math.max,
       columns:[{x:32,dirtyRadius:16},{x:64,dirtyRadius:0}]
-    });
+    };
+    const send=vm.runInNewContext('(left,levelOnly)=>{'+crop+transfer+'}',geometry);
     for(let left=0;left<screen;left+=width) { pixels.fill(left+1); send(left,false); }
     pixels.fill(0);
     assert.equal(written,screen*height);
@@ -210,7 +295,12 @@ test('volume strips cover the whole transition but update only changed bars and 
     assert.equal(frame[(center+16)*screen+32],1000+center+16);
     assert.equal(frame[(center+17)*screen+32],33);
     assert.equal(frame[center*screen+64],65);
-    assert.equal(frame[center*screen+signX-5],1000+center);
+    assert.equal(frame[center*screen+signX-5],Math.floor((signX-5)/width)*width+1);
+    geometry.axis=screen===480?311:233;geometry.mirrored=false;
+    geometry.columns[0].dirtyRadius=screen===480?65:48;
+    written=0;send(32,true);
+    assert.equal(written,width*geometry.columns[0].dirtyRadius);
+    assert.equal(offset+lines,geometry.axis-top);
   }
 });
 
@@ -223,7 +313,8 @@ function volumeFrames(mode) {
     footerMode:()=>c.mode, audioFooterMode:()=>['Spectrum','Vu'].includes(c.mode),
     PlayerState:{instance:()=>({tryVolume:()=>!c.busy})},
     paintedVolumeMix:-1, paintedVolumeLevel:-1, mix:255,
-    paintFooterVolume:(_model,value,mix)=>paints.push([value,mix]),
+    paintFooterVolume:(_model,value,mix)=>paints.push([value,mix]),levels:[],title:'Original',
+    paintPlayerLevel:(_model,value,mix)=>c.levels.push([value,mix]),drawInfoRegion:m=>c.restored=m.title,
     drawFooterRegion:()=>restores.push(c.mode),
     vuBars:[9,17,4], renderedVuBars:[], VU_BAR_COUNT:3, vuBarsHaveSignal:()=>true,
     std:{copy_n:(src,count,dst)=>dst.splice(0,dst.length,...src.slice(0,count))},
@@ -232,7 +323,7 @@ function volumeFrames(mode) {
   const render=body('static void renderInlineVolume(const DisplayModel& m)')
     .replaceAll('::','.').replace('const int mix','const mix').replace('uint8_t level','let level');
   vm.runInContext('function frame(m){'+render+'\n}',c);
-  return {c,paints,restores,tick:(volume=48)=>c.frame({volume,playing:true})};
+  return {c,paints,restores,tick:(volume=48)=>c.frame({volume,playing:true,title:c.title})};
 }
 
 test('the footer waits for the artwork, keeps the painted level on contention and skips unchanged frames',()=>{
@@ -241,7 +332,9 @@ test('the footer waits for the artwork, keeps the painted level on contention an
   c.moving=true; c.playerLayout.position=0; tick(); assert.deepEqual(paints,[]);
   c.moving=false; tick(); tick(); c.busy=true; tick(12); assert.deepEqual(paints,[[48,255]]);
   c.busy=false; tick(0); tick(100); assert.deepEqual(paints.slice(-2),[[0,255],[100,255]]);
+  assert.deepEqual(c.levels,paints);c.title='Updated while dragging';
   c.finished=true; c.mix=0; tick(); assert.deepEqual(restores,[]); assert.equal(c.paintedVolumeMix,-1);
+  assert.equal(c.restored,c.title);
 });
 
 test('release hands live heights back to the audio renderer and restores the current non-audio footer',()=>{

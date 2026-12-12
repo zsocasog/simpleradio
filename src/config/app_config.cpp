@@ -1,4 +1,5 @@
 #include "app_config.h"
+#include "../state/equalizer_json.h"
 #include "../i18n/i18n.h"
 #include "../artwork/artwork_json.h"
 
@@ -36,6 +37,29 @@ void AppConfig::captureIrRemoteCodes(size_t profile) {
 }
 void AppConfig::restoreIrRemoteCodes(size_t profile) {
   for (size_t i = 0; i < IrRemotePolicy::ACTIONS.size(); ++i) this->*irCodeMembers[i] = irRemoteCodes[profile][i];
+}
+
+// An optional, bounded list in the same atomic config as the other settings.
+static bool validEqPresets(const String& source) {
+  if (!source.length() || source.length() > 2048) return false;
+  IrLayoutAllocator allocator;
+  JsonDocument presets(&allocator);
+  if (deserializeJson(presets, source, DeserializationOption::NestingLimit(3)) ||
+      !presets.is<JsonArray>() || presets.size() > 10) return false;
+  size_t index = 0;
+  for (JsonVariantConst entry : presets.as<JsonArrayConst>()) {
+    GraphicEq::Bands bands;
+    if (!entry.is<JsonObjectConst>() || entry.size() != 2 || !entry["name"].is<const char*>() ||
+        !GraphicEq::readBands(entry["bands"], bands)) return false;
+    const JsonString name = entry["name"].as<JsonString>();
+    if (!name.size() || name.size() > 96 || name.c_str()[0] == ' ' || name.c_str()[name.size()-1] == ' ') return false;
+    for (size_t j = 0; j < name.size(); ++j)
+      if (static_cast<uint8_t>(name.c_str()[j]) < 32) return false;
+    for (size_t j = 0; j < index; ++j)
+      if (!strcasecmp(name.c_str(), presets[j]["name"].as<const char*>())) return false;
+    ++index;
+  }
+  return true;
 }
 
 bool AppConfig::normalizeIrRemoteLayout(const String& source, String& normalized) {
@@ -208,6 +232,7 @@ void AppConfig::load() {
     frontLedVolumeEnabled = false; frontLedStartPixel = 1; frontLedReverse = false;
     doc.remove("frontLedVolumeEnabled"); doc.remove("frontLedStartPixel"); doc.remove("frontLedReverse");
   }
+  if (!doc["eqPresets"].isUnbound() && !validEqPresets(doc["eqPresets"].as<String>())) doc.remove("eqPresets");
   if (!applyJson(doc)) {
     // A damaged optional layout must not discard WiFi-independent settings or
     // the previously taught legacy IR codes.
@@ -256,6 +281,7 @@ bool AppConfig::save() {
   doc["solarLatitudeE2"] = solarLatitudeE2;
   doc["solarLongitudeE2"] = solarLongitudeE2;
   doc["monoOutput"] = monoOutput;
+  doc["eqPresets"] = eqPresets;
   doc["dayBrightness"] = dayBrightness;
   doc["nightBrightness"] = nightBrightness;
   doc["dayStartMinute"] = dayStartMinute;
@@ -384,6 +410,7 @@ String AppConfig::toJson() const {
   doc["solarLatitudeE2"] = solarLatitudeE2;
   doc["solarLongitudeE2"] = solarLongitudeE2;
   doc["monoOutput"] = monoOutput;
+  doc["eqPresets"] = eqPresets;
   doc["dayBrightness"] = dayBrightness;
   doc["nightBrightness"] = nightBrightness;
   doc["dayStartMinute"] = dayStartMinute;
@@ -504,6 +531,8 @@ bool AppConfig::validFrontLedVolume(const JsonDocument& doc) const {
 }
 
 bool AppConfig::applyJson(const JsonDocument& doc) {
+  if (!doc["eqPresets"].isUnbound() &&
+      (!doc["eqPresets"].is<const char*>() || !validEqPresets(doc["eqPresets"].as<String>()))) return false;
   const I18n::Pack* language = I18n::find(doc["language"].as<const char*>());
   if (!doc["language"].isUnbound() && !language) return false;
   if (!validFrontLedVolume(doc)) return false;
@@ -583,6 +612,7 @@ bool AppConfig::applyJson(const JsonDocument& doc) {
   if (doc["solarLongitudeE2"].is<int16_t>() && abs(doc["solarLongitudeE2"].as<int>()) <= 18000)
     solarLongitudeE2 = doc["solarLongitudeE2"];
   if (doc["monoOutput"].is<bool>()) monoOutput = doc["monoOutput"];
+  if (doc["eqPresets"].is<const char*>()) eqPresets = doc["eqPresets"].as<String>();
   if (doc["dayBrightness"].is<int>()) dayBrightness = constrain(doc["dayBrightness"].as<int>(), 0, 255);
   if (doc["nightBrightness"].is<int>()) nightBrightness = constrain(doc["nightBrightness"].as<int>(), 0, 255);
   if (doc["dayStartMinute"].is<int>()) dayStartMinute = constrain(doc["dayStartMinute"].as<int>(), 0, 1439);

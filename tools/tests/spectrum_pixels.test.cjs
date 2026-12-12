@@ -18,7 +18,8 @@ function body(text, marker) {
   throw new Error(marker);
 }
 function translate(code) {
-  return code.replace(/\b(?:constexpr|const) (?:int32_t|uint16_t|uint8_t|int) /g, 'const ')
+  return code.replace(/\b(?:constexpr|const) (?:int32_t|uint16_t|uint8_t|int|bool) /g, 'const ')
+    .replace('VU_BAR_GAP / 2', 'Math.floor(VU_BAR_GAP / 2)')
     .replace(/\b(?:int32_t|uint16_t|uint8_t|int) /g, 'let ')
     .replace(/(?:min|max)<(?:int32_t|int)>/g, match => match.startsWith('min') ? 'min' : 'max');
 }
@@ -61,15 +62,14 @@ function renderer(width = 480, height = 320, accent = 0xfd20, bg = 0x0821) {
   const lcd = new Canvas(); lcd.setBuffer(new Uint16Array(width * height), width, height);
   const context = vm.createContext({ lcd, Sprite: Canvas, Uint16Array, SCREEN_W: width, SCREEN_H: height,
     VU_BAR_W: barWidth, VU_BAR_GAP: Math.min(sx(7), sy(7)), VU_BAR_COUNT: 24,
-    VU_SYMMETRIC_MAX_H: maxH, cBg: bg, cPanel: 0x1082, cPanelAlt: 0x2104, cLine: 0x39e7,
+    VU_MAX_H: width === 480 ? 65 : 48, VU_SYMMETRIC_MAX_H: maxH, cBg: bg, cPanel: 0x1082, cPanelAlt: 0x2104, cLine: 0x39e7,
     min: Math.min, max: Math.max, sy, constrain: (v, lo, hi) => Math.min(hi, Math.max(lo, v)),
     blend565: (a, b, alpha) => Math.round((a * alpha + b * (255 - alpha)) / 255),
     vuBarColor: () => accent });
   const definitions = [
     ['playerSurfaceColorAtY', 'y'], ['drawPlayerSurfaceRegion', 'x,y,w,h'],
     ['vuBarXInLayout', 'layout,index'], ['drawVuBarInLayout', 'layout,index,height'],
-    ['restoreVuRect', 'x,y,w,h'], ['restoreShrinkingVuBar', 'layout,index,oldHeight,newHeight'],
-    ['drawVuBaselineInLayout', 'layout,x,w'], ['drawSpectrumBarBuffered', 'layout,index,height'],
+    ['drawVuBaselineInLayout', 'layout,x,w'], ['drawMeterBarBuffered', 'layout,index,height,oldHeight'],
   ].map(([name, args]) => {
     const marker = new RegExp(`static (?:void|uint16_t|int) ${name}\\(`).exec(source)[0];
     let code = body(source, marker)
@@ -80,10 +80,10 @@ function renderer(width = 480, height = 320, accent = 0xfd20, bg = 0x0821) {
   vm.runInContext(definitions, context);
   const layout = { symmetric: true, classic: false, barWidth, barGap: Math.min(sx(7), sy(7)),
     maxH, meterX: 30, axisY: height - sy(40) };
-  function full(value) {
+  function full(value, index = 0) {
     context.drawPlayerSurfaceRegion(0, 0, width, height);
-    context.drawVuBaselineInLayout(layout, layout.meterX, barWidth);
-    context.drawVuBarInLayout(layout, 0, value);
+    if (!layout.classic) context.drawVuBaselineInLayout(layout, context.vuBarXInLayout(layout, index), barWidth);
+    context.drawVuBarInLayout(layout, index, value);
   }
   return { context, lcd, layout, full };
 }
@@ -95,7 +95,7 @@ test('each buffered transition equals a fresh LCD drawing at every spectrum heig
       full(old); const before = lcd.pixels.slice();
       for (let next = 0; next <= layout.maxH; ++next) {
         full(next); const expected = lcd.pixels.slice(); lcd.pixels.set(before);
-        p.drawSpectrumBarBuffered(layout, 0, next);
+        p.drawMeterBarBuffered(layout, 0, next, old);
         assert.deepEqual(lcd.pixels, expected, `${width}x${height}: ${old}->${next}`);
       }
     }
@@ -109,12 +109,14 @@ test('a one-pixel shrink no longer blanks retained cap pixels before restoring t
   for (let i = 0; i < before.length; ++i) if (before[i] === 0xfd20 && after[i] === 0xfd20) retained.add(i);
   const flashes = () => lcd.events.filter(([x, y, color]) => retained.has(y * lcd.width + x) && color !== 0xfd20).length;
   lcd.pixels.set(before); lcd.events = []; lcd.record = true;
-  p.restoreShrinkingVuBar(layout, 0, 20, 19);
+  // Reproduce the former erase/redraw path as the negative control.
+  p.drawPlayerSurfaceRegion(layout.meterX - 1, layout.axisY - 21, layout.barWidth + 2, 4);
+  p.drawPlayerSurfaceRegion(layout.meterX - 1, layout.axisY + 18, layout.barWidth + 2, 4);
   p.drawVuBaselineInLayout(layout, layout.meterX, layout.barWidth);
   p.drawVuBarInLayout(layout, 0, 19);
   assert.ok(flashes() > 0, 'fixture must reproduce the direct erase/redraw defect');
   lcd.pixels.set(before); lcd.events = [];
-  p.drawSpectrumBarBuffered(layout, 0, 19);
+  p.drawMeterBarBuffered(layout, 0, 19, 20);
   assert.equal(flashes(), 0);
   assert.deepEqual(lcd.pixels, after);
 });
@@ -122,17 +124,42 @@ test('a one-pixel shrink no longer blanks retained cap pixels before restoring t
 test('buffered output preserves theme color order and the existing gradient in both theme polarities', () => {
   for (const color of [0xf800, 0x07e0, 0x001f, 0xfd20]) for (const bg of [0x0000, 0xffff]) {
     const { context: p, lcd, layout, full } = renderer(480, 320, color, bg);
-    full(0); p.drawSpectrumBarBuffered(layout, 0, 20);
+    full(0); p.drawMeterBarBuffered(layout, 0, 20, 0);
     assert.equal(lcd.pixels[layout.axisY * lcd.width + layout.meterX + 4], color);
     const actual = lcd.pixels.slice(); full(20); assert.deepEqual(lcd.pixels, actual);
   }
 });
 
-test('only changed spectrum columns use the stack buffer; conventional VU retains its drawing path', () => {
+test('all VU styles preserve the full draw at both edges, the stereo centre and the baseline', () => {
+  for (const [width, height] of [[480,320],[320,240]]) {
+    for (const style of ['classic','symmetric','bars']) {
+      const { context: p, lcd, layout, full } = renderer(width, height);
+      layout.classic = style === 'classic';
+      layout.symmetric = style === 'symmetric';
+      layout.centerX = width / 2;
+      layout.meterX = Math.floor((width - 24 * p.VU_BAR_W - 23 * p.VU_BAR_GAP) / 2);
+      if (style === 'bars') { layout.maxH = p.VU_MAX_H; layout.axisY = height - p.sy(8) - 1; }
+      for (const index of [0,11,12,23]) {
+        full(0, index);
+        let previous=0;
+        for (const next of [1,2,7,layout.maxH,layout.maxH-1,12,4,1,0]) {
+          p.drawMeterBarBuffered(layout, index, next, previous);
+          if (previous===0 && next===1) assert.ok(lcd.window.h<=9);
+          previous=next;
+          const actual=lcd.pixels.slice(); full(next,index);
+          const at=actual.findIndex((v,i)=>v!==lcd.pixels[i]);
+          assert.equal(at,-1,[width,style,index,next,at%width,Math.floor(at/width),actual[at],lcd.pixels[at]].join('/'));
+        }
+      }
+    }
+  }
+});
+
+test('only changed columns use the same synchronous stack buffer for every meter style', () => {
   const draw = body(source, 'static void drawVuMeter(');
-  assert.match(draw, /if \(renderedVuBars\[i\] == vuBars\[i\]\) continue;\s*if \(footerMode\(\) == DisplayFooterMode::Spectrum\) \{\s*drawSpectrumBarBuffered/);
-  assert.match(draw, /drawSpectrumBarBuffered[\s\S]*?continue;\s*\}\s*restoreShrinkingVuBar/);
-  const buffered = body(source, 'static void drawSpectrumBarBuffered(');
+  assert.match(draw, /if \(renderedVuBars\[i\] == vuBars\[i\]\) continue;\s*drawMeterBarBuffered/);
+  assert.doesNotMatch(draw, /restoreShrinkingVuBar/);
+  const buffered = body(source, 'static void drawMeterBarBuffered(');
   assert.doesNotMatch(buffered, /createSprite|malloc|heap_caps|pushImageDMA|writePixelsDMA|restoreVuRect/);
   assert.match(buffered, /writePixels\(pixels, VU_BAR_W \* bufferH, false\)/);
 });

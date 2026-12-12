@@ -18,6 +18,7 @@ function translate(s){
 }
 const queueBody=translate(body('bool queuePlayerCommand('))
  .replace('QueuedPlayerAction action;','const action = newAction();')
+ .replace('GraphicEq::readBands(cmd["eqBands"], action.eqBands)', 'readBands(cmd["eqBands"].as(),action)')
  .replace(/\.is<(int|bool)>\(\)/g,'.is("$1")').replace(/\.as<(int|bool)>\(\)/g,'.as("$1")');
 const tail=body('static void executeQueuedAction(');
 const persistence=tail.slice(tail.indexOf('if ((changed && action.persistState)'),-1);
@@ -25,6 +26,10 @@ const defaults=[...cpp.match(/struct QueuedPlayerAction \{([^]*?)\n\};/)[1].matc
  .map(m=>m[1]+':'+m[2]).join(',');
 function harness(){
  const c=vm.createContext({Math,now:0,saves:0,broadcasts:0,settingsBusy:false,saveOk:true});
+ c.readBands=(bands,action)=>{
+   if(!Array.isArray(bands)||bands.length!==10||bands.some(n=>!Number.isInteger(n)||Math.abs(n)>12))return false;
+   action.eqBands=bands.slice();return true;
+ };
  c.millis=()=>c.now;c.portENTER_CRITICAL=c.portEXIT_CRITICAL=()=>{};
  c.save=()=>{++c.saves;return c.saveOk;};c.settingsSavePending=()=>c.settingsBusy;c.broadcastState=()=>++c.broadcasts;
  vm.runInContext([
@@ -44,10 +49,20 @@ function harness(){
  ].join('\n'),c);
  c.command=data=>c.queuePlayerCommand(new Proxy({}, {get:(_target,key)=>({
   is:type=>type==='bool'?typeof data[key]==='boolean':Number.isInteger(data[key]),
-  as:()=>data[key]
+  as:()=>data[key],isUnbound:()=>!(key in data)
  })}));
  return c;
 }
+test('a ten-band curve travels as a single preview and commit, separately from legacy tone controls',()=>{
+ const h=harness(),eqBands=[-12,1,2,3,4,0,0,-1,-2,12];
+ assert.ok(h.command({eqBands,persist:false}));assert.ok(h.command({eqBands,persist:true}));
+ assert.equal(h.ordered()[0].persistState,false);assert.equal(h.ordered()[1].forceStateSave,true);
+ assert.deepEqual(h.ordered()[1].eqBands,eqBands);
+ for(const cmd of [{eqBands:[]},{eqBands:[13,...eqBands.slice(1)]},{eqGraphic:1},{eqLow:1,eqBands}])
+   assert.equal(h.command(cmd),false);
+ assert.ok(h.command({eqGraphic:false,persist:true}));
+ assert.equal(h.ordered()[2].eqGraphic,false);
+});
 test('ordinary state persistence waits for a settings reply to drain, while an explicit forced save may proceed',()=>{
  const h=harness();h.scheduleStateSave();h.now=1000;h.settingsBusy=true;h.flushScheduledStateSave();assert.equal(h.saves,0);
  h.settingsBusy=false;h.flushScheduledStateSave();assert.equal(h.saves,1);

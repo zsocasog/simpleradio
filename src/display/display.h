@@ -32,6 +32,7 @@ public:
     uint32_t firstMs = 0, coldFrames = 0;
   };
   static LayoutTiming lastLayoutTiming();
+  static uint32_t meterFrames(bool spectrum);
 
 private:
   Display() = default;
@@ -51,7 +52,7 @@ private:
   void renderPartial(const DisplayModel& previous, bool footerModeChanged);
   void renderIdleClock(bool force = false);
   void renderAudioMeterFrame(bool force = false);
-  void renderDateTimeFooterFrame(bool force = false);
+  void renderTextFooterFrame();
   void renderFooterConfigFrame();
   bool renderPlayerLayout(uint8_t footerKey);
   void renderVolumePopupFrame(bool forceFull = false);

@@ -122,7 +122,18 @@ static_assert(swipe({View::InlineVolume, Action::None}, 120, 10) == Action::Prev
 static_assert(swipe(player, 30, 3) == Action::None && swipe(player, 90, 80) == Action::None);
 static_assert(swipe(player, 72, 2, 110, 900) == Action::None);
 static_assert(swipe(player, -110, 3, 110, 180, true) == Action::None);
-static_assert(swipe(volumeButton, -120, 0, 280) == Action::None);
+static_assert(swipe(volumeButton, -120, 0, 280) == Action::CycleFooter);
+static_assert(swipe(player,-120,-50,260) == Action::CycleFooter);
+static_assert(swipe(player,80,30,239) == Action::Previous);
+static_assert(swipe(player,80,30,240) == Action::CycleFooter);
+static_assert(swipe(player,42,3,300,860) == Action::CycleFooter);
+static_assert(swipe(player,30,1,277) == Action::None);
+static_assert(swipe(player,-100,4,270,120,true) == Action::None);
+static_assert(swipe(player,1,45,270) == Action::PlayerVolume);
+static_assert(swipe({View::InlineVolume, Action::None},-80,10,295) == Action::CycleFooter);
+static_assert(swipe({View::Toolbar,Action::Previous},120,-15,270) == Action::CycleFooter);
+static_assert(swipe({View::Toolbar,Action::Next},-95,8,270) == Action::CycleFooter);
+static_assert(swipe(meter,-120,0,280) == Action::VolumeDrag);
 static_assert(swipe(station, 100, 4) == Action::None && swipe(meter, 100, 4) == Action::VolumeDrag);
 static_assert(swipe({View::Settings, Action::ThemeChoices}, 150, 2) == Action::None);
 
@@ -173,7 +184,7 @@ constexpr bool wrongDirection() {
 static_assert(directVolume(View::Player, Action::Reveal) && directVolume(View::Toolbar, Action::Dismiss));
 static_assert(directVolume(View::Toolbar, Action::None) && wrongDirection());
 static_assert(directVolume(View::InlineVolume, Action::None));
-static_assert(footerVolumeValue.contains(466, 278) && !footerVolumeValue.contains(458, 19));
+static_assert(playerLevelValue.contains(336, 135) && !playerLevelValue.contains(466, 278));
 static_assert(target(View::InlineVolume, 200, 282) == Action::None);
 
 constexpr bool footerVolumeReturn(uint32_t start) {
@@ -268,11 +279,12 @@ static_assert(brightnessGestures());
 static_assert(target(View::VolumeFeedback, 20, 20) == Action::Volume);
 static_assert(target(View::Volume, 20, 240) == Action::Quieter);
 static_assert(target(View::Volume, 480, 240) == Action::None);
-constexpr uint8_t origin[] = {1, 0, 0, 0, 0};
-constexpr uint8_t opposite[] = {1, 0x81, 0x3f, 0x21, 0xdf}; // (319,479), finger 2
-constexpr uint8_t multi[] = {2, 0, 0, 0, 0};
-constexpr uint8_t statusWithFlags[] = {0x81, 0, 12, 0, 24};
-constexpr uint8_t releasedWithFlags[] = {0x80, 0, 0, 0, 0};
+static_assert(sizeof(TouchPanel::Frame) == 11);
+constexpr TouchPanel::Frame origin = {1, 0, 0, 0, 0};
+constexpr TouchPanel::Frame opposite = {1, 0x81, 0x3f, 0x21, 0xdf}; // (319,479), finger 2
+constexpr TouchPanel::Frame multi = {2, 0, 0, 0, 0};
+constexpr TouchPanel::Frame statusWithFlags = {0x81, 0, 12, 0, 24};
+constexpr TouchPanel::Frame releasedWithFlags = {0x80, 0, 0, 0, 0};
 constexpr auto a = TouchPanel::decode(origin, 1, false, 480, 320);
 constexpr auto b = TouchPanel::decode(opposite, 1, false, 480, 320);
 static_assert(a.x == 0 && a.y == 319 && b.x == 479 && b.y == 0 && b.id == 2);
@@ -281,6 +293,255 @@ constexpr auto flippedB = TouchPanel::decode(opposite, 3, false, 480, 320);
 static_assert(flippedA.x == 479 && flippedA.y == 0 && flippedB.x == 0 && flippedB.y == 319);
 static_assert(flippedB.id == b.id);
 static_assert(TouchPanel::decode(origin, 3, true, 480, 320).x == 0);
-static_assert(TouchPanel::decode(multi, 1, false, 480, 320).contact == Contact::Cancel);
+static_assert(TouchPanel::decode(multi, 1, false, 480, 320).contact == Contact::Unstable);
 static_assert(TouchPanel::decode(statusWithFlags, 1, false, 480, 320).contact == Contact::Single);
 static_assert(TouchPanel::decode(releasedWithFlags, 1, false, 480, 320).contact == Contact::Released);
+
+constexpr uint8_t two[] = {2,0x80,40,0x20,80,54,10,0x80,90,0x10,120};
+constexpr uint8_t swapped[] = {2,0x80,90,0x10,120,54,10,0x80,40,0x20,80};
+constexpr uint8_t duplicate[] = {2,0,40,0x20,80,54,10,0,90,0x20,120};
+constexpr uint8_t invalid[] = {2,0,40,0x20,80,54,10,0,90,0x1f,120};
+constexpr auto pairA = TouchPanel::decode(two, 3, false, 480, 320);
+constexpr auto pairB = TouchPanel::decode(swapped, 3, false, 480, 320);
+static_assert(pairA.contact == Contact::Pair && pairA.x == 359 && pairA.y == 90 && pairA.id == 1);
+static_assert(pairA.second.x == 399 && pairA.second.y == 40 && pairA.second.id == 2);
+static_assert(pairB.x == pairA.x && pairB.second.x == pairA.second.x);
+static_assert(TouchPanel::decode(duplicate, 3, false, 480, 320).contact == Contact::Unstable);
+static_assert(TouchPanel::decode(invalid, 3, false, 480, 320).contact == Contact::Unstable);
+constexpr TouchPanel::Frame three = {3};
+static_assert(TouchPanel::decode(three, 3, false, 480, 320).contact == Contact::Cancel);
+constexpr TouchPanel::Frame lifting = {1,0x40,90,0x10,120,0,0,0x80,40,0x20,80};
+static_assert(TouchPanel::decode(lifting,3,false,480,320).id == 2);
+constexpr TouchPanel::Frame lifted = {2,0x40,90,0x10,120,0,0,0x80,40,0x20,80};
+static_assert(TouchPanel::decode(lifted,3,false,480,320).contact == Contact::Unstable);
+static_assert(TouchPanel::decode(swapped, 1, true, 480, 320).second.y == 279);
+
+constexpr Command paired(Gesture& g, Target screen, int x, int y, uint32_t now, int delta = 0, bool allow = true) {
+  return g.update(Contact::Pair,screen,1,x,y,now,allow,240,{x+80+delta,y+6,2});
+}
+constexpr Command pairStroke(Target screen, int dx, int dy, uint32_t age=230, int join=30, int lift=20) {
+  Gesture g;
+  const uint32_t t=UINT32_MAX-55;
+  g.update(Contact::Released,screen,0,0,0,t-10);
+  g.update(Contact::Single,screen,2,250,146,t);
+  paired(g,screen,170,140,t+join);
+  const auto move=paired(g,screen,170+dx,140+dy,t+join+30);
+  if (move.action != Action::None && move.action != Action::PreviewBrightness) return move;
+  g.update(Contact::Single,screen,1,170+dx,140+dy,t+age-lift);
+  return g.update(Contact::Released,screen,0,0,0,t+age);
+}
+static_assert(pairStroke(player,1,2).action == Action::PlayerMute);
+static_assert(pairStroke(player,0,0,380).action == Action::None);
+static_assert(pairStroke(player,0,0,260,101).action == Action::PlayerMute);
+static_assert(pairStroke(player,0,0,280,30,150).action == Action::PlayerMute);
+static_assert(pairStroke(player,0,0,310,210).action == Action::None);
+static_assert(pairStroke(player,0,0,340,30,230).action == Action::None);
+static_assert(pairStroke(player,-120,4).action == Action::CycleFooter && pairStroke(player,-120,4).value == 1);
+static_assert(pairStroke(player,120,4).value == -1 && pairStroke(player,120,4,1200).action == Action::None);
+static_assert(pairStroke(player,-40,9,800).action == Action::CycleFooter);
+static_assert(pairStroke(player,-32,7).action == Action::None);
+static_assert(pairStroke(player,80,80).action == Action::None);
+static_assert(pairStroke(player,2,-80).action == Action::CommitBrightness && pairStroke(player,2,-80).value == -80);
+static_assert(pairStroke(player,2,80,2100).action == Action::CommitBrightness);
+static_assert(pairStroke({View::Toolbar,Action::Dismiss},0,0).action == Action::PlayerMute);
+static_assert(pairStroke({View::InlineVolume,Action::Volume},0,0).action == Action::PlayerMute);
+static_assert(pairStroke(station,0,0).action == Action::None && pairStroke(meter,0,0).action == Action::None);
+static_assert(pairStroke({View::Settings,Action::ToggleLed},0,0).action == Action::None);
+static_assert(dragBrightness(230,-130)==255 && dragBrightness(55,75)==brightnessMin && dragBrightness(150,0)==150);
+
+constexpr bool pairSafety() {
+  int view=0, seen=0;
+  for(int i=0;i<9;++i) {
+    seen |= 1<<view;
+    const int next=cycleFooter(view,1);
+    if(cycleFooter(next,-1)!=view) return false;
+    view=next;
+  }
+  if(view || seen!=511) return false;
+  Gesture g;
+  g.update(Contact::Released,player,0,0,0,0);
+  g.update(Contact::Single,player,1,90,180,10);
+  if(g.update(Contact::Single,player,1,90,150,30).action!=Action::PlayerVolume) return false;
+  paired(g,player,90,150,50);
+  if(g.update(Contact::Released,player,0,0,0,100).action!=Action::None) return false;
+  paired(g,player,100,150,200);
+  if(paired(g,player,101,110,260).action!=Action::PreviewBrightness) return false;
+  g.update(Contact::Cancel,player,0,0,0,290);
+  if(g.update(Contact::Released,player,0,0,0,340).action!=Action::None) return false;
+  paired(g,player,100,140,400);
+  paired(g,player,80,140,470,40); // pinch
+  if(g.update(Contact::Released,player,0,0,0,510).action!=Action::None) return false;
+  paired(g,player,180,160,590);
+  Target changed=player; changed.revision=90;
+  if(g.update(Contact::Released,changed,0,0,0,640).action!=Action::None) return false;
+  paired(g,player,100,150,710,0,false);
+  if(g.update(Contact::Released,player,0,0,0,790).action!=Action::None) return false;
+  paired(g,{View::Toolbar,Action::Dismiss},100,245,900);
+  if(g.update(Contact::Released,{View::Toolbar,Action::Dismiss},0,0,0,960).action!=Action::None) return false;
+  paired(g,player,100,260,970);
+  if(g.update(Contact::Released,player,0,0,0,990).action!=Action::PlayerMute) return false;
+  if(paired(g,{View::Standby,Action::Wake},100,150,1000).action!=Action::Wake) return false;
+  if(g.update(Contact::Released,player,0,0,0,1060).action!=Action::None) return false;
+  paired(g,player,100,150,1090);
+  if(g.update(Contact::Released,player,0,0,0,1150).action!=Action::PlayerMute) return false;
+  return g.update(Contact::Released,player,0,0,0,1460).action==Action::None;
+}
+static_assert(pairSafety());
+
+// Replay complete rotated register reports through both the panel decoder
+// and the recognizer. The controller may swap slots while tracking two IDs.
+constexpr Command fromPanel(Gesture& g, const TouchPanel::Frame& report, uint32_t at) {
+  const auto s=TouchPanel::decode(report,3,false,480,320);
+  return g.update(s.contact,player,s.id,s.x,s.y,at,true,240,s.second);
+}
+constexpr bool panelGestures() {
+  constexpr TouchPanel::Frame up{};
+  constexpr TouchPanel::Frame left[] = {
+    {2,0x80,90,0x10,220,0,0,0x80,40,0x20,180},
+    {2,0x80,40,0x21,24,0,0,0x80,90,0x11,64}
+  };
+  constexpr TouchPanel::Frame higher = {2,0x80,55,0x10,120,0,0,0x80,5,0x20,80};
+  Gesture g;
+  fromPanel(g,up,0);fromPanel(g,two,60);fromPanel(g,swapped,80);
+  if(fromPanel(g,up,150).action!=Action::PlayerMute) return false;
+  fromPanel(g,left[0],320);fromPanel(g,left[1],390);
+  const auto view=fromPanel(g,up,480);
+  if(view.action!=Action::CycleFooter || view.value!=1) return false;
+  fromPanel(g,two,700);
+  const auto preview=fromPanel(g,higher,775);
+  if(preview.action!=Action::PreviewBrightness || preview.value!=-35) return false;
+  if(fromPanel(g,up,900).action!=Action::CommitBrightness) return false;
+  fromPanel(g,two,1100);fromPanel(g,invalid,1200);fromPanel(g,invalid,1310);
+  return fromPanel(g,up,1320).action==Action::None;
+}
+static_assert(panelGestures());
+
+constexpr bool intermittentContacts() {
+  constexpr TouchPanel::Frame up{};
+  constexpr TouchPanel::Frame initial = {1,0x80,80,0x00,110};
+  // Two reports with the same physical contacts but reassigned IDs.
+  constexpr TouchPanel::Frame reassigned = {2,0x80,45,0x00,80,0,0,0x80,93,0x10,120};
+  constexpr TouchPanel::Frame upDrag = {2,0x80,6,0x00,80,0,0,0x80,54,0x10,120};
+  constexpr TouchPanel::Frame leftDrag = {2,0x80,44,0x00,148,0,0,0x80,92,0x10,189};
+  Gesture g;
+  fromPanel(g,up,0);
+  fromPanel(g,initial,100);fromPanel(g,two,218);
+  fromPanel(g,reassigned,250);fromPanel(g,lifted,290);fromPanel(g,lifting,325);
+  if(fromPanel(g,up,369).action!=Action::PlayerMute || !g.pairResult) return false;
+  if(fromPanel(g,up,395).action!=Action::None || g.pairResult) return false;
+  fromPanel(g,duplicate,500);fromPanel(g,two,530);fromPanel(g,lifting,565);
+  if(fromPanel(g,upDrag,604).action!=Action::PreviewBrightness) return false;
+  fromPanel(g,invalid,640);fromPanel(g,lifting,677);
+  if(fromPanel(g,up,757).action!=Action::CommitBrightness) return false;
+  fromPanel(g,two,880);fromPanel(g,lifting,910);fromPanel(g,leftDrag,946);
+  fromPanel(g,invalid,984);
+  if(fromPanel(g,up,1020).action!=Action::CycleFooter) return false;
+  // A partial contact by itself or a third finger must never issue a command.
+  fromPanel(g,duplicate,1100);fromPanel(g,initial,1130);
+  if(fromPanel(g,up,1145).action!=Action::None || g.pendingTap) return false;
+  fromPanel(g,two,1200);fromPanel(g,three,1250);fromPanel(g,two,1280);
+  if(fromPanel(g,up,1310).action!=Action::None || !g.pairResult) return false;
+  // A true single-finger swipe remains captured even when a pair arrives.
+  g.update(Contact::Single,player,1,100,140,1400);
+  g.update(Contact::Single,player,1,123,140,1440);
+  paired(g,player,127,140,1460);
+  if(fromPanel(g,up,1510).action!=Action::None) return false;
+  return fromPanel(g,up,1900).action==Action::None;
+}
+static_assert(intermittentContacts());
+
+constexpr bool horizontalHandover() {
+  Gesture g;
+  auto poll = [&](Contact contact,int x,uint32_t now) {
+    return g.poll(contact,player,1,x,150,now,true,240,{x+60,157,2});
+  };
+  poll(Contact::Released,0,0);
+  poll(Contact::Single,310,10);
+  poll(Contact::Single,240,40);
+  if(poll(Contact::Released,0,60).action!=Action::None) return false;
+  poll(Contact::Pair,235,80);
+  poll(Contact::Pair,209,120);
+  poll(Contact::Pair,235,140); // return towards the start before lift-off
+  auto result=poll(Contact::Released,0,175);
+  if(result.action!=Action::CycleFooter || result.value!=1) return false;
+  if(poll(Contact::Released,0,240).action!=Action::None) return false;
+  // Only one valid pair report between the initial contact and the tail.
+  poll(Contact::Single,98,340); poll(Contact::Pair,105,367);
+  poll(Contact::Single,172,392); poll(Contact::Single,223,416);
+  result=poll(Contact::Released,0,445);
+  if(result.action!=Action::CycleFooter || result.value!=-1) return false;
+  // Spacing alone, even when the lift changes IDs, must never count.
+  poll(Contact::Pair,100,550); poll(Contact::Single,160,590);
+  g.poll(Contact::Single,player,2,100,150,615,true,240,{});
+  if(poll(Contact::Released,0,640).action!=Action::PlayerMute) return false;
+  for(int direction=-1; direction<=1; direction+=2) {
+    poll(Contact::Single,200,800);
+    poll(Contact::Single,200+direction*70,850);
+    if(poll(Contact::Released,0,900).action!=Action::None) return false;
+    if(poll(Contact::Released,0,921).action!=Action::None) return false;
+    if(poll(Contact::Released,0,940).action!=(direction<0?Action::Next:Action::Previous)) return false;
+    if(poll(Contact::Released,0,985).action!=Action::None) return false;
+  }
+  return true;
+}
+static_assert(horizontalHandover());
+
+// Replay the MSP4031 at rotation 3. A swipe starting on the VU may
+// finish on the artwork or cross any transport button without tuning.
+constexpr bool singleFingerFooter() {
+  constexpr TouchPanel::Frame up{};
+  constexpr TouchPanel::Frame start = {1,0x81,24,0x00,110};   // (369,280)
+  constexpr TouchPanel::Frame mid = {1,0x81,16,0x00,176};     // (303,272)
+  constexpr TouchPanel::Frame end = {1,0x80,225,0x01,41};     // (182,225)
+  for (auto view : {View::Player,View::Toolbar,View::InlineVolume}) {
+    Gesture g;
+    auto poll = [&](const TouchPanel::Frame& report,uint32_t now) {
+      const auto s=TouchPanel::decode(report,3,false,480,320);
+      return g.poll(s.contact,{view,target(view,s.x,s.y)},s.id,s.x,s.y,now,true,240,s.second);
+    };
+    poll(up,0);
+    if(poll(start,15).action!=Action::None || poll(mid,65).action!=Action::None ||
+       poll(end,155).action!=Action::None || g.stationSwipe || g.playerVolume) return false;
+    const auto left=poll(up,181);
+    if(left.action!=Action::CycleFooter || left.value!=1 || poll(up,269).action!=Action::None) return false;
+    poll(mid,330);poll(start,378);
+    const auto right=poll(up,405);
+    if(right.action!=Action::CycleFooter || right.value!=-1 || poll(up,870).action!=Action::None) return false;
+  }
+  return true;
+}
+static_assert(singleFingerFooter());
+
+constexpr bool staggeredSwipe() {
+  Gesture g;
+  g.update(Contact::Released,player,0,0,0,0);
+  paired(g,player,250,138,100);
+  paired(g,player,188,140,130,62);  // second point still at its initial x
+  paired(g,player,150,149,154,77);  // 100 and 23 pixels in the same direction
+  paired(g,player,228,151,192,30);  // noisy lift must not lose the direction
+  auto cmd=g.update(Contact::Released,player,0,0,0,220);
+  if(cmd.action!=Action::CycleFooter || cmd.value!=1) return false;
+  paired(g,player,250,138,300);
+  paired(g,player,140,140,355,110); // a stationary second finger alone is not a swipe
+  if(g.update(Contact::Released,player,0,0,0,380).action!=Action::None) return false;
+  paired(g,player,250,138,450);
+  paired(g,player,134,141,490,141); // asymmetric pinch
+  return g.update(Contact::Released,player,0,0,0,530).action==Action::None;
+}
+static_assert(staggeredSwipe());
+
+constexpr bool guideSwipes() {
+  Gesture g;
+  Target tip{View::Player,guideTarget(300,270)};
+  g.update(Contact::Released,tip,0,0,0,0);
+  g.update(Contact::Single,tip,1,300,270,100,false);
+  if(g.update(Contact::Single,tip,1,175,268,131,false).action!=Action::None) return false;
+  if(g.update(Contact::Released,player,0,0,0,168).action!=Action::GuideNext) return false;
+  g.update(Contact::Single,tip,1,170,290,255,false);
+  if(g.update(Contact::Single,player,1,175,160,287).action!=Action::None) return false;
+  return g.update(Contact::Released,player,0,0,0,326).action==Action::None;
+}
+static_assert(guideSwipes());
+static_assert(guideTarget(33,255)==Action::GuidePrevious && guideTarget(436,264)==Action::DismissGuide);
+static_assert(guideTarget(230,150)==Action::Reveal);
+static_assert(turnGuide(0,Action::GuidePrevious)==4 && turnGuide(4,Action::GuideNext)==0);

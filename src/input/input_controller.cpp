@@ -200,7 +200,8 @@ static void stopPlayback() {
   applyCommand(cmd);
 }
 
-static void toggleMute() {
+static void toggleMute(bool fromPlayer = false) {
+  pendingPlayerSwipe = fromPlayer;
   flushVolumeTurns(&mutedVolume);
 }
 
@@ -807,6 +808,7 @@ static void processTouch(Command cmd) {
     case Action::Next: stationOffset(1); break;
     case Action::TogglePlay: togglePlay(); break;
     case Action::Mute: toggleMute(); break;
+    case Action::PlayerMute: toggleMute(true); break;
     case Action::VolumeDrag: volumeOffset(cmd.value); break;
     case Action::PlayerVolume: volumeOffset(cmd.value, true); break;
     case Action::Quieter: volumeOffset(-1); break;

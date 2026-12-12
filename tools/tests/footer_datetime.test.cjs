@@ -8,6 +8,48 @@ function metrics(name) {
  const lineHeight=+fonts.match(new RegExp('kLcdFont'+name+' PROGMEM = \\{[^}]+, \\d+, (\\d+), \\d+\\}'))[1];
  return {glyphs,lineHeight};
 }
+test('all volume and brightness values fit the numeric transfer and leave the speaker and percent untouched',()=>{
+ const draw=source.match(/static void paintPlayerLevel\([^]*?\n\}/)[0];
+ const geometry=draw.slice(draw.indexOf('const int labelH'),draw.indexOf('LayoutRect region'))
+   .replaceAll('const int ','const ').replace('TouchIcons::Size','28')
+   .replace('const start = INFO_X + growth;', '').replace('const width = INFO_W - growth;', '')
+   .replace('top + INFO_REGION_H / 2 + labelH / 2','sy(36) + Math.floor(sy(198)/2) + Math.floor(labelH/2)')
+   .replace(/(const iconLeft = ).*?\+ (\(.+\) \/ 2);/,'$1start + Math.floor($2);');
+ const layout=new Function('ss','sy','start','width','uiTextWidth','digits','unit','fontLineHeight','light',
+   geometry+'return {iconLeft,iconW,digitLeft,digitW,digitRight,bandH,labelH,mid};');
+ const uiTextWidth=(s,f)=>[...s].reduce((w,ch)=>w+f.glyphs.get(ch).advance,0);
+ assert.match(draw,/if \(!digitsOnly\)[^]*?if \(light\) drawTouchSun[^]*?else \{\s+drawUiText\(fitTextForFont\(I18n::current\(\).VOLUME_TITLE/);
+ assert.match(draw,/COMPACT_LCD \? kLcdFontTitle : kLcdFontLevel/);
+ for(const [w,h] of [[480,320],[320,240]]) for(const light of [false,true]){
+  const sx=n=>Math.round(n*w/480),sy=n=>Math.round(n*h/320),ss=n=>Math.min(sx(n),sy(n));
+  const digits=metrics(light?(w===480?'Large':'Artist'):(w===480?'Level':'Title')),unit=metrics(w===480?'Medium':'Small');
+  for(const growth of [0,ss(204)-ss(176)]){
+   const start=sx(214)+growth,width=w-start-sx(22);
+   const box=layout(ss,sy,start,width,uiTextWidth,digits,unit,f=>f.lineHeight,light);
+   const top=box.mid-Math.floor(box.bandH/2);
+   if(light) assert.equal(box.labelH,0);
+   else {
+    assert.ok(top-box.labelH>=sy(82) && top+box.bandH<=sy(188));
+    assert.ok(box.labelH>=unit.lineHeight && uiTextWidth('Hangerő',unit)<=width);
+    assert.ok(digits.glyphs.get('8').height>metrics(w===480?'Large':'Artist').glyphs.get('8').height);
+   }
+   assert.ok(box.iconLeft>=start && box.iconLeft+box.iconW<box.digitLeft);
+   assert.ok(box.digitLeft+box.digitW+uiTextWidth('%',unit)<=start+width);
+   assert.equal(box.digitW%4,0);
+   for(let v=0;v<=100;v++){
+    const textW=uiTextWidth(String(v),digits);
+    let pen=light?box.digitRight-textW:box.digitLeft+box.digitW/2-Math.floor(textW/2);
+    for(const ch of String(v)){
+     const g=digits.glyphs.get(ch);
+     assert.ok(pen+g.x>=box.digitLeft && pen+g.x+g.width<=box.digitLeft+box.digitW);
+     const y=box.mid-Math.floor(digits.lineHeight/2)+g.y;
+     assert.ok(y>=top && y+g.height<=top+box.bandH);
+     pen+=g.advance;
+    }
+   }
+  }
+ }
+});
 test('larger date/time remains inside the player footer on 480x320 and 320x240 LCDs',()=>{
  const body=source.match(/static void drawDateTimeFooter\([^]*?\n\}/)[0];assert.match(body,/setUiFont\(3\)/);
  for(const [width,height,name] of [[480,320,'Large'],[320,240,'Medium']]) {
@@ -21,11 +63,31 @@ test('larger date/time remains inside the player footer on 480x320 and 320x240 L
  assert.match(body,/stamp == dateTimeFooterMinuteStamp\) return/); // Still only redraw on a minute change.
 });
 
-test('station name uses the same readable footer size and still fits long names',()=>{
+test('short station names stay centered, long ones scroll within a buffered strip',()=>{
  const body=source.match(/static void drawStationFooter\([^]*?\n\}/)[0];
  assert.match(body,/setUiFont\(3\)/);
- assert.match(body,/fitText\(station, SCREEN_W - sx\(44\)\)/);
+ assert.doesNotMatch(body,/fitText/);
+ assert.match(body,/StationFooter::offset = 0/);
+ assert.match(body,/uiTextWidth\(StationFooter::text\) - StationFooter::width/);
+ assert.match(body,/if \(StationFooter::travel\) StationFooter::paint/);
  assert.match(body,/middle_center/);
+ assert.match(source,/drawUiTextOnSprite\(line, text, -offset, 0, font/);
+ const frame=source.match(/void Display::renderTextFooterFrame\(\) \{[^]*?\n\}/)[0];
+ for(const guard of ['footerVolume.active','stationPickerActive','playerSlide.running','isVolumeScreenActive()','idleClockActive','DisplayFooterMode::Station']) assert.ok(frame.includes(guard));
+});
+
+test('station strip waits at each end, reverses and never scrolls if the name fits',()=>{
+ const tick=source.match(/namespace StationFooter \{[^]*?static void tick\(uint32_t now\) (\{[^]*?\n\})/)[1]
+   .replace('static_cast<int32_t>(now - due)','((now - due)|0)').replace('const bool','const');
+ const motion=new Function('travel','due','holdMs','stepMs',
+   'let direction=1, offset=0, draws=[]; function paint(){draws.push(offset)} function tick(now) '+tick+';return {tick,draws};');
+ const m=motion(3,1400,1400,36);
+ for(const ms of [0,1399,1400,1410,1436,1472,2871])m.tick(ms);
+ assert.deepEqual(m.draws,[1,2,3]);
+ for(const ms of [2872,2908,2944,4343,4344])m.tick(ms);
+ assert.deepEqual(m.draws,[1,2,3,2,1,0,1]);
+ const fixed=motion(0,0,1400,36);fixed.tick(5000);assert.deepEqual(fixed.draws,[]);
+ const roll=motion(4,0xfffffffe,1400,36);roll.tick(3);assert.deepEqual(roll.draws,[1]);
 });
 
 test('an ordinary minute repaints the time suffix over the player gradient',()=>{

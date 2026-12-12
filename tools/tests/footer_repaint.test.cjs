@@ -27,7 +27,7 @@ function harness() {
     lastModel: { apMode: false }, stationPickerActive: false, volumePopupUntil: 0,
     isVolumeScreenActive: () => c.volumePopupUntil > c.now,
     millis: () => c.now, footerRenderKey: () => c.desired,
-    footerVolume: {active:false}, ART_GROWTH:28, DisplayFooterMode:{Off:2},
+    footerVolume: {active:false}, playerLight:{motion:{active:false}}, ART_GROWTH:28, DisplayFooterMode:{Off:2},
     playerLayout: { position: 0, target: 0,
       snap(v) { this.target = this.position = v; },
       active() { return this.target !== this.position; },
@@ -105,6 +105,11 @@ test('touch toolbar from Off waits for the artwork to shrink and grows it back o
   c.nextPosition=28; c.renderFooterConfigFrame(); assert.deepEqual(draws,[6,2]);
 });
 
+test('brightness leaves the artwork size alone, even in the expanded player',()=>{
+  const {c}=harness(); c.desired=c.lastFooterMode=2;c.playerLayout.snap(28);
+  c.playerLight.motion.active=true;c.renderFooterConfigFrame();
+  assert.equal(c.playerLayout.position,28);assert.equal(c.playerLayout.active(),false);
+});
 test('inline volume over Off runs both artwork transitions with the same saved footer', () => {
   const {c,draws}=harness();
   c.desired=c.lastFooterMode=2; c.playerLayout.snap(28); c.footerVolume.active=true;

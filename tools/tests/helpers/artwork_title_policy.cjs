@@ -24,4 +24,6 @@ const featureCredit = new Function('trim', 'protectedSubtitle', 'text', code(bod
   .bind(null, s => s.trim(), protectedSubtitle);
 const withoutFeatureCredit = new Function('trim', 'featureCredit', 'text', code(body('std::string_view withoutFeatureCredit(')))
   .bind(null, s => s.trim(), featureCredit);
-module.exports = { featureCredit, withoutFeatureCredit, protectedSubtitle, hasWord, wordChar };
+const dottedInitialism = new Function('dotted', 'plain', code(body('bool dottedInitialism('))
+  .replace(/([ab]) \+ \('a' - 'A'\)/g, '$1.toLowerCase()'));
+module.exports = { featureCredit, withoutFeatureCredit, protectedSubtitle, hasWord, wordChar, dottedInitialism };

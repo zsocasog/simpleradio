@@ -252,10 +252,19 @@ void AudioPlayer::applyProcessingSettings(const AppConfig& config, const Playbac
                                        audio.getSampleRate(), VolumeMath::gainDb(state.volume, curve),
                                        static_cast<uint32_t>(audio.settings.DMA_DESC_NUM) * audio.settings.DMA_FRAME_NUM);
 
-  bool iirNeeded = state.eqLow != 0 || state.eqMid != 0 || state.eqHigh != 0;
-  if (iirNeeded != lastIirProcessing) {
-    lastIirProcessing = iirNeeded;
-    audio.settings.IIR_FILTER = iirNeeded;
+  const bool toneChanged = state.eqLow != lastEqLow || state.eqMid != lastEqMid || state.eqHigh != lastEqHigh;
+  if (toneChanged || !(state.graphicEq == lastGraphicEq)) {
+    // The native three-band filter follows the raw callback. Never stack them.
+    audio.settings.IIR_FILTER = false;
+    if (toneChanged) {
+      lastEqLow = state.eqLow;
+      lastEqMid = state.eqMid;
+      lastEqHigh = state.eqHigh;
+      audio.setTone(lastEqLow, lastEqMid, lastEqHigh);
+    }
+    lastGraphicEq = state.graphicEq;
+    GraphicEq::configure(lastGraphicEq);
+    audio.settings.IIR_FILTER = !lastGraphicEq.enabled && (lastEqLow || lastEqMid || lastEqHigh);
   }
 }
 
@@ -425,7 +434,6 @@ void AudioPlayer::begin() {
   audio.settings.VU_LEVEL = false;
   audio.settings.IIR_FILTER = false;
   lastVuProcessing = false;
-  lastIirProcessing = false;
   AudioMeter::instance().setEnabled(false);
   audio.setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT);
   audio.setConnectionTimeout(700, 2700);
@@ -433,7 +441,7 @@ void AudioPlayer::begin() {
   AppConfig& config = AppConfig::instance();
   audio.setVolumeSteps(100);
   applyVolumeCurve(config.volumeCurve);
-  audio.setTone(controls.eqLow, controls.eqMid, controls.eqHigh);
+  applyProcessingSettings(config, controls);
   applyChannels(config.monoOutput, controls.balance);
   audio.setVolume(controls.volume);
   lastVolume = controls.volume;
@@ -664,13 +672,6 @@ void AudioPlayer::service() {
   if (s.volume != lastVolume) {
     lastVolume = s.volume;
     audio.setVolume(s.volume);
-  }
-
-  if (s.eqLow != lastEqLow || s.eqMid != lastEqMid || s.eqHigh != lastEqHigh) {
-    lastEqLow = s.eqLow;
-    lastEqMid = s.eqMid;
-    lastEqHigh = s.eqHigh;
-    audio.setTone(s.eqLow, s.eqMid, s.eqHigh);
   }
 
   applyChannels(config.monoOutput, s.balance);

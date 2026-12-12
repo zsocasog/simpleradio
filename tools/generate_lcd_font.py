@@ -27,6 +27,7 @@ FONTS = [
     ("Artist", FONT_REGULAR, 22),
     ("Title", FONT_BOLD, 28),
     ("Large", FONT_BOLD, 32),
+    ("Level", FONT_BOLD, 42),
 ]
 
 
@@ -119,7 +120,8 @@ def main():
         ascent, descent = font.getmetrics()
         glyphs = []
         bitmap = []
-        for ch in CHARS:
+        # Only the inline volume readout uses this larger size.
+        for ch in ("0123456789" if suffix == "Level" else CHARS):
             glyph = glyph_for(font, ch)
             glyph["offset"] = len(bitmap)
             bitmap.extend(glyph["data"])

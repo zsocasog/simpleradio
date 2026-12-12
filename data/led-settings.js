@@ -36,7 +36,7 @@
     const strip = volumeConfig.frontLedType === "neopixel";
     const count = Math.max(1, Math.min(64, Number(volumeConfig.frontLedCount) || 1));
     const panel = $("frontLedVolumeControls");
-    panel.classList.toggle("hidden", !cap.volumeCue);
+    panel.classList.toggle("hidden", !cap.volumeCue || (cap.runtimeConfig && volumeConfig.frontLedType === "none"));
     const enabled = !!$("frontLedVolumeEnabled").checked;
     root.document.querySelectorAll("[data-led-volume-geometry]").forEach(row => row.classList.toggle("hidden", !strip || !enabled));
     $("frontLedVolumeHelp").textContent = tr(strip && count > 1 ? "volumeStripHelp" : "volumeSingleHelp");
@@ -82,7 +82,8 @@
     const pending = !same(saved, active);
     $("rebootLedHardware").classList.toggle("hidden", !pending || dirty || saving);
     const status = $("frontLedSetupStatus");
-    status.textContent = message || (dirty ? tr(issue || "unsaved") : pending ? tr("rebootRequired") : cap.ready === false ? tr("driverError", { reason: cap.error || "hardware" }) : tr("ready"));
+    status.textContent = message || (dirty ? tr(issue || "unsaved") : pending ? tr("rebootRequired") : cap.ready === false ? tr("driverError", { reason: cap.error || "hardware" }) : value.frontLedType === "none" ? "" : tr("ready"));
+    status.classList.toggle("needs-attention", dirty || pending || saving || !!message || cap.ready === false);
     status.classList.toggle("is-error", error || (dirty && !!issue) || cap.ready === false);
     if (cap.runtimeConfig) {
       $("frontLedPanel").classList.remove("is-hardware-unavailable");
@@ -127,7 +128,12 @@
       $("frontLedCount").max = String(cap.maxCount || 64); write(saved); refresh();
     },
     configuration(config) {
-      init(); saved = normalized(config); volumeConfig = config;
+      init();
+      // Keep wiring out of the way once set up. A refresh must not close a draft.
+      if (cap.runtimeConfig && !dirty && !saving &&
+          (!volumeConfig.frontLedType || saved.frontLedType !== config.frontLedType))
+        $("ledWiring").open = config.frontLedType === "none";
+      saved = normalized(config); volumeConfig = config;
       if (!dirty && !saving) write(saved);
       refresh();
     }

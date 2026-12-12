@@ -197,6 +197,32 @@ test("production stop branch lets spectrum decay and erases its final zero frame
   }
 });
 
+test("VU preserves each channel's short peaks until the next LCD frame and drops stale peaks", () => {
+  const source = fs.readFileSync(path.join(root, "src/audio/audio_meter.cpp"), "utf8");
+  const update = source.match(/void AudioMeter::update\([^]*?\n\}/)[0];
+  const take = source.match(/AudioMeterSnapshot AudioMeter::takeFrame\(\)[^]*?\n\}/)[0];
+  const code = (update + "\n" + take)
+    .replace("void AudioMeter::update(uint16_t vuLevel, bool isActive)", "function update(vuLevel,isActive)")
+    .replace("AudioMeterSnapshot AudioMeter::takeFrame()", "function take()")
+    .replace("AudioMeterSnapshot out;", "const out={};")
+    .replaceAll("static_cast<uint8_t>", "").replace("unsigned long now", "const now")
+    .replace("const bool recent", "const recent")
+    .replace(/port(?:ENTER|EXIT)_CRITICAL\(&meterMux\);/g, "");
+  const c = vm.createContext({t:100, millis:()=>c.t, peakStartMs:0,peakL:0,peakR:0});
+  vm.runInContext(code,c);
+  const levels = () => { const m=c.take(); return [m.left,m.right,m.active]; };
+  c.update(101 | (3<<8),true);
+  c.t+=7; c.update(4 | (96<<8),true);
+  c.t+=6; c.update(2 | (1<<8),true);
+  assert.deepEqual(levels(),[101,96,true]);
+  assert.deepEqual(levels(),[2,1,true]);
+  c.t+=6; c.update(95,true);
+  c.t+=4; c.update(12,true);
+  c.t+=60; assert.deepEqual(levels(),[12,0,true]);
+  c.update(90,true); c.update(0,false);
+  assert.deepEqual(levels(),[0,0,false]);
+});
+
 test("linked DSP self-test covers the actual window, DC removal and RMS calibration", () => {
   const analyzer = fs.readFileSync(path.join(root, "src/audio/audio_spectrum.cpp"), "utf8");
   const selfTest = analyzer.match(/bool AudioSpectrum::fftSelfTest\(\) \{[\s\S]*?\n\}/)[0];

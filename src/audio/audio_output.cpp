@@ -1,4 +1,5 @@
 #include "audio_output.h"
+#include "eq_settings.h"
 #include "audio_spectrum.h"
 #include "spectrum_output_queue.h"
 #include "spectrum_log.h"
@@ -107,6 +108,7 @@ bool attach(i2s_chan_handle_t handle) {
 }
 
 void start(uint32_t sampleRate) {
+  GraphicEq::streamStarted(sampleRate);
 #if SIMPLE_RADIO_RUNTIME_DIAGNOSTICS
   // The pinned library uses 32 descriptors of 256 stereo frames.
   RuntimeProbe::outputStart(sampleRate, 32 * 256);

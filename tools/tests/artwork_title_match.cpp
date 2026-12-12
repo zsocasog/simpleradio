@@ -1,6 +1,14 @@
 #include "../../src/artwork/artwork_title_match.h"
 
 using ArtworkTitleMatch::minorTypo;
+using ArtworkTitleMatch::dottedInitialism;
+static_assert(dottedInitialism("V.A.N", "VAN"));
+static_assert(dottedInitialism("v.a.n.", "VaN"));
+static_assert(!dottedInitialism("V A N", "VAN"));
+static_assert(!dottedInitialism("V.A.N!", "VAN"));
+static_assert(!dottedInitialism("V.A.M", "VAN"));
+static_assert(!dottedInitialism("V.A.N (Live)", "VAN"));
+static_assert(!dottedInitialism("1.2.3", "123"));
 static_assert(ArtworkTitleMatch::featureCredit("katchi feat nick waterhouse") == "nick waterhouse");
 static_assert(ArtworkTitleMatch::withoutFeatureCredit("katchi feat nick waterhouse") == "katchi");
 static_assert(ArtworkTitleMatch::withoutFeatureCredit("katchi feat nick waterhouse remix") == "katchi feat nick waterhouse remix");

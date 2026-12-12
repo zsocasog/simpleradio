@@ -12,6 +12,23 @@ constexpr bool wordChar(char c) {
   return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
 }
 
+// Compare whole initialisms before punctuation becomes word boundaries.
+// Never join arbitrary title words or strip a version or a credit.
+constexpr bool dottedInitialism(std::string_view dotted, std::string_view plain) {
+  if (plain.size() < 3 || plain.size() > 8 ||
+      (dotted.size() != 2 * plain.size() - 1 && dotted.size() != 2 * plain.size())) return false;
+  for (size_t i = 0; i < plain.size(); ++i) {
+    const char a = dotted[2 * i];
+    const char b = plain[i];
+    if (2 * i + 1 < dotted.size() && dotted[2 * i + 1] != '.') return false;
+    if (!((a >= 'a' && a <= 'z') || (a >= 'A' && a <= 'Z'))) return false;
+    const char lowerA = a >= 'A' && a <= 'Z' ? a + ('a' - 'A') : a;
+    const char lowerB = b >= 'A' && b <= 'Z' ? b + ('a' - 'A') : b;
+    if (lowerA != lowerB) return false;
+  }
+  return true;
+}
+
 constexpr bool hasWord(std::string_view text, std::string_view word) {
   for (size_t i = 0; i + word.size() <= text.size(); ++i) {
     if (i && wordChar(text[i - 1])) continue;

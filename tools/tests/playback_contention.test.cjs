@@ -20,7 +20,7 @@ const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 
 test('busy or allocation failure preserves real playback and HTTP status until a control can be read', () => {
   const c = vm.createContext({ playing: true, streamUrl: 'first', station: 'station A', volume: 13,
-    eqLow: -2, eqMid: 0, eqHigh: 3, balance: -15, streamConnectionState: 'connected', streamConnectFailures: 0,
+    eqLow: -2, eqMid: 0, eqHigh: 3, graphicEq:{enabled:true,gains:[1,0,0,0,0,0,0,0,0,-1]}, balance: -15, streamConnectionState: 'connected', streamConnectFailures: 0,
     busy: false, oom: false, allocations: 0 });
   c.take = ticks => { assert.equal(ticks, 0); return { ok: () => !c.busy }; };
   c.reserve = () => { c.allocations++; return !c.oom; };
@@ -101,6 +101,9 @@ test('deferred encoder turns use the latest volume and preserve both end stops a
   clear(); c.add(4); c.commit(result, null, true);
   assert.equal(c.volume,94); assert.equal(c.volumeFromPlayerSwipe,true);
   clear(); c.add(-2); c.commit(result); assert.equal(c.volume,92); assert.equal(c.volumeFromPlayerSwipe,false);
+  clear(); c.commit(result,mute,true); assert.equal(c.volume,0); assert.equal(c.volumeFromPlayerSwipe,true);
+  c.commit(result,mute,true); assert.equal(c.volume,92); assert.equal(c.volumeFromPlayerSwipe,true);
+  c.commit(result,mute,false); assert.equal(c.volume,0); assert.equal(c.volumeFromPlayerSwipe,false);
   const flush = body(read('src/input/input_controller.cpp'), 'static void flushVolumeTurns(');
   assert.ok(flush.indexOf('applyLocalVolume(') < flush.indexOf('pendingVolumeTurns = {};'));
 });

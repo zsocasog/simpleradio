@@ -8,6 +8,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 
 class ArtworkCreditPolicyTests(unittest.TestCase):
+    def test_cpp_title_punctuation_and_version_guards(self):
+        self.compile_fixture('artwork_title_match.cpp')
+
     def test_cpp_soundtrack_context_and_version_guards(self):
         self.compile_fixture('artwork_soundtrack_match.cpp')
 

@@ -1,4 +1,5 @@
 #include "state_storage.h"
+#include "equalizer_json.h"
 #include <LittleFS.h>
 #include <ArduinoJson.h>
 #include "player_state.h"
@@ -41,6 +42,11 @@ void StateStorage::load() {
     playerStateDirty = false;
   }
 
+  // Keep the exact legacy decoder curve when upgrading a tuned radio.
+  ps.graphicEq.enabled = !ps.eqLow && !ps.eqMid && !ps.eqHigh;
+  if (GraphicEq::readBands(doc["eqBands"], ps.graphicEq.gains) && doc["eqGraphic"].is<bool>())
+    ps.graphicEq.enabled = doc["eqGraphic"].as<bool>();
+
   if (doc["balance"].is<int>()) {
     ps.setBalance(doc["balance"].as<int>());
     playerStateDirty = false;
@@ -50,7 +56,7 @@ void StateStorage::load() {
 bool StateStorage::save() {
   PlayerStateSnapshot ps = PlayerState::instance().snapshot();
   const PersistedControls::Value value{ps.stationId, ps.volume, ps.playing,
-                                     ps.eqLow, ps.eqMid, ps.eqHigh, ps.balance};
+                                     ps.eqLow, ps.eqMid, ps.eqHigh, ps.balance, ps.graphicEq};
   return persisted_.save(value, ReadOnlyStorage::exists(LittleFS.mountpoint(), "/state.json"), [&] {
     ArtworkJson::Allocator allocator;
     JsonDocument doc(&allocator);
@@ -60,6 +66,8 @@ bool StateStorage::save() {
     doc["eqLow"] = value.eqLow;
     doc["eqMid"] = value.eqMid;
     doc["eqHigh"] = value.eqHigh;
+    doc["eqGraphic"] = value.graphicEq.enabled;
+    GraphicEq::writeBands(doc, value.graphicEq.gains);
     doc["balance"] = value.balance;
     return !doc.overflowed() && writeJsonAtomic("/state.json", doc);
   });

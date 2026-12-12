@@ -109,6 +109,80 @@
     menu.append(summary, pop); actions.append(menu);
     menu.addEventListener("toggle", () => { if (menu.open) closeMenus(menu); });
   };
+  function logoThumbnail(item) {
+    const frame = make("span", "logo-thumb"), image = make("img");
+    image.alt = ""; image.loading = "lazy"; image.decoding = "async";
+    image.width = image.height = 56;
+    image.onerror = () => { frame.innerHTML = U.icon("photo"); };
+    image.src = logoUrl(item.path);
+    frame.append(image);
+    return frame;
+  }
+  function buildLogoPicker() {
+    const picker = id("editLogoPicker"), source = id("editLogo"), filter = id("logoFilter");
+    const message = id("logoChoiceStatus");
+    const clear = button(tr("logos.clear", "Logó eltávolítása az állomásról"), "x", () => {
+      source.value = ""; syncSelection(); source.focus();
+    }, "ui-icon-button");
+    source.after(clear);
+    const input = id("logoBulkInput").cloneNode();
+    input.id = "editLogoFiles"; input.hidden = true;
+    input.onchange = () => uploadBulkLogos(input.files, input);
+    const add = button(tr("logos.add", "Feltöltés a logótárba"), "upload", () => input.click(), "ui-icon-button");
+    const reload = button(tr("logos.refresh", "Logótár frissítése"), "refresh", () => loadLogoChoices(), "ui-icon-button");
+    document.querySelector(".logo-picker-actions").append(input, add, reload);
+    filter.placeholder = tr("logos.search", "Keresés a logók között");
+    filter.setAttribute("aria-label", filter.placeholder);
+    filter.onkeydown = e => { if (e.key === "Enter") e.preventDefault(); };
+    function syncSelection() {
+      const current = source.value.trim();
+      visible(clear, !!current);
+      for (const tile of picker.children) tile.setAttribute("aria-pressed", String(tile.dataset.path === current));
+    }
+    source.addEventListener("input", syncSelection);
+    const fold = value => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    let status;
+    function search() {
+      const query = fold(filter.value.trim());
+      let found = 0;
+      for (const tile of picker.children) {
+        tile.hidden = !fold(tile.title).includes(query);
+        if (!tile.hidden) found++;
+      }
+      message.textContent = status === "error" ? tr("ui.logoListError", "A logótár betöltése nem sikerült.") :
+        found ? "" : status === "loading" ? tr("logos.loading", "Logók betöltése…") :
+        query ? tr("logos.noMatch", "Nincs ilyen logó.") : tr("ui.emptyLogos", "Még nincs feltöltött logó.");
+      picker.scrollTop = 0;
+    }
+    filter.oninput = search;
+    return (logos, state) => {
+      status = state;
+      reload.disabled = state === "loading";
+      picker.setAttribute("aria-busy", String(reload.disabled));
+      if (state === "loading" && picker.childElementCount) {
+        syncSelection(); search(); return;
+      }
+      if (logos.length <= 8) filter.value = "";
+      visible(filter, logos.length > 8);
+      picker.replaceChildren();
+      for (const item of logos) {
+        const name = item.name || item.path;
+        const tile = make("button", "logo-choice");
+        tile.type = "button"; tile.title = name; tile.dataset.path = item.path;
+        tile.setAttribute("aria-label", name);
+        const mark = make("span", "logo-check");
+        mark.innerHTML = U.icon("check");
+        const caption = name.replace(/^station-\d+-/i, "").replace(/\.(png|jpe?g|bmp)$/i, "");
+        tile.append(logoThumbnail(item), make("span", "logo-caption", caption), mark);
+        tile.onclick = () => { source.value = item.path; syncSelection(); };
+        picker.append(tile);
+      }
+      syncSelection(); search();
+      const selected = picker.querySelector('[aria-pressed="true"]');
+      if (selected && selected.offsetTop + selected.offsetHeight > picker.clientHeight)
+        picker.scrollTop = selected.offsetTop;
+    };
+  }
   function buildStations() {
     const actions = document.querySelector("#stationsView .page-actions");
     id("stationAddButton").insertAdjacentHTML("afterbegin", U.icon("plus"));
@@ -143,24 +217,27 @@
     message.setAttribute("role", "status"); files.setAttribute("data-user-content", "");
     library.append(make("h3", "", tr("ui.logoList", "Feltöltött logók")), message, files);
     U.logoDialog.querySelector(".dialog-body").append(library);
-    U.logoLibrary = (logos, failed = false) => {
+    const renderPicker = buildLogoPicker();
+    U.logoLibrary = (logos, state = "ready") => {
+      if (U.stationDialog.open) renderPicker(logos, state);
       if (!U.logoDialog.open) return;
       files.replaceChildren();
       for (const item of logos) {
-        const row = make("li"), thumbnail = make("img"); thumbnail.alt = ""; thumbnail.loading = "lazy";
-        thumbnail.width = thumbnail.height = 40; thumbnail.decoding = "async";
-        thumbnail.addEventListener("error", () => { thumbnail.hidden = true; }, { once: true });
-        thumbnail.src = logoUrl(item.path);
-        row.append(thumbnail, make("span", "", item.name || item.path)); files.append(row);
+        const row = make("li");
+        row.append(logoThumbnail(item), make("span", "", item.name || item.path));
+        files.append(row);
       }
-      message.textContent = failed ? tr("ui.logoListError", "A logótár betöltése nem sikerült.") :
-        logos.length ? "" : tr("ui.emptyLogos", "Még nincs feltöltött logó.");
+      message.textContent = state === "error" ? tr("ui.logoListError", "A logótár betöltése nem sikerült.") :
+        logos.length ? "" : state === "loading" ? tr("logos.loading", "Logók betöltése…") : tr("ui.emptyLogos", "Még nincs feltöltött logó.");
     };
     items.append(button(libraryTitle, "photo", () => {
       menu.open = false; summary.focus(); openDialog(U.logoDialog); id("logoDropZone").focus(); loadLogoChoices();
     }, "menu-action"));
     U.logoDialog.addEventListener("close", () => document.body.classList.remove("has-dialog"));
-    U.stationDialog.addEventListener("close", () => { document.body.classList.remove("has-dialog"); });
+    U.stationDialog.addEventListener("close", () => {
+      id("editLogoPicker").replaceChildren();
+      document.body.classList.remove("has-dialog");
+    });
     buildPlaylist(items, menu);
   }
   function buildPlaylist(actions, menu) {
@@ -285,9 +362,49 @@
     openDialog(U.stationDialog);
     id(focusId || (kind === "search" ? "searchName" : "editName"))?.focus();
   };
-  function systemSection(name) {
-    const n = make("section", "system-section"); n.id = "systemSection-" + name;
-    n.setAttribute("role", "tabpanel"); n.setAttribute("aria-labelledby", "systemLocal-" + name); return n;
+  function localTabs(root, prefix, label, panels, onSelect) {
+    const tabs = make("nav", "system-local-tabs");
+    tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", label);
+    const buttons = {};
+    let active = "";
+    const names = () => Object.keys(buttons).filter(key => !buttons[key].hidden);
+    function select(name, fromNavigation = false) {
+      if (!buttons[name] || buttons[name].hidden) return;
+      active = name;
+      for (const [key, b] of Object.entries(buttons)) {
+        const selected = key === name;
+        visible(panels[key][1], selected);
+        b.classList.toggle("active", selected);
+        b.setAttribute("aria-selected", String(selected)); b.tabIndex = selected ? 0 : -1;
+      }
+      onSelect?.(name);
+      if (fromNavigation) window.scrollTo({ top: 0, behavior: "instant" });
+    }
+    for (const [name, [title, panel]] of Object.entries(panels)) {
+      const b = button(title, "", () => select(name, true));
+      b.id = prefix + "Local-" + name; buttons[name] = b;
+      b.setAttribute("role", "tab"); b.setAttribute("aria-controls", panel.id);
+      panel.setAttribute("role", "tabpanel"); panel.setAttribute("aria-labelledby", b.id);
+      b.addEventListener("keydown", e => {
+        const keys = names(); let i = keys.indexOf(name);
+        if (e.key === "ArrowRight") i = (i + 1) % keys.length;
+        else if (e.key === "ArrowLeft") i = (i + keys.length - 1) % keys.length;
+        else if (e.key === "Home") i = 0; else if (e.key === "End") i = keys.length - 1; else return;
+        e.preventDefault(); select(keys[i], true); buttons[keys[i]].focus({ preventScroll: true });
+      });
+      tabs.append(b);
+    }
+    root.querySelector(".page-head").after(tabs);
+    return { select, sync(available) {
+      for (const [key, b] of Object.entries(buttons)) {
+        visible(b, available[key]);
+        if (!available[key]) visible(panels[key][1], false);
+      }
+      const keys = names();
+      visible(tabs, keys.length > 0);
+      if (keys.length) select(keys.includes(active) ? active : keys[0]);
+      return keys.length;
+    } };
   }
   function buildHostnameEditor(section) {
     const panel = id("networkName"), form = id("hostnameForm"), input = id("radioHostname");
@@ -385,22 +502,13 @@
   }
   function buildSystem() {
     const root = id("systemView"); root.querySelector(".page-head [data-config-save]")?.remove();
-    const tabs = make("nav", "system-local-tabs"); tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", tr("ui.systemSections", "Rendszer nézetei"));
-    const sections = {};
+    const sections = {}, panels = {};
     const labels = { overview: ["ui.overview", "Áttekintés"], connections: ["ui.integrations", "Integrációk"], update: ["ui.update", "Szoftverfrissítés"] };
     for (const [name, [key, text]] of Object.entries(labels)) {
-      const b = button(tr(key, text), "", () => U.systemTab(name, true)); b.id = "systemLocal-" + name;
-      b.setAttribute("role", "tab"); b.setAttribute("aria-controls", "systemSection-" + name);
-      b.addEventListener("keydown", e => {
-        const names = Object.keys(labels); let i = names.indexOf(name);
-        if (e.key === "ArrowRight") i = (i + 1) % names.length; else if (e.key === "ArrowLeft") i = (i + names.length - 1) % names.length;
-        else if (e.key === "Home") i = 0; else if (e.key === "End") i = names.length - 1; else return;
-        e.preventDefault(); U.systemTab(names[i], true); id("systemLocal-" + names[i]).focus({ preventScroll: true });
-      });
-      tabs.appendChild(b); sections[name] = systemSection(name);
+      const panel = make("section", "system-section"); panel.id = "systemSection-" + name;
+      panels[name] = [tr(key, text), panel]; sections[name] = panel; root.append(panel);
     }
-    root.querySelector(".page-head").after(tabs); Object.values(sections).forEach(n => root.appendChild(n));
-    U.sections = sections;
+    U.systemTab = localTabs(root, "system", tr("ui.systemSections", "Rendszer nézetei"), panels, name => { U.localTab = name; }).select;
     const oldReboot = id("rebootButton");
     const refreshStatus = id("systemRefreshButton");
     if (refreshStatus) root.querySelector(".page-head").appendChild(refreshStatus);
@@ -424,9 +532,9 @@
     buildHostnameEditor(sections.overview);
     buildLanguageSelector(sections.overview);
     const serviceButton = (kind, label) => {
-      const settings = button(label, "chevron-right", () => kind === "led" ? U.openLed() : U.openConnection(kind));
+      const settings = button(label, "chevron-right", () => U.openConnection(kind));
       settings.setAttribute("aria-haspopup", "dialog");
-      settings.setAttribute("aria-controls", kind === "led" ? "ledSettingsDialog" : "connectionDialog");
+      settings.setAttribute("aria-controls", "connectionDialog");
       return settings;
     };
     const service = (kind, title, infoId) => {
@@ -439,7 +547,6 @@
       const settings = serviceButton(kind, tr(kind === "lastfm" ? "ui.modify" : "ui.settings", kind === "lastfm" ? "Módosítás" : "Beállítások"));
       row.append(statusText, settings); return row;
     };
-    const ledTitle = tr("ui.frontLight", "Előlapi fény");
     const shortcuts = make("div", "system-service-shortcuts");
     shortcuts.setAttribute("role", "group");
     shortcuts.setAttribute("aria-label", tr("ui.services", "Kapcsolatok és szolgáltatások"));
@@ -459,20 +566,12 @@
       oldReboot.innerHTML = U.icon("power") + '<span>' + esc(oldReboot.textContent) + '</span>';
       overviewTools.appendChild(oldReboot);
     }
-    const led = id("frontLedPanel"); const retry = id("streamRetryEnabled").closest(".settings-section");
+    const retry = id("streamRetryEnabled").closest(".settings-section");
     const startup = id("autoStart").closest(".settings-section");
     startup.querySelector("h2").textContent = tr("ui.playbackBehavior", "Lejátszás működése");
     startup.querySelector("header small").remove();
     startup.appendChild(retry.querySelector(".settings-fields")); retry.remove();
     id("soundView").querySelector(".settings-column:last-child").append(startup);
-    U.ledDialog = dialog("ledSettingsDialog", ledTitle);
-    const ledStatus = button(tr("ui.allSaved", "Minden módosítás mentve"), "", () => { if (U.lastSaveState === "error") saveConfigNow(); }, "config-save-status");
-    ledStatus.setAttribute("aria-live", "polite");
-    const ledMeta = make("div", "led-dialog-meta"); ledMeta.append(id("frontLedHardwareBadge"), ledStatus);
-    led.querySelector(".settings-section-head").remove();
-    led.classList.remove("settings-column"); led.classList.add("led-fields");
-    U.ledDialog.querySelector(".dialog-body").append(ledMeta, led);
-    U.ledDialog.addEventListener("close", () => { if (!document.querySelector("dialog[open]")) document.body.classList.remove("has-dialog"); });
     U.connectionDialog = dialog("connectionDialog", "");
     const lastfm = root.querySelector(".lastfm-settings-panel"), mqtt = id("mqttSettingsForm");
     U.connectionPanels = { mqtt, lastfm };
@@ -500,37 +599,11 @@
     const connections = sections.connections;
     connections.append(make("h2", "", tr("ui.services", "Kapcsolatok és szolgáltatások")));
     connections.append(service("mqtt", "MQTT", "connectionMqtt"), service("lastfm", "Last.fm", "connectionLastfm"));
-    const light = make("section", "settings-section front-light-section"); light.id = "appearanceFrontLight";
-    const lightHead = make("header", "settings-section-head has-section-enable");
-    lightHead.append(make("h2", "", ledTitle));
-    const ledToggle = id("frontLedEnabled").closest("label");
-    ledToggle.classList.add("section-enable");
-    ledToggle.querySelector(".setting-copy").classList.add("visually-hidden");
-    ledToggle.querySelector("strong").textContent = ledTitle;
-    lightHead.append(ledToggle);
-    const lightInfo = make("span", "muted"); lightInfo.id = "connectionLed";
-    const lightActions = make("div", "light-settings-actions");
-    lightActions.append(lightInfo, serviceButton("led", tr("ui.settings", "Beállítások")));
-    light.append(lightHead, lightActions);
-    id("displayView").querySelector(".settings-column:last-child").append(light);
     const hint = make("p", "muted", tr("ui.connectionsHelp", "A szolgáltatás beállításai a Módosítás gombbal nyithatók meg.")); connections.appendChild(hint);
     const ota = root.querySelector(".ota-panel"); sections.update.appendChild(ota);
     const oldSurface = root.querySelector(":scope > .settings-surface"); oldSurface?.remove();
     buildUpdater(ota); U.systemTab(U.localTab);
   }
-  U.systemTab = (name, fromNavigation = false) => {
-    if (!U.sections || !U.sections[name]) return;
-    U.localTab = name;
-    Object.entries(U.sections).forEach(([key, n]) => { visible(n, key === name); const b = id("systemLocal-" + key); b.classList.toggle("active", key === name); b.setAttribute("aria-selected", String(key === name)); b.tabIndex = key === name ? 0 : -1; });
-    if (fromNavigation) window.scrollTo({ top: 0, behavior: "instant" });
-  };
-  U.openLed = async () => {
-    if (!configLoaded) { try { await loadConfig(); } catch (_) { return; } }
-    if (!configLoaded) return;
-    showView("display"); U.saveState(U.lastSaveState || "idle"); openDialog(U.ledDialog);
-    const field = [...id("frontLedPanel").querySelectorAll("select,input,button")].find(n => !n.disabled && n.getClientRects().length);
-    field?.focus();
-  };
   function captureConnectionDraft() {
     if (!U.connectionKind) return;
     const names = U.connectionKind === "mqtt" ? U.mqttFields : ["lastFmApiKey"];
@@ -675,14 +748,8 @@
     });
   };
   function buildInputSettings(encoder) {
-    const surface = id("controlsView").querySelector(".settings-surface");
-    const group = make("div", "input-settings");
-    const disclosure = (label, key) => {
-      const panel = make("details", "disclosure input-section"); panel.id = key;
-      const summary = make("summary"); disclosureLabel(summary, label); panel.append(summary); group.append(panel);
-      return panel;
-    };
-    const touch = disclosure(tr("ui.touch", "Érintés"), "touchSettings");
+    const root = id("controlsView");
+    const touch = make("section", "input-section"); touch.id = "touchSettings";
     const feedback = make("p", "muted"); feedback.setAttribute("role", "status");
     const replay = button(tr("ui.replayGuide", "Útmutató megjelenítése a rádión"), "device-desktop", async () => {
       replay.disabled = true; feedback.textContent = "";
@@ -694,28 +761,261 @@
         feedback.textContent = tr("ui.guideFailed", "Az útmutatót nem sikerült megnyitni. Próbáld újra.");
       } finally { replay.disabled = false; }
     });
-    touch.append(make("p", "", tr("ui.touchHelp", "Húzd fel vagy le az ujjad a lejátszón a hangerőhöz.")), id("touchTiming"), replay, feedback);
-    const knob = disclosure(tr("ui.encoder", "Forgatógomb"), "encoderSettings");
-    knob.querySelector("summary").append(id("encoderHardwareBadge"));
+    const gestures = make("div", "touch-gestures");
+    const single = make("div"), pair = make("div");
+    single.append(make("strong", "", tr("ui.oneFinger", "Egy ujjal")), make("p", "", tr("ui.touchHelp", "Húzd fel vagy le az ujjad a lejátszón a hangerőhöz.")));
+    pair.append(make("strong", "", tr("ui.twoFingers", "Két ujjal")), make("p", "", tr("ui.pairHelp", "Koppints két ujjal a némításhoz vagy a hang visszaállításához.")));
+    gestures.append(single, pair);
+    touch.append(id("touchTiming"), gestures, replay, feedback);
+    const knob = make("section", "input-section"); knob.id = "encoderSettings";
+    encoder.querySelector(".setting-copy").append(id("encoderHardwareBadge"));
     encoder.querySelector(".settings-section-head").remove(); knob.append(encoder);
-    const remote = button(tr("ir.pageTitle", "Távirányító"), "chevron-right", () => {
-      showView("ir"); id("remoteBack").focus();
-    }, "input-remote");
-    remote.id = "remoteSettings";
-    const parent = button(tr("ui.controls", "Kezelőszervek"), "chevron-right", () => {
-      showView("controls"); remote.focus();
-    }, "quiet-button input-back"); parent.id = "remoteBack";
-    id("irView").querySelector(".page-head").before(parent);
+    const remote = id("irView");
     const empty = make("p", "muted", tr("ui.noInputs", "Ezen a rádión a webes lejátszóval vezérelhető a lejátszás."));
-    group.append(remote, empty); surface.replaceChildren(group);
+    root.querySelector(".settings-surface").replaceWith(touch, knob, remote, empty);
+    const tabs = localTabs(root, "controls", tr("ui.controls", "Kezelőszervek"), {
+      touch: [tr("ui.touch", "Érintés"), touch],
+      encoder: [tr("ui.encoder", "Forgatógomb"), knob],
+      remote: [tr("ir.pageTitle", "Távirányító"), remote]
+    });
+    U.controlsTab = tabs.select;
     U.syncInputs = () => {
-      const hasTouch = !!hardwareCapabilities.touchControls;
-      const hasEncoder = !!(hardwareCapabilities.encoder1?.available || hardwareCapabilities.encoder2?.available);
-      const hasRemote = !!hardwareCapabilities.ir?.available;
-      visible(touch, hasTouch); visible(knob, hasEncoder); visible(remote, hasRemote);
-      visible(empty, !hasTouch && !hasEncoder && !hasRemote);
+      visible(pair, !!hardwareCapabilities.touch?.twoFingerGestures);
+      const count = tabs.sync({
+        touch: !!hardwareCapabilities.touchControls,
+        encoder: !!(hardwareCapabilities.encoder1?.available || hardwareCapabilities.encoder2?.available),
+        remote: !!hardwareCapabilities.ir?.available
+      });
+      visible(empty, !count);
     };
     U.syncInputs();
+  }
+  // Build before initSliderControls so the graphic sliders use the same
+  // preview, release, keyboard and reconnect handling as volume and balance.
+  U.prepareEqualizer = () => {
+    const classic = id("soundEqLow").closest(".settings-section");
+    const area = make("section", "eq-area");
+    area.id = "equalizerPanel";
+    classic.before(area);
+    const title = make("header", "eq-heading");
+    const heading = make("h2", "", tr("eq.title", "Hangszínszabályzó"));
+    const switcher = make("div", "brightness-selector");
+    switcher.id = "eqMode"; switcher.setAttribute("role", "radiogroup");
+    switcher.setAttribute("aria-label", heading.textContent);
+    const advanced = make("div", "graphic-eq");
+    advanced.id = "graphicEq";
+    const reset = id("soundView").querySelector('[onclick="resetTone()"]');
+    reset.className = "quiet-button eq-reset";
+    reset.textContent = tr("eq.reset", "Alaphelyzet");
+    const tools = make("div", "eq-tools");
+    tools.append(switcher, reset); title.append(heading, tools);
+    area.append(title, classic, advanced);
+    classic.querySelector("header").remove();
+    const plot = make("div", "eq-plot");
+    const scale = make("div", "eq-scale");
+    scale.setAttribute("aria-hidden", "true");
+    for (const mark of ["dB", "+12", "+6", "0", "−6", "−12", "Hz"]) scale.append(make("span", "", mark));
+    plot.append(scale);
+    const frequencies = [31.25, 62.5, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+    const fields = frequencies.map((hz, index) => {
+      const col = make("label", "eq-band");
+      const value = make("strong"), rail = make("span", "eq-rail");
+      const input = make("input");
+      input.type = "range"; input.min = -12; input.max = 12; input.step = 1; input.value = 0;
+      input.id = "soundBand" + index; input.dataset.band = index;
+      input.setAttribute("aria-orientation", "vertical");
+      input.setAttribute("aria-label", hz + " Hz");
+      playerSliderFields[input.id] = "eqBands";
+      input.addEventListener("input", () => {
+        paint(); sendPlayerControls({ eqBands: U.eqValues() }, true);
+      });
+      input.addEventListener("dblclick", () => {
+        input.value = 0; paint(); commitCurve();
+      });
+      rail.append(make("span", "eq-bar"), input);
+      col.append(value, rail, make("span", "eq-frequency", hz < 1000 ? String(Math.round(hz)) : hz / 1000 + "k"));
+      plot.append(col);
+      return { input, col, value };
+    });
+    U.eqValues = () => fields.map(f => Number(f.input.value));
+    const factory = [
+      [tr("eq.flat", "Semleges"), [0,0,0,0,0,0,0,0,0,0]],
+      ["Pop",   [-1,1,2,3,2,0,-1,1,2,2]],
+      ["Rock",  [4,3,2,0,-2,-1,2,3,4,3]],
+      ["Dance", [5,4,2,0,-2,0,1,3,4,2]],
+      ["Jazz",  [2,2,1,0,-1,1,2,2,1,2]],
+      [tr("eq.classical", "Klasszikus"), [2,1,0,0,-1,-1,0,1,2,3]],
+      [tr("eq.voice", "Beszéd"), [-7,-5,-3,-1,2,3,4,2,0,-2]],
+      [tr("eq.bass", "Mélykiemelés"), [5,5,4,2,0,0,0,0,0,0]]
+    ];
+    const sounds = make("div", "eq-sounds");
+    const presets = make("div", "eq-presets");
+    const personal = make("div", "eq-presets");
+    const note = make("p", "eq-note");
+    note.setAttribute("role", "status");
+    let stored = [], presetButtons = [], lastSaved, selectedName = "", editing = "", saving = false;
+    function paint() {
+      const curve = U.eqValues();
+      fields.forEach(({input, col, value}, i) => {
+        const n = curve[i];
+        value.textContent = n > 0 ? "+" + n : String(n);
+        col.style.setProperty("--level", (n + 12) / 24 * 100 + "%");
+        input.setAttribute("aria-valuetext", dbLabel(n));
+      });
+      const same = row => row.bands.every((n, i) => n === curve[i]);
+      const match = presetButtons.find(row => row.custom && row.name === selectedName && same(row)) ||
+                    presetButtons.find(row => same(row));
+      for (const row of presetButtons) row.control.setAttribute("aria-pressed", String(match === row));
+    }
+    function commitCurve() {
+      // Mark the whole preset dirty so a late preview cannot undo a preset.
+      for (const {input} of fields) sliderDirty.set(input.id, { value: input.value, revision: ++sliderRevision });
+      delete playerPreviewPending.eqBands;
+      flushReleasedSliders();
+    }
+    function preset(name, bands, custom) {
+      const control = button(name, "", () => {
+        selectedName = custom ? name : "";
+        fields.forEach((f,i) => { f.input.value = bands[i]; });
+        paint(); commitCurve();
+      }, "eq-preset");
+      control.setAttribute("data-user-content", "");
+      const bars = make("span", "eq-mini"); bars.setAttribute("aria-hidden", "true");
+      for (const db of bands) {
+        const bar = make("i"); bar.style.height = (db + 12) / 24 * 100 + "%"; bars.append(bar);
+      }
+      control.prepend(bars);
+      presetButtons.push({ name, bands, control, custom });
+      return control;
+    }
+    for (const [name, bands] of factory) presets.append(preset(name, bands, false));
+    const edit = make("form", "eq-editor");
+    edit.id = "eqEditor"; edit.hidden = true;
+    const nameField = make("input"); nameField.id = "eqName"; nameField.type = "text";
+    nameField.maxLength = 24; nameField.required = true; nameField.autocomplete = "off";
+    nameField.placeholder = tr("eq.name", "Hangzás neve"); nameField.setAttribute("aria-label", nameField.placeholder);
+    const save = button(tr("eq.save", "Mentés"), "", null, "primary"); save.type = "submit";
+    const cancel = button(tr("action.cancel", "Mégse"), "", () => closeEdit());
+    const add = button(tr("eq.saveAs", "Mentés másként"), "plus", () => beginEdit(""));
+    const drop = button(tr("eq.delete", "Törlés"), "", () => {
+      if (editing && window.confirm(tr("eq.deleteConfirm", "Törlöd ezt a hangzást?") + " " + editing))
+        storeList(stored.filter(p => p.name !== editing), "");
+    }, "danger");
+    edit.append(nameField, save, cancel, drop);
+    function closeEdit() {
+      editing = ""; edit.hidden = true; note.textContent = "";
+      add.hidden = stored.length >= 10;
+    }
+    function beginEdit(name) {
+      if (saving) return;
+      editing = name; nameField.value = name;
+      const label = name ? tr("eq.replace", "Felülírás") : tr("eq.save", "Mentés");
+      save.textContent = label; save.title = label; save.setAttribute("aria-label", label);
+      drop.hidden = !name; add.hidden = true; note.textContent = "";
+      edit.hidden = false; nameField.focus(); nameField.select();
+    }
+    async function storeList(rows, name) {
+      if (saving || configSaving || sliderGestures.size) {
+        note.textContent = tr("eq.retry", "Várd meg a mentést, majd próbáld újra."); return;
+      }
+      saving = save.disabled = drop.disabled = cancel.disabled = true;
+      const encoded = JSON.stringify(rows);
+      try {
+        const ok = await postConfig({eqPresets: encoded});
+        if (!ok || currentConfig.eqPresets !== encoded) {
+          note.textContent = tr("ui.saveFailed", "A mentés nem sikerült. Próbáld újra."); return;
+        }
+        selectedName = name; closeEdit(); paint();
+        note.textContent = name ? tr("eq.saved", "Hangzás mentve a rádióra.") : tr("eq.deleted", "Hangzás törölve.");
+      } finally { saving = save.disabled = drop.disabled = cancel.disabled = false; }
+    }
+    edit.onsubmit = event => {
+      event.preventDefault();
+      const name = nameField.value.trim();
+      if (!name || stored.some(row => row.name !== editing && row.name.toLowerCase() === name.toLowerCase())) {
+        note.textContent = tr("eq.unique", "Adj meg egy másik nevet."); return;
+      }
+      const next = {name, bands: U.eqValues()};
+      if (editing && !window.confirm(tr("eq.replaceConfirm", "Lecseréled az elmentett hangzást a jelenlegi beállításokra?") + " " + editing)) return;
+      storeList(editing ? stored.map(p => p.name === editing ? next : p) : [...stored, next], name);
+    };
+    edit.addEventListener("keydown", event => { if (event.key === "Escape" && !saving) closeEdit(); });
+    const mine = make("div", "eq-mine");
+    mine.append(make("h3", "", tr("eq.mine", "Saját hangzások")), personal, edit, add, note);
+    sounds.append(make("h3", "", tr("eq.presets", "Hangzások")), presets, mine);
+    advanced.append(plot, sounds);
+    U.eqConfig = config => {
+      visible(mine, typeof config.eqPresets === "string");
+      if (lastSaved === config.eqPresets) return;
+      lastSaved = config.eqPresets;
+      try { stored = JSON.parse(lastSaved); } catch { stored = []; }
+      if (!Array.isArray(stored)) stored = [];
+      stored = stored.filter(p => p && typeof p.name === "string" && Array.isArray(p.bands) && p.bands.length === 10);
+      presetButtons = presetButtons.filter(p => !p.custom);
+      personal.replaceChildren();
+      for (const p of stored) {
+        const row = make("div", "eq-custom");
+        const modify = button(tr("eq.edit", "Módosítás") + " · " + p.name, "pencil", () => beginEdit(p.name), "ui-icon-button");
+        modify.querySelector("span").className = "visually-hidden";
+        row.append(preset(p.name, p.bands, true), modify);
+        personal.append(row);
+      }
+      if (!saving) closeEdit();
+      paint();
+    };
+    let graphic = false;
+    function showMode(on, supported) {
+      graphic = on;
+      visible(switcher, supported); visible(classic, !on); visible(advanced, on);
+      for (const input of switcher.querySelectorAll("input")) input.checked = (input.value === "10") === on;
+    }
+    for (const [n, label] of [[10, tr("eq.ten", "10 sáv")], [3, tr("eq.three", "3 sáv")]]) {
+      const option = make("label"), radio = make("input", "visually-hidden");
+      radio.type = "radio"; radio.name = "eqMode"; radio.value = n;
+      radio.onchange = () => {
+        const on = n === 10;
+        if (sliderGestures.size || !sendCommand({eqGraphic:on, persist:true})) { showMode(graphic, true); return; }
+        showMode(on, true);
+      };
+      option.append(radio, make("span", "", label)); switcher.append(option);
+    }
+    U.eqState = state => {
+      const supported = Array.isArray(state.eqBands) && state.eqBands.length === 10;
+      if (fields.some(f => sliderIsProtected(f.input.id))) return;
+      showMode(supported && !!state.eqGraphic, supported);
+      if (supported && state.eqBands.some((n, i) => Number(fields[i].input.value) !== n)) {
+        fields.forEach((f, i) => { f.input.value = state.eqBands[i]; });
+        paint();
+      }
+    };
+    U.resetGraphicEq = () => {
+      if (!graphic) return false;
+      fields.forEach(f => { f.input.value = 0; }); selectedName = "";
+      paint(); commitCurve(); return true;
+    };
+    showMode(false, false); paint();
+  };
+
+  function settingsPanel(root, name, ...nodes) {
+    const panel = make("section", "settings-page");
+    panel.id = name;
+    panel.append(...nodes);
+    root.append(panel);
+    return panel;
+  }
+  function buildSoundPages() {
+    const root = id("soundView");
+    const eq = id("equalizerPanel");
+    const output = id("channelSelector").closest(".settings-section");
+    const curve = id("volumeCurve").closest(".settings-section");
+    const playback = id("autoStart").closest(".settings-section");
+    root.append(eq);
+    localTabs(root, "sound", id("soundTab").textContent, {
+      tone: [tr("eq.tab", "Hangszín"), eq],
+      output: [tr("sound.output", "Hangkimenet"), settingsPanel(root, "audioOutputPage", output, curve)],
+      playback: [tr("eq.playback", "Lejátszás"), settingsPanel(root, "playbackPage", playback)]
+    }, key => { if (key === "output") requestAnimationFrame(drawVolumeCurvePreview); }).select("tone");
+    root.querySelector(".settings-surface").remove();
   }
   function buildSettings() {
     const encoder = id("encoderHardwarePanel");
@@ -728,7 +1028,7 @@
       status.type = "button"; status.setAttribute("aria-live", "polite");
       status.onclick = () => { if (U.lastSaveState === "error") saveConfigNow(); }; head.appendChild(status);
     }
-    document.querySelector("#soundView .page-head > button")?.classList.remove("primary");
+    buildSoundPages();
     const timeZone = id("timeZone").closest("label");
     const autoBrightness = id("autoBrightness");
     const brightnessSection = autoBrightness.closest(".settings-section");
@@ -791,19 +1091,6 @@
       '<div id="layoutPreviewInfo" class="preview-info" data-user-content><strong id="layoutPreviewTitle" class="preview-title"></strong><span id="layoutPreviewArtist" class="preview-artist"></span></div>' +
       '<svg id="layoutPreviewFooter" class="preview-footer" viewBox="0 242 480 78" aria-hidden="true"></svg></div>' +
       '<span id="layoutPreviewMode" class="visually-hidden"></span>';
-    artworkSection.querySelector("header").after(preview);
-    preview.after(appearance);
-    const displayColumns = id("displayView").querySelectorAll(".settings-column");
-    displayColumns[0].prepend(artworkSection); displayColumns[1].prepend(brightnessSection);
-    const shortcuts = make("nav", "display-shortcuts");
-    shortcuts.setAttribute("aria-label", id("displayTab").textContent);
-    for (const section of [artworkSection, brightnessSection]) {
-      const heading = section.querySelector("h2"); heading.tabIndex = -1;
-      shortcuts.appendChild(button(heading.textContent, "", () => {
-        heading.focus({ preventScroll: true }); heading.scrollIntoView({ block: "start" });
-      }));
-    }
-    id("displayView").querySelector(".page-head").after(shortcuts);
     // Reuse displayed artwork; the static preview needs no audio samples or artwork search.
     preview.setAttribute("data-user-content", "");
     id("displayView").addEventListener("input", () => U.updateLayoutPreview());
@@ -813,6 +1100,17 @@
     standbyToggle.classList.add("section-enable"); standbyToggle.querySelector(".setting-copy").classList.add("visually-hidden");
     standby.querySelector("header").classList.add("has-section-enable");
     standby.querySelector("header").appendChild(standbyToggle);
+    const display = id("displayView");
+    const settings = make("div", "display-options");
+    settings.append(artworkSection, appearance);
+    U.displayTabs = localTabs(display, "display", id("displayTab").textContent, {
+      player: [tr("eq.player", "Lejátszó"), settingsPanel(display, "playerAppearancePage", preview, settings)],
+      lights: [tr("ui.brightness", "Fényerő"), settingsPanel(display, "lightsPage", brightnessSection)],
+      led: ["LED", id("frontLedPanel")],
+      standby: [tr("eq.standby", "Készenlét"), settingsPanel(display, "standbyPage", standby)]
+    });
+    U.displayTabs.select("player");
+    display.querySelector(".settings-surface").remove();
     ["brightness", "dayBrightness", "nightBrightness"].forEach(name => id(name).closest("label").classList.add("brightness-control"));
     for (const [source, target] of [["encoderLongPressMs", "encoderLongPressSeconds"], ["encoderAutoPlayMs", "encoderAutoPlaySeconds"], ["streamRetryMs", "streamRetrySeconds"]]) {
       const input = id(source); input.hidden = true;
@@ -1027,14 +1325,18 @@
     visible(id("encoderAutoPlayMs").closest("label"), id("encoderAutoPlayStation").checked);
     visible(id("streamRetryMs").closest("label"), id("streamRetryEnabled").checked);
     visible(id("secondEncoderEnabled").closest("label"), !!hardwareCapabilities.encoder2?.available);
-    visible(id("frontLedPanel").querySelector(".settings-fields"), !!(hardwareCapabilities.frontRgbLed?.runtimeConfig || hardwareCapabilities.frontRgbLed?.available));
-    visible(id("appearanceFrontLight"), !!(hardwareCapabilities.frontRgbLed?.runtimeConfig || hardwareCapabilities.frontRgbLed?.available));
-    visible(id("frontLedEnabled").closest("label"), !id("frontLedEnabled").disabled);
+    const led = hardwareCapabilities.frontRgbLed;
+    U.displayTabs.sync({ player: true, lights: true, led: !!(led?.runtimeConfig || led?.available), standby: true });
+    const configured = !id("frontLedEnabled").disabled;
+    visible(id("frontLedEnabled").closest("label"), configured);
+    visible(id("frontLedAppearance"), configured);
+    visible(id("frontLedColor").closest("label"), !id("frontLedUseTheme").checked);
     if (U.connectionKind === "mqtt") U.mqttFields.slice(1).forEach(name => visible(id(name).closest("label"), id("mqttEnabled").checked));
   };
   U.configuration = config => {
     U.lastConfiguration = config;
     if (!U.ready) return;
+    U.eqConfig(config);
     U.languageConfig?.(config);
     if (typeof config.solarBrightness === "boolean") {
       const lat = config.solarLatitudeE2 / 100, lon = config.solarLongitudeE2 / 100;
@@ -1052,10 +1354,6 @@
     }
     const source = config.hasSavedLastFmApiKey ? tr("ui.webKeyActive", "Weben mentett kulcs aktív") : config.hasLastFmApiKey ? tr("ui.firmwareKeyActive", "Firmware-kulcs aktív") : tr("ui.notConfigured", "Nincs megadva");
     id("connectionLastfm").textContent = source;
-    const ledType = config.frontLedType || hardwareCapabilities.frontRgbLed?.type || "none";
-    const ledName = ledType === "pwm" ? "RGB" : ledType === "neopixel" ? "WS2812 · " + (config.frontLedCount || 1) : tr("led.none", "Nincs LED");
-    const ledState = config.frontLedEnabled ? tr("led.enabled", "Bekapcsolva") : tr("status.disabled", "Kikapcsolva");
-    id("connectionLed").textContent = ledType === "none" ? ledName : ledName + " · " + ledState;
     visible(id("deleteLastFmApiKey"), !!config.hasSavedLastFmApiKey);
     visible(id("lastFmKeyDeleteHelp"), !!config.hasSavedLastFmApiKey);
     (U.secondFields || []).forEach(([source, target]) => { if (document.activeElement !== id(target)) id(target).value = String(Number(id(source).value) / 1000); });
@@ -1170,6 +1468,7 @@
   };
   U.state = state => {
     U.lastPlayer = state; if (!U.ready) return;
+    U.eqState(state);
     const connection = state.playing ? streamConnectionMessage(state) : "";
     const hasSong = state.playing && !connection && (state.title || state.artist);
     id("headerTrack").textContent = hasSong ? state.title || state.artist : "";
@@ -1191,8 +1490,7 @@
       window.scrollTo({ top: 0, behavior: "instant" });
     }
     document.body.dataset.view = view;
-    const section = view === "ir" ? "controls" : view;
-    const tab = id(section + "Tab"), strip = tab?.parentElement;
+    const tab = id(view + "Tab"), strip = tab?.parentElement;
     if (strip?.clientWidth && strip.scrollWidth > strip.clientWidth) {
       const bounds = strip.getBoundingClientRect(), item = tab.getBoundingClientRect();
       if (item.left < bounds.left) strip.scrollLeft += item.left - bounds.left;
@@ -1200,11 +1498,10 @@
     }
     const active = ["player", "stations", "sound"].includes(view) ? view : "more";
     Object.entries(U.mobileButtons || {}).forEach(([key, n]) => { n.classList.toggle("active", key === active); if (key === active) n.setAttribute("aria-current", "page"); else n.removeAttribute("aria-current"); });
-    U.moreDialog?.querySelectorAll("[data-mobile-destination]").forEach(n => { n.classList.toggle("active", n.dataset.mobileDestination === section); });
+    U.moreDialog?.querySelectorAll("[data-mobile-destination]").forEach(n => { n.classList.toggle("active", n.dataset.mobileDestination === view); });
     if (view !== "stations" && U.stationDialog.open) U.stationDialog.close();
     if (view !== "stations" && U.logoDialog.open) U.logoDialog.close();
     if (view !== "system" && U.connectionDialog.open) U.connectionDialog.close();
-    if (view !== "display" && U.ledDialog.open) U.ledDialog.close();
   };
   function init() {
     buildStations(); buildSystem(); buildSettings(); buildPlayer(); buildRemote(); buildMobileNavigation();

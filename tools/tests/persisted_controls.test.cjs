@@ -1,12 +1,12 @@
 const fs=require('node:fs'),path=require('node:path'),test=require('node:test'),assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'../..'),src=fs.readFileSync(path.join(root,'src/state/persisted_controls.h'),'utf8');
 function body(marker){const at=src.indexOf('{',src.indexOf(marker));let n=0;for(let i=at;i<src.length;i++){if(src[i]==='{')n++;if(src[i]==='}'&&!--n)return src.slice(at,i+1);}throw Error(marker);}
-const fields=['stationId','volume','playing','eqLow','eqMid','eqHigh','balance'];
+const fields=['stationId','volume','playing','eqLow','eqMid','eqHigh','balance','graphicEq'];
 const same=new Function('other',body('bool operator==').replace(new RegExp('(?<![.\\w])('+fields.join('|')+')\\b','g'),'this.$1'));
 const save=new Function('same','value','filePresent','write',body('template<class Writer> bool save(')
  .replace(/\b(known_|last_)\b/g,'this.$1').replace('this.last_ == value','same.call(this.last_, value)').replace('this.last_ = value','this.last_ = {...value}'));
 function cache(){const c={known_:false,last_:{}};return (v,present,writer)=>save.call(c,same,v,present,writer);}
-const value={stationId:5,volume:1,playing:true,eqLow:0,eqMid:0,eqHigh:0,balance:0};
+const value={stationId:5,volume:1,playing:true,eqLow:0,eqMid:0,eqHigh:0,balance:0,graphicEq:0};
 test('identical durable controls skip the write, while every persisted field still triggers a real commit',()=>{
  const c=cache();let writes=0;const write=()=>{writes++;return true;};assert.equal(c(value,true,write),true);assert.equal(writes,1);
  assert.equal(c({...value},true,write),true);assert.equal(writes,1);

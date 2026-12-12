@@ -5,6 +5,16 @@ const wantedArtist='Geszti Péter & Lotfi Begi feat. Presser Gábor', wantedTitl
 const foundArtist='Geszti & Lotfi Begi', foundTitle="Embertelen dal'22 (feat. Presser Gábor & Káté)";
 const fixture=require('./fixtures/artwork-credit-examples.json');
 
+test('dotted titles reconcile the Bad Omens / Poppy recording without losing artist or version checks',()=>{
+  const matches=(a,t)=>contextual(a,t,'Bad Omens','VAN feat. Poppy');
+  for(const name of ['V.A.N','v.a.n.','VAN']) assert.equal(matches('Bad Omens & Poppy',name),true,name);
+  assert.equal(contextual('Bad Omens & Poppy','VAN','Bad Omens','V.A.N feat. Poppy'),true);
+  for(const a of ['Bad Omens','Bad Omens & Other','Twinkle Twinkle Little Rock Star','Other & Poppy'])
+    assert.equal(matches(a,'V.A.N'),false,a);
+  for(const t of ['V.A.N (LIVE 2024) (Original Soundtrack)','V.A.N (Remix)','V.A.M','V A N','VA.N'])
+    assert.equal(matches('Bad Omens & Poppy',t),false,t);
+});
+
 test('supplied Geszti recording reconciles field placement, a recording-only short name and additional explicit feature',()=>{
   assert.equal(exact(foundArtist,foundTitle,wantedArtist,wantedTitle),false);
   const reason={};assert.equal(contextual(foundArtist,foundTitle,wantedArtist,wantedTitle,null,reason),true);

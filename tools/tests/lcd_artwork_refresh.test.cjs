@@ -53,6 +53,8 @@ function harness() {
     touchVolumeOpen: false, volumePopupUntil: 0, lastFooterMode: 3,
     isVolumeScreenActive: () => c.volumePopupUntil > c.now,
     playerVolumeDragging: () => false,
+    footerVolume:{active:false}, playerLight:{motion:{active:false}}, gesture:{down:false},
+    clearPlayerFeedback(){c.footerVolume.active=false;c.playerLight.motion.active=false;},
     lastModel: model(), selectedModel: model(), lastArtworkRefreshPath: '',
     lastRenderedArtKey: 'placeholder:Retro Rádió:/logos/station-2-retro-radio.png',
     footerRenderKey: () => 3, footerMode: () => 3, audioFooterMode: () => true,
@@ -134,6 +136,16 @@ test('a volume change takes over settings and updates an open touch meter in pla
   assert.deepEqual(frames, [true, false]);
 });
 
+test('a station change immediately replaces a temporary level and consumes the unfinished gesture',()=>{
+  for(const kind of ['brightness','volume']){
+    const {c}=harness();
+    c.playerLight.motion.active=kind==='brightness'; c.footerVolume.active=kind==='volume';c.gesture.down=true;
+    const titles=[];c.drawInfoRegion=m=>titles.push(m.title);
+    c.renderNow(model({stationId:7,title:'New station'}));
+    assert.equal(c.gesture.consumed,true);assert.equal(c.playerLight.motion.active,false);
+    assert.equal(c.footerVolume.active,false);assert.deepEqual(titles,['New station']);
+  }
+});
 test('a direct gesture stays on the player through delayed model delivery and concurrent encoder turns', () => {
   const {c}=harness(), frames=[];
   Object.assign(c,{VOLUME_SCREEN_MS:5000, popupVolume:50, volumeMeterSweepDirection:0, volumePopupDirty:false,

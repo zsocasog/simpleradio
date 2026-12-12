@@ -1841,6 +1841,8 @@ static bool exactTrackMatch(String foundArtist, String foundTitle,
   };
   return artworkArtistsMatch(foundArtist, wantedArtist, verifiedAliases) &&
          expectedTitle.length() && (expectedTitle == actualTitle ||
+           ArtworkTitleMatch::dottedInitialism(foundTitle.c_str(), wantedTitle.c_str()) ||
+           ArtworkTitleMatch::dottedInitialism(wantedTitle.c_str(), foundTitle.c_str()) ||
            (allowTitleTypos && sameVersion() && ArtworkTitleMatch::minorTypo(expectedTitle.c_str(), actualTitle.c_str())));
 }
 

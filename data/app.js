@@ -62,7 +62,7 @@ let uploadedLogos = [];
 let savedStationFilter = "";
 const browserArtworkCache = new Map();
 
-const views = ["player", "stations", "sound", "display", "controls", "ir", "system"];
+const views = ["player", "stations", "sound", "display", "controls", "system"];
 const RADIO_BROWSER_SEARCH_URL = "https://de1.api.radio-browser.info/json/stations/search";
 const ONLINE_SEARCH_PAGE_SIZE = 16;
 const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -176,7 +176,8 @@ function flushReleasedSliders() {
   for (const [id, field] of Object.entries(playerSliderFields)) {
     const dirty = sliderDirty.get(id);
     if (dirty && dirty.sentRevision !== dirty.revision) {
-      controls[field] = Number(dirty.value);
+      if (field === "eqBands") controls.eqBands ??= window.SRUI.eqValues();
+      else controls[field] = Number(dirty.value);
       revisions.set(id, dirty.revision);
     }
   }
@@ -193,7 +194,9 @@ function flushReleasedSliders() {
 function acknowledgePlayerSliders(state) {
   for (const [id, field] of Object.entries(playerSliderFields)) {
     const dirty = sliderDirty.get(id);
-    if (dirty && dirty.sentRevision === dirty.revision && Number(state[field]) === Number(dirty.value)) sliderDirty.delete(id);
+    if (!dirty || dirty.sentRevision !== dirty.revision) continue;
+    const echoed = field === "eqBands" ? state.eqBands?.[$(id).dataset.band] : state[field];
+    if (Number(echoed) === Number(dirty.value)) sliderDirty.delete(id);
   }
 }
 
@@ -444,10 +447,13 @@ function sendCommand(cmd) {
 }
 
 function showView(view) {
-  const section = view === "ir" ? "controls" : view;
+  if (view === "ir") {
+    view = "controls";
+    window.SRUI?.controlsTab?.("remote");
+  }
   views.forEach(name => {
     $(`${name}View`).classList.toggle("hidden", name !== view);
-    $(`${name}Tab`)?.classList.toggle("active", name === section);
+    $(`${name}Tab`)?.classList.toggle("active", name === view);
   });
 
   if (view === "sound") {
@@ -805,6 +811,7 @@ function mirrorEq(band, value, preview = false) {
 }
 
 function resetTone() {
+  if (window.SRUI?.resetGraphicEq?.()) { setBalance(0); return; }
   ["eqLow", "eqMid", "eqHigh", "soundEqLow", "soundEqMid", "soundEqHigh"].forEach(id => setValue(id, 0));
   setEq();
   setBalance(0);
@@ -1230,8 +1237,7 @@ async function cacheArtworkViaBrowser(state) {
   }
 }
 
-function setLogoUploadStatus(text, state = "") {
-  const status = $("logoUploadStatus");
+function setLogoUploadStatus(status, text, state = "") {
   if (!status) return;
   status.textContent = text;
   status.classList.toggle("is-busy", state === "busy");
@@ -1239,58 +1245,33 @@ function setLogoUploadStatus(text, state = "") {
   status.classList.toggle("is-error", state === "error");
 }
 
-function renderLogoChoices() {
-  const picker = $("editLogoPicker");
-  if (!picker) return;
-
-  const current = $("editLogo")?.value || "";
-  picker.innerHTML = `<option value="">${escapeHtml(t("logos.browseUploaded", "Browse uploaded logos"))}</option>`;
-  uploadedLogos.forEach(item => {
-    const option = document.createElement("option");
-    option.value = item.path;
-    option.textContent = item.name || item.path;
-    picker.appendChild(option);
-  });
-  picker.value = uploadedLogos.some(item => item.path === current) ? current : "";
-}
-
 let logoListRequest = 0;
 async function loadLogoChoices() {
   const request = ++logoListRequest;
-  const picker = $("editLogoPicker");
-  if (picker) picker.disabled = true;
+  window.SRUI?.logoLibrary?.(uploadedLogos, "loading");
 
   try {
     const response = await fetch("/api/logos");
     if (!response.ok) throw new Error(`Logo list failed: ${response.status}`);
     const data = await response.json();
     if (request !== logoListRequest) return;
-    uploadedLogos = data.logos || [];
+    uploadedLogos = Array.isArray(data.logos) ? data.logos : [];
     window.SRUI?.logoLibrary?.(uploadedLogos);
   } catch (err) {
     if (request === logoListRequest) {
       console.warn("Logo list failed", err);
-      window.SRUI?.logoLibrary?.(uploadedLogos, true);
-    }
-  } finally {
-    if (request === logoListRequest) {
-      renderLogoChoices();
-      if (picker) picker.disabled = false;
+      window.SRUI?.logoLibrary?.(uploadedLogos, "error");
     }
   }
 }
 
-function selectUploadedLogo() {
-  const value = $("editLogoPicker")?.value || "";
-  if (value) setValue("editLogo", value);
-}
-
-async function uploadBulkLogos(fileList) {
+async function uploadBulkLogos(fileList, input = $("logoBulkInput")) {
   const files = Array.from(fileList || []).filter(file => file && file.size);
   if (!files.length) return;
 
+  const status = $(input.id === "editLogoFiles" ? "editLogoUploadStatus" : "logoUploadStatus");
   const form = new FormData();
-  setLogoUploadStatus(t("logos.preparing", "{count} logó előkészítése...", { count: files.length }), "busy");
+  setLogoUploadStatus(status, t("logos.preparing", "{count} logó előkészítése...", { count: files.length }), "busy");
 
   try {
     let preparedCount = 0;
@@ -1308,7 +1289,7 @@ async function uploadBulkLogos(fileList) {
       throw new Error(t("logos.noReadableImages", "A kiválasztott képek egyike sem olvasható."));
     }
 
-    setLogoUploadStatus(t("logos.uploading", "{count} logó feltöltése...", { count: preparedCount }), "busy");
+    setLogoUploadStatus(status, t("logos.uploading", "{count} logó feltöltése...", { count: preparedCount }), "busy");
     const response = await fetch("/api/logos/upload", {
       method: "POST",
       body: form
@@ -1322,12 +1303,11 @@ async function uploadBulkLogos(fileList) {
     const label = count !== files.length
       ? t("logos.uploadedPartial", "{count}/{total} logó feltöltve.", { count, total: files.length })
       : t("logos.uploaded", "{count} logó feltöltve.", { count: files.length });
-    setLogoUploadStatus(label, "ok");
+    setLogoUploadStatus(status, label, "ok");
   } catch (err) {
     console.warn("Logo upload failed", err);
-    setLogoUploadStatus(t("logos.uploadFailed", "Nem sikerült feltölteni: {error}", { error: err.message || err }), "error");
+    setLogoUploadStatus(status, t("logos.uploadFailed", "Nem sikerült feltölteni: {error}", { error: err.message || err }), "error");
   } finally {
-    const input = $("logoBulkInput");
     if (input) input.value = "";
   }
 }
@@ -1595,13 +1575,15 @@ function openStationEditor(changeLogo = false) {
   const search = $("stationSearchDrawer");
   if (search) search.open = false;
   if (drawer) drawer.open = true;
-  const choices = loadLogoChoices();
   const focusId = changeLogo ? "stationLogoSummary" : "editName";
   if (window.SRUI?.ready) window.SRUI.stationDrawer("editor", focusId);
   else $(focusId)?.focus();
+  setValue("logoFilter", "");
+  setText("editLogoUploadStatus", "");
+  const choices = loadLogoChoices();
   if (changeLogo) choices.then(() => {
     if (document.activeElement === $(focusId) && $("stationLogoOptions").open)
-      $(uploadedLogos.length ? "editLogoPicker" : "editLogo").focus();
+      ($("editLogoPicker").querySelector('[aria-pressed="true"]') || $("editLogoPicker").querySelector("button") || $("editLogo")).focus();
   });
 }
 
@@ -1825,19 +1807,17 @@ async function saveOnlineStation(result, button) {
 }
 
 function editStation(station, changeLogo = false) {
-  $("stationLogoOptions").open = changeLogo || !!station.logo;
+  $("stationLogoOptions").open = true;
   setValue("editId", station.id);
   setValue("editName", station.name || "");
   setValue("editUrl", station.url || "");
   setValue("editLogo", station.logo || "");
   openStationEditor(changeLogo);
-  renderLogoChoices();
 }
 
 function clearStationForm(openEditor = true) {
   $("stationLogoOptions").open = false;
   ["editId", "editName", "editUrl", "editLogo"].forEach(id => setValue(id, ""));
-  renderLogoChoices();
   if (openEditor) openStationEditor();
 }
 
@@ -2899,11 +2879,11 @@ renderRemote();
 initLogoDropZone();
 initOtaUploads();
 initStationDrawers();
+window.SRUI?.prepareEqualizer?.();
 initSliderControls();
 window.addEventListener("resize", () => requestAnimationFrame(drawVolumeCurvePreview));
 applyHardwareCapabilitiesToUI();
 loadWebUiBranding();
-loadLogoChoices();
 loadStations();
 loadDeviceConfig();
 connectWS();

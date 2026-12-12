@@ -81,13 +81,14 @@ test('the old MusicBrainz boundary fits the new bounded PSRAM buffer; oversize r
 test('minor title spelling differences cannot bypass the existing strict artist comparison', () => {
   const match = block(cache, 'static bool exactTrackMatch(');
   const result = match.slice(match.lastIndexOf('return artworkArtistsMatch'))
-    .replace(/\}\s*$/, '').replace(/ArtworkTitleMatch::minorTypo/g, 'minorTypo');
-  const run = new Function('artistMatches', 'allowTitleTypos', 'minorTypo', `
+    .replace(/\}\s*$/, '').replace(/ArtworkTitleMatch::/g, '');
+  const run = new Function('dottedInitialism', 'artistMatches', 'allowTitleTypos', 'minorTypo', `
     const foundArtist = '', wantedArtist = '', verifiedAliases=null; const sameVersion=()=>true;
     const expectedTitle = { length: () => 32, c_str: () => 'title typo' };
     const actualTitle = { c_str: () => 'title corrected' };
+    const wantedTitle = expectedTitle, foundTitle = actualTitle;
     const artworkArtistsMatch = () => artistMatches;
-    ${result}`);
+    ${result}`).bind(null, require('./helpers/artwork_title_policy.cjs').dottedInitialism);
   assert.equal(run(true, true, () => true), true);
   assert.equal(run(false, true, () => { throw new Error('wrong artist must short circuit'); }), false);
   assert.equal(run(true, false, () => true), false);

@@ -39,6 +39,6 @@ private:
     bool lastMonoOutput = false;
     String lastVolumeCurve;
     bool lastVuProcessing = true;
-    bool lastIirProcessing = true;
+    GraphicEq::Settings lastGraphicEq;
     unsigned long lastRetryMs = 0;
 };

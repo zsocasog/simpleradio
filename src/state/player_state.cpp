@@ -1,4 +1,5 @@
 #include "player_state.h"
+#include "equalizer_json.h"
 #include "broadcast_metadata.h"
 #include "../artwork/artwork_title_cleanup.h"
 #include "../artwork/artwork_json.h"
@@ -350,6 +351,7 @@ PlayerStateSnapshot PlayerState::snapshot() const {
   out.eqLow = eqLow;
   out.eqMid = eqMid;
   out.eqHigh = eqHigh;
+  out.graphicEq = graphicEq;
   out.balance = balance;
   out.station = station;
   out.streamUrl = streamUrl;
@@ -396,6 +398,7 @@ void PlayerState::refreshPlaybackControls(PlaybackControls& lastKnown) const {
   lastKnown.eqLow = eqLow;
   lastKnown.eqMid = eqMid;
   lastKnown.eqHigh = eqHigh;
+  lastKnown.graphicEq = graphicEq;
   lastKnown.balance = balance;
 }
 
@@ -423,7 +426,7 @@ bool PlayerState::applyLocalVolume(const VolumeAdjustment& turns, bool& changed,
   changed = next != volume;
   if (changed) {
     volume = next;
-    volumeFromPlayerSwipe = playerSwipe && !muteRestore;
+    volumeFromPlayerSwipe = playerSwipe;
     markPlayerStateDirty();
   }
   return true;
@@ -441,6 +444,8 @@ String PlayerState::toJson() const {
   doc["eqLow"] = s.eqLow;
   doc["eqMid"] = s.eqMid;
   doc["eqHigh"] = s.eqHigh;
+  doc["eqGraphic"] = s.graphicEq.enabled;
+  GraphicEq::writeBands(doc, s.graphicEq.gains);
   doc["balance"] = s.balance;
   doc["station"] = s.station;
   doc["stationLogo"] = s.stationLogo;
@@ -639,9 +644,19 @@ bool PlayerState::applyCommand(const JsonDocument& cmd) {
     eqChanged = true;
   }
 
-  if (eqChanged && (nextLow != eqLow || nextMid != eqMid || nextHigh != eqHigh)) {
+  if (eqChanged && (graphicEq.enabled || nextLow != eqLow || nextMid != eqMid || nextHigh != eqHigh)) {
     setEq(nextLow, nextMid, nextHigh);
     changed = true;
+  }
+
+  if (!eqChanged) {
+    auto next = graphicEq;
+    if (GraphicEq::readBands(cmd["eqBands"], next.gains)) next.enabled = true;
+    if (cmd["eqGraphic"].is<bool>()) next.enabled = cmd["eqGraphic"].as<bool>();
+    if (!(next == graphicEq)) {
+      graphicEq = next;
+      changed = true;
+    }
   }
 
   if (cmd["balance"].is<int>()) {
@@ -807,8 +822,9 @@ void PlayerState::setEq(int8_t low, int8_t mid, int8_t high) {
   mid = constrain(mid, -12, 6);
   high = constrain(high, -12, 6);
 
-  if (eqLow == low && eqMid == mid && eqHigh == high) return;
+  if (!graphicEq.enabled && eqLow == low && eqMid == mid && eqHigh == high) return;
 
+  graphicEq.enabled = false;
   eqLow = low;
   eqMid = mid;
   eqHigh = high;

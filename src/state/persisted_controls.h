@@ -1,13 +1,16 @@
 #pragma once
+#include "../audio/eq_settings.h"
 
 namespace PersistedControls {
 struct Value {
   int stationId, volume;
   bool playing;
   int eqLow, eqMid, eqHigh, balance;
+  GraphicEq::Settings graphicEq{};
   bool operator==(const Value& other) const {
     return stationId == other.stationId && volume == other.volume && playing == other.playing &&
-           eqLow == other.eqLow && eqMid == other.eqMid && eqHigh == other.eqHigh && balance == other.balance;
+           eqLow == other.eqLow && eqMid == other.eqMid && eqHigh == other.eqHigh && balance == other.balance &&
+           graphicEq == other.graphicEq;
   }
 };
 // The main task owns state persistence. Remember only a successful durable

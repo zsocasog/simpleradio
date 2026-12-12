@@ -13,6 +13,7 @@
 #include <freertos/task.h>
 #include <freertos/queue.h>
 #include "../state/player_state.h"
+#include "../state/equalizer_json.h"
 #include "../state/state_storage.h"
 #include "../storage/ota_backup.h"
 #include "../storage/write_only_file.h"
@@ -114,6 +115,10 @@ struct QueuedPlayerAction {
   int eqMid = 0;
   bool hasEqHigh = false;
   int eqHigh = 0;
+  bool hasEqBands = false;
+  GraphicEq::Bands eqBands{};
+  bool hasEqGraphic = false;
+  bool eqGraphic = false;
   bool hasBalance = false;
   int balance = 0;
   bool hasStation = false;
@@ -226,6 +231,7 @@ static bool isPureVolumeAction(const QueuedPlayerAction& action) {
          !action.hasEqLow &&
          !action.hasEqMid &&
          !action.hasEqHigh &&
+         !action.hasEqBands && !action.hasEqGraphic &&
          !action.hasBalance &&
          !action.hasStation;
 }
@@ -619,6 +625,8 @@ static String systemStatusJson(bool includeLayoutTiming) {
     timing["maxDrawMs"] = t.maxDrawMs;
     timing["firstMs"] = t.firstMs;
     timing["coldFrames"] = t.coldFrames;
+    timing["vuFrames"] = Display::meterFrames(false);
+    timing["spectrumFrames"] = Display::meterFrames(true);
   }
   JsonObject artwork = doc["artwork"].to<JsonObject>();
   artwork["audioReady"] = ArtworkCache::instance().audioReady();
@@ -658,6 +666,11 @@ static String hardwareCapabilitiesJson() {
   JsonDocument doc(&jsonAllocator);
   doc["schemaVersion"] = 1;
   doc["transientPlayerControls"] = true;
+  doc["graphicEqBands"] = GraphicEq::BandCount;
+  const auto equalizer = GraphicEq::statistics();
+  doc["eqSampleRate"] = equalizer.sampleRate;
+  doc["eqActiveBands"] = equalizer.activeBands;
+  doc["eqFilteredFrames"] = equalizer.filteredFrames;
   doc["touchControls"] = Display::touchAvailable();
   JsonObject display = doc["display"].to<JsonObject>();
   display["driver"] = DISPLAY_DRIVER;
@@ -678,6 +691,16 @@ static String hardwareCapabilitiesJson() {
   touch["errors"] = diagnostic.errors;
   touch["contacts"] = diagnostic.contacts;
   touch["invalidPoints"] = diagnostic.invalidPoints;
+  touch["pairedFrames"] = diagnostic.pairedFrames;
+  touch["invalidPairs"] = diagnostic.invalidPairs;
+  touch["pairMutes"] = diagnostic.pairMutes;
+  touch["pairBrightness"] = diagnostic.pairBrightness;
+  touch["pairViews"] = diagnostic.pairViews;
+  touch["pairRejected"] = diagnostic.pairRejected;
+  touch["stationSwipes"] = diagnostic.stationSwipes;
+  touch["footerSwipes"] = diagnostic.footerSwipes;
+  touch["lastPair"] = diagnostic.lastPair;
+  touch["twoFingerGestures"] = true;
   touch["lastX"] = diagnostic.lastX;
   touch["lastY"] = diagnostic.lastY;
 #endif
@@ -819,6 +842,19 @@ bool queuePlayerCommand(const JsonDocument& cmd) {
     action.eqHigh = cmd["eqHigh"].as<int>();
     hasField = true;
   }
+  if (!cmd["eqBands"].isUnbound()) {
+    if (!GraphicEq::readBands(cmd["eqBands"], action.eqBands)) return false;
+    action.hasEqBands = true;
+    hasField = true;
+  }
+  if (!cmd["eqGraphic"].isUnbound()) {
+    if (!cmd["eqGraphic"].is<bool>()) return false;
+    action.hasEqGraphic = true;
+    action.eqGraphic = cmd["eqGraphic"].as<bool>();
+    hasField = true;
+  }
+  if ((action.hasEqGraphic || action.hasEqBands) &&
+      (action.hasEqLow || action.hasEqMid || action.hasEqHigh)) return false;
   if (cmd["balance"].is<int>()) {
     action.hasBalance = true;
     action.balance = cmd["balance"].as<int>();
@@ -1185,6 +1221,8 @@ static bool applyQueuedCommand(const QueuedPlayerAction& action) {
   if (action.hasEqLow) cmd["eqLow"] = action.eqLow;
   if (action.hasEqMid) cmd["eqMid"] = action.eqMid;
   if (action.hasEqHigh) cmd["eqHigh"] = action.eqHigh;
+  if (action.hasEqBands) GraphicEq::writeBands(cmd, action.eqBands);
+  if (action.hasEqGraphic) cmd["eqGraphic"] = action.eqGraphic;
   if (action.hasBalance) cmd["balance"] = action.balance;
   if (action.hasStation) cmd["station"] = action.stationId;
   changed |= PlayerState::instance().applyCommand(cmd);
@@ -2946,6 +2984,7 @@ void webServerBegin() {
     setBool("autoBrightness");
     setBool("solarBrightness");
     setBool("monoOutput");
+    setString("eqPresets");
     for (const char* name : {"solarLatitudeE2", "solarLongitudeE2"}) {
       if (!request->hasParam(name, true)) continue;
       const String value = request->getParam(name, true)->value();

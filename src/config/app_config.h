@@ -133,6 +133,7 @@ public:
   bool autoStart = false;
   String volumeCurve = "soft";
   bool monoOutput = false;
+  String eqPresets = "[]";
   bool frontLedEnabled = false;
   bool frontLedUseTheme = true;
   uint8_t frontLedBrightness = 128;

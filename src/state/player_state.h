@@ -1,6 +1,7 @@
 #pragma once
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include "../audio/eq_settings.h"
 
 enum class StreamConnectionState : uint8_t {
   Idle = 0,
@@ -19,6 +20,7 @@ struct PlaybackControls {
   int8_t eqLow = 0;
   int8_t eqMid = 0;
   int8_t eqHigh = 0;
+  GraphicEq::Settings graphicEq;
   int8_t balance = 0;
   String streamUrl;
 };
@@ -54,6 +56,7 @@ struct PlayerStateSnapshot : PlayerStatus {
   int8_t eqLow = 0;
   int8_t eqMid = 0;
   int8_t eqHigh = 0;
+  GraphicEq::Settings graphicEq;
   int8_t balance = 0;
   String streamUrl;
   String stationLogo;
@@ -80,6 +83,7 @@ public:
   int8_t eqLow = 0;
   int8_t eqMid = 0;
   int8_t eqHigh = 0;
+  GraphicEq::Settings graphicEq;
   int8_t balance = 0;
 
   String station;

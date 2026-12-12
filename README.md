@@ -28,19 +28,43 @@ The reference build uses an **ESP32-S3 N16R8**, an **ILI9488 480×320 SPI LCD** 
 
 The touch controller uses I²C address `0x38`. On the radio's `/api/hardware` page, `touch.status` reads `ready` after detection and `touch.contacts` increases with each new touch. Check the four corners and adjust `TOUCH_OFFSET_ROTATION` if needed. Encoders and IR work alongside touch. Set `ENCODER_COUNT` and `HAS_IR` to 0 for a touch-only build.
 
-**Player.** Tap the artwork or track details to reveal the icon bar. Double-tap to play or stop. Swipe left for the next station or right for the previous one. These shortcuts also work when the controls are pinned.
+**Player.** Tap the artwork or track details to reveal the icon bar. Double-tap to play or stop.
 
-The icon bar provides previous station, play/stop, next station, the station list, volume and settings. Tap the artwork or leave the bar idle for 8.5 seconds to restore the selected footer. In the web interface, **Controls → Touch** sets the gap between taps from 160 to 500 ms. The default is 240 ms. A longer interval also delays the toolbar after a single tap.
+**One-finger swipe.** Start on the footer to change views or above it to change stations. Swipe left for next or right for previous. The bottom quarter of the screen still switches views when the footer is off or the controls are pinned. Tap a button to use it.
+
+The icon bar provides previous station, play/stop, next station, the station list, volume and settings. Tap the artwork or leave the bar idle for 8.5 seconds to restore the selected footer.
+
+The web **Controls** page shows **Touch**, **Rotary encoder** and **Remote control** tabs for the hardware available on your radio. The **Touch** tab sets the gap between taps from 160 to 500 ms. The default is 240 ms. A longer interval also delays the toolbar after a single tap.
 
 **Appearance.** Tap the gear and open **Player footer**. Pick a category on the left, then a view on the right. **VU** offers three meter styles. **Player → Controls** pins the icon bar. **Off** hides the footer.
 
 The gear also opens the theme colors, display inversion and the switch for a configured front LED. **Brightness** previews changes as you drag and saves when you let go. The minimum on the LCD is 5%. In **Scheduled** mode you can adjust daytime and nighttime levels separately. Set the switching times or sunrise and sunset schedule in the web interface.
 
-**Volume in one gesture.** Swipe up on the artwork or track information to raise the volume, or down to lower it. The VU or spectrum bars turn into a volume meter with the percentage at its right edge. Tap the percentage to open the detailed volume view. With the footer off, the usual artwork transition makes room for the meter and expands the cover or logo again afterwards. Other footer views and pinned controls also return after the adjustment.
+**Volume in one gesture.** Swipe up on the artwork or track information to raise the volume, or down to lower it. The existing VU or spectrum bars show the volume. The title and artist briefly give way to a **Volume** label above a speaker icon and percentage. Tap the percentage to open the detailed volume view. With the footer off, the usual artwork transition makes room for the meter and expands the cover or logo again afterwards. Other footer views and pinned controls also return after the adjustment.
+
+**Two-finger gestures.** Place two fingers slightly apart on the player at about the same time. If the toolbar is visible, start above the buttons.
+
+| Gesture | Result |
+|---|---|
+| Tap with two fingers | Mute or restore the previous volume |
+| Drag both fingers up or down | Adjust brightness. Releasing saves the manual level or the currently active daytime or nighttime level. |
+| Place two fingers side by side and swipe left or right | Switch to the next or previous footer view, including individual VU styles |
+
+At `/api/hardware`, `touch.pairedFrames` counts reports with two contacts. Check `touch.lastPair` for the last recognized gesture or the reason it was rejected. If the second finger joins early in a horizontal swipe, moving both fingers together can switch the footer view. Adding a second finger during a volume drag cancels the drag.
 
 The speaker icon also opens the detailed volume view. Use **− / +** for single steps, drag horizontally on the meter, or tap the small speaker to mute and restore. Tap the volume feedback shown by the encoder or IR to take over by touch. Swipe vertically to page through stations and tap a row to play it. The first touch in standby wakes the screen.
 
-On first use the LCD shows both touch gestures. Open **Controls → Touch** in the web interface to show the guide again. Choose **⋯ → Change logo** on a saved station to select its logo. Open **⋯ → Logo library** at the top of the station list to upload multiple images.
+The LCD guide shows one- and two-finger gestures on five pages in the footer. While the guide is open, tap the arrows or swipe across the guide to turn pages. Tap **×** to close it. Open **Controls → Touch** in the web interface to show it again.
+
+Choose **⋯ → Change logo** or **Edit** on a saved station. Tap a thumbnail in the **Logo library** to select it. A check mark identifies the selected image. With more than eight images you can search by filename. The upload icon adds images to the library immediately. Choose **Save** to apply the selected logo to the station. You can also enter a path or URL.
+
+**Sound → Equalizer.** Adjust ten bands from 31 Hz to 16 kHz by up to ±12 dB each. Drag to preview, release to save, or double-tap a band to reset it to 0 dB. The radio reserves headroom for boosts, so some presets may sound quieter. Bands at or above half the stream sample rate are skipped.
+
+Choose one of eight factory presets or use **Save as** to store up to ten of your own on the radio. Use the pencil to replace or delete a preset. The original three-band EQ retains its settings separately. The existing MQTT `eq` command switches to that mode. **Audio output** contains channels and the volume curve. **Playback** contains startup and reconnect settings.
+
+**Appearance.** Use **Player** for artwork, footer and colors, **Brightness** for display brightness and schedules, and **Standby** for idle behavior and the clock. In the **Station name** footer, names that don't fit scroll back and forth with a 1.4-second pause at each end.
+
+The **LED** tab controls front light color, brightness and volume feedback. **LED type and wiring** opens automatically when no LED is configured. Save wiring changes separately and restart the radio to apply them.
 
 LittleFS updates through the web interface preserve settings, stations and saved station logos.
 
