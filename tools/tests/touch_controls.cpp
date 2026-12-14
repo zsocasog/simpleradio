@@ -184,6 +184,81 @@ constexpr bool wrongDirection() {
 static_assert(directVolume(View::Player, Action::Reveal) && directVolume(View::Toolbar, Action::Dismiss));
 static_assert(directVolume(View::Toolbar, Action::None) && wrongDirection());
 static_assert(directVolume(View::InlineVolume, Action::None));
+// A single last report just across a step must not adjust volume. A
+// second live sample confirms a deliberate fine adjustment, in either
+// direction, without sending the same increment twice.
+constexpr bool volumeReleaseNoise(Target surface, bool vertical, int direction, int jitter, bool confirm) {
+  Gesture g;
+  const int at = vertical ? 31 : 19;
+  const Action action = vertical ? Action::PlayerVolume : Action::VolumeDrag;
+  auto move = [&](int pixels, uint32_t now) {
+    return g.update(Contact::Single, surface, 1, 200 + (vertical ? 0 : direction * pixels),
+                    160 - (vertical ? direction * pixels : 0), now);
+  };
+  g.update(Contact::Released, surface, 0, 0, 0, 0);
+  move(0, 10);
+  auto first = move(at, 52);
+  if (first.action != action || first.value != 4 * direction) return false;
+  g.sentSteps += first.value;
+  if (move(at, 72).action != Action::None || move(at + jitter, 84).action != Action::None) return false;
+  if (confirm) {
+    const auto step = move(at + jitter, 96);
+    if (step.action != action || step.value != direction * ((3 + jitter) / 4)) return false;
+    g.sentSteps += step.value;
+    if (move(at + jitter, 108).action != Action::None || move(at, 120).action != Action::None) return false;
+  }
+  if (g.update(Contact::Released, surface, 0, 0, 0, 132).action != Action::None) return false;
+  // Neither lift-off nor the start of the next touch can flush the tail.
+  return move(0, 155).action == Action::None && !g.confirmedX && !g.confirmedY && !g.sentSteps;
+}
+
+constexpr bool navigationReleaseNoise(Target surface, int y, int threshold, Action expected, int sign, bool confirm) {
+  Gesture g;
+  const bool list = surface.view == View::Stations;
+  auto sample = [&](Contact c, int distance, uint32_t now) {
+    return g.poll(c, surface, 1, 200 + (list ? 0 : distance * sign),
+                  y + (list ? distance * sign : 0), now, true, 240, {});
+  };
+  sample(Contact::Released, 0, 0);
+  sample(Contact::Single, 0, 10);
+  sample(Contact::Single, threshold-1, 75);
+  sample(Contact::Single, threshold-1, 105);
+  sample(Contact::Single, threshold, 117);
+  if (confirm) sample(Contact::Single, threshold, 129);
+  const auto first = sample(Contact::Released, 0, 143);
+  const auto second = sample(Contact::Released, 0, 179);
+  const bool delayed = g.start.view == View::Player && threshold == Gesture::SwipeDistance;
+  if ((delayed ? first : second).action != Action::None) return false;
+  const auto result = delayed ? second : first;
+  if (result.action != (confirm ? expected : Action::None)) return false;
+  if (confirm && (list || expected == Action::CycleFooter) && result.value != -sign) return false;
+  return sample(Contact::Released, 0, 235).action == Action::None;
+}
+
+constexpr bool liftOff() {
+  for (int sign : {-1, 1}) for (bool confirm : {false, true}) {
+    for (int jitter = 1; jitter <= 7; ++jitter) {
+      if (!volumeReleaseNoise(player, true, sign, jitter, confirm) ||
+          !volumeReleaseNoise(meter, false, sign, jitter, confirm)) return false;
+    }
+    if (!navigationReleaseNoise(player, 150, 56, sign < 0 ? Action::Next : Action::Previous, sign, confirm) ||
+        !navigationReleaseNoise(player, 280, 38, Action::CycleFooter, sign, confirm) ||
+        !navigationReleaseNoise(station, 160, 30, Action::Browse, sign, confirm)) return false;
+    const Target row{View::Brightness, Action::BrightnessDrag, 0};
+    Gesture g;
+    g.update(Contact::Released, row, 0, 0, 0, 0);
+    g.update(Contact::Single, row, 1, 120, 226, 10);
+    g.update(Contact::Single, row, 1, 210, 226, 70);
+    g.update(Contact::Single, row, 1, 210 + sign*5, 226, 82);
+    if (confirm) g.update(Contact::Single, row, 1, 210 + sign*5, 226, 94);
+    const int preview = brightnessValue(g.startX + g.confirmedX);
+    const auto end = g.update(Contact::Released, row, 0, 0, 0, 106);
+    if (end.action != Action::BrightnessDrag || end.value != preview ||
+        end.value != brightnessValue(210 + (confirm ? sign*5 : 0))) return false;
+  }
+  return true;
+}
+static_assert(liftOff());
 static_assert(playerLevelValue.contains(336, 135) && !playerLevelValue.contains(466, 278));
 static_assert(target(View::InlineVolume, 200, 282) == Action::None);
 

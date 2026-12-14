@@ -173,6 +173,74 @@ test('a late old station image cannot overwrite the new station', async () => {
   assert.equal(n.style.backgroundImage, 'url("/new.png?sr=new")');
 });
 
+// Use the real settings handler and the two real player artwork consumers.
+// A WebSocket state is not automatically repeated after /api/config.
+function playerBrowser() {
+  const h = browser();
+  const nodes = { webCoverArt: h.node(), brandMark: h.node() };
+  const ui = { configuration() { ui.preview = nodes.webCoverArt.style.backgroundImage; } };
+  const fakeControl = { classList: { toggle() {}, remove() {} } };
+  const noop = () => {};
+  Object.assign(h.c, {
+    window: { SRUI: ui }, currentConfig: {}, irPollTimer: null, clearInterval: noop,
+    $: id => nodes[id] || fakeControl, t: (_, v) => v, stationInitial: () => 'SR',
+    setConfigValue: noop, setPercentLabel: noop, setText: noop, updateLastFmDeleteButton: noop,
+    normalizeHexColor: v => v, syncThemeAccent: noop, syncDisplayFooterMode: noop,
+    syncDisplayIdleMode: noop, minutesToTime: noop, syncIrSensitivity: noop, updateIrPanel: noop,
+    syncEncoderSensitivity: noop, syncTouchTiming: noop, syncEncoderControls: noop,
+    syncVolumeCurve: noop, syncFrontLedControls: noop, stations: [], cacheArtworkViaBrowser: noop
+  });
+  vm.runInContext(app.slice(app.indexOf('function applyConfigToUI('),app.indexOf('async function loadConfig(')) +
+    app.slice(app.indexOf('function updateCover('),app.indexOf('function updatePlayButtons(')), h.c);
+  const state = (id, fields = {}) => {
+    const current = { stationId: 1, stationLogo: '/logo.png',
+      albumArtworkPath: '/api/artwork/album?id=' + id, ...fields };
+    h.c.updateCover(current);
+    ui.lastPlayer = current;
+  };
+  return { ...h, ui, nodes, state, config: displayArtworkMode => h.c.applyConfigToUI({displayArtworkMode}) };
+}
+
+test('first WebSocket album survives delayed settings and a late station logo response', async () => {
+  const h = playerBrowser();
+  h.state('00000000-00000001');
+  assert.equal(h.requests.length, 1);
+  h.config('album');
+  h.statuses.set(h.requests[0], true);
+  await h.finish();
+  assert.match(h.ui.preview, /album\?id=00000000-00000001/);
+  for (const n of Object.values(h.nodes)) assert.equal(n.style.backgroundImage, h.ui.preview);
+  assert.equal(h.requests.length, 1);
+});
+
+test('settings use only the latest track, respect logo mode and leave a newer stream image alone', async () => {
+  const h = playerBrowser();
+  h.state('old');
+  h.state('current');
+  h.config('album');
+  assert.match(h.ui.preview, /album\?id=current/);
+  h.config('logo');
+  for (const url of h.requests) h.statuses.set(url, true);
+  await h.finish();
+  for (const n of Object.values(h.nodes)) assert.match(n.style.backgroundImage, /logo\.png/);
+  h.state('next', {hasStreamImage:true, cachedArtworkPath:'/stream.jpg'});
+  h.config('album');
+  h.statuses.set(h.requests.find(url => url.startsWith('/stream.jpg')), true);
+  await h.finish();
+  for (const n of Object.values(h.nodes)) assert.match(n.style.backgroundImage, /stream\.jpg/);
+});
+
+test('settings arriving first select the album directly without a station preload', () => {
+  const h = playerBrowser();
+  h.config('album');
+  h.state('first');
+  const before = h.nodes.brandMark.dataset.artworkGeneration;
+  h.config('album');
+  assert.equal(h.nodes.brandMark.dataset.artworkGeneration, before);
+  assert.match(h.nodes.webCoverArt.style.backgroundImage, /album\?id=first/);
+  assert.deepEqual(h.requests, []);
+});
+
 test('RAM album images retain direct display without station preloading', () => {
   const h = browser(), n = h.node();
   h.c.applyArtworkNode(n, '/api/artwork/album?id=1234', 'song', 'SR', ['/station.png']);

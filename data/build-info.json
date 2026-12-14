@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "webuiVersion": "1.4.12",
+  "webuiVersion": "1.4.14",
   "requiresFirmwareApi": {
     "min": 1,
     "max": 1

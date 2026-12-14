@@ -40,18 +40,44 @@
 #include <esp_heap_caps.h>
 
 static constexpr bool PANEL_REQUIRES_INVERT = DISPLAY_INVERT_PANEL;
+static constexpr bool USE_MSP4031_COLORS = DISPLAY_DRIVER == DISPLAY_ST7796;
+
+#if DISPLAY_DRIVER == DISPLAY_ST7796
+#include "msp4031_gamma.h"
+#include "msp4031_color_bus.h"
+
+class Msp4031Panel final : public lgfx::Panel_ST7796 {
+protected:
+  const uint8_t* getInitCommands(uint8_t listno) const override {
+    // Preserve the driver's reset, timing, pixel format and orientation.
+    if (listno == 0) return lgfx::Panel_ST7796::getInitCommands(0);
+    if (listno != 1) return nullptr;
+    static constexpr auto gamma = Msp4031Gamma::commands(Msp4031Gamma::Default);
+    return gamma.data();
+  }
+};
+#endif
 
 class LGFX : public lgfx::LGFX_Device {
 #if DISPLAY_DRIVER == DISPLAY_ILI9341
   lgfx::Panel_ILI9341 panel;
 #elif DISPLAY_DRIVER == DISPLAY_ST7796
-  lgfx::Panel_ST7796 panel;
+  Msp4031Panel panel;
 #else
   lgfx::Panel_ILI9488 panel;
 #endif
+#if DISPLAY_DRIVER == DISPLAY_ST7796
+  Msp4031Color::ColorBus bus;
+#else
   lgfx::Bus_SPI bus;
+#endif
 
 public:
+#if DISPLAY_DRIVER == DISPLAY_ST7796
+  void writePreparedDMA(const lgfx::swap565_t* pixels, int count) {
+    bus.writePrepared([&] { writePixelsDMA(pixels, count); });
+  }
+#endif
   LGFX() {
     auto b = bus.config();
     b.spi_host = DISPLAY_SPI_HOST;
@@ -703,7 +729,10 @@ static ThemeAccentRgb themeAccentRgb(const String& theme) {
   if (theme == "amber") return {220, 168, 79};
   if (theme == "blue") return {93, 141, 240};
   if (theme == "cyan") return {66, 200, 216};
-  if (theme == "red" || theme == "ruby") return {242, 2, 2};
+  if (theme == "red" || theme == "ruby") {
+    if (USE_MSP4031_COLORS) return {255, 0, 0};
+    return {242, 2, 2};
+  }
   if (theme == "custom") {
     uint8_t r;
     uint8_t g;
@@ -718,7 +747,7 @@ static ThemeAccentRgb themeAccentRgb(const String& theme) {
 static void applyPalette(bool inverted, const String& theme) {
   ThemeAccentRgb accent = themeAccentRgb(theme);
   if (inverted) {
-    cBg = lcd.color565(236, 241, 234);
+    cBg = USE_MSP4031_COLORS ? TFT_WHITE : lcd.color565(236, 241, 234);
     cPanel = lcd.color565(222, 229, 220);
     cPanelAlt = lcd.color565(246, 248, 242);
     cText = lcd.color565(9, 12, 11);
@@ -730,7 +759,7 @@ static void applyPalette(bool inverted, const String& theme) {
     cBg = TFT_BLACK;
     cPanel = lcd.color565(4, 6, 6);
     cPanelAlt = lcd.color565(10, 13, 12);
-    cText = lcd.color565(232, 246, 226);
+    cText = USE_MSP4031_COLORS ? TFT_WHITE : lcd.color565(232, 246, 226);
     cMuted = lcd.color565(105, 122, 112);
     cAccent = lcd.color565(accent.r, accent.g, accent.b);
     cOnAccent = TFT_BLACK;
@@ -1360,7 +1389,7 @@ static bool readyArtKey(const String& key) {
 static void drawVolumeFooter(const DisplayModel& m);
 
 static DisplayFooterMode footerMode() {
-  const auto saved = AppConfig::instance().displayFooterModeId;
+  const auto saved = AppConfig::instance().lcdFooterMode();
 #if HAS_TOUCH
   if (temporaryToolbar || touchGuideVisible) return DisplayFooterMode::Controls;
 #endif
@@ -1899,6 +1928,25 @@ static SlidePixel slidePixel(uint16_t color) {
   return pixel;
 }
 
+// Cached planes are sent directly by DMA. Calibrate their source just once,
+// before scaling. Ordinary sprites sharing the scratch buffer stay unmodified.
+static void prepareSlidePixels(SlidePixel* pixels, int count) {
+#if DISPLAY_DRIVER == DISPLAY_ST7796
+  for (int i = 0; i < count; ++i)
+    pixels[i].raw = Msp4031Color::correctWire(pixels[i].raw);
+#else
+  (void)pixels;
+  (void)count;
+#endif
+}
+
+static SlidePixel preparedSlidePixel(uint16_t color) {
+#if DISPLAY_DRIVER == DISPLAY_ST7796
+  color = Msp4031Color::correct(color);
+#endif
+  return slidePixel(color);
+}
+
 static Display::LayoutTiming completedLayout;
 static portMUX_TYPE layoutTimingMux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -2000,6 +2048,7 @@ struct PlayerSlide {
     for (int y = 0; y < pitchAt(0); ++y)
       std::fill_n(pictures[0] + y * pitchAt(0), pitchAt(0), slidePixel(playerSurfaceColorAtY(ART_Y - ART_FRAME + y)));
     drawArtContents(m, {canvas, ART_FRAME, ART_FRAME, ART_SIZE});
+    prepareSlidePixels(pictures[0], pitchAt(0) * pitchAt(0));
     memset(readyRows, 0, sizeof(readyRows));
     readyRows[0] = pitchAt(0);
     scratchIsFooter = false;
@@ -2027,7 +2076,7 @@ struct PlayerSlide {
         }
         content = side;
       }
-      std::fill_n(output + content, pitch - content, slidePixel(playerSurfaceColorAtY(ART_Y - ART_FRAME + y)));
+      std::fill_n(output + content, pitch - content, preparedSlidePixel(playerSurfaceColorAtY(ART_Y - ART_FRAME + y)));
       memcpy(pictures[step] + y * pitch, output, pitch * sizeof(SlidePixel));
     }
     readyRows[step] = end;
@@ -2058,6 +2107,7 @@ struct PlayerSlide {
       memmove(caption.pixels + y * caption.pitch, caption.pixels + (caption.band.top + y) * TextStride,
               caption.pitch * sizeof(SlidePixel));
     }
+    prepareSlidePixels(caption.pixels, caption.pitch * (caption.band.height + 2 * PadY));
     caption.ready = true;
   }
 
@@ -2069,7 +2119,7 @@ struct PlayerSlide {
     for (int y = 0; y < FOOTER_REGION_H; ++y) {
       const uint16_t color = playerSurfaceColorAtY(FOOTER_REGION_Y + y);
       if (!y || last != color) {
-        std::fill_n(row, FOOTER_REGION_W, slidePixel(color));
+        std::fill_n(row, FOOTER_REGION_W, preparedSlidePixel(color));
         last = color;
       }
       memcpy(scratch + y * FOOTER_REGION_W, row, sizeof(row));
@@ -2113,10 +2163,20 @@ struct PlayerSlide {
     lcd.writePixelsDMA(pixels, rect.w * rect.h);
   }
 
+  static void sendPrepared(LayoutRect rect, const SlidePixel* pixels) {
+#if DISPLAY_DRIVER == DISPLAY_ST7796
+    lcd.waitDMA();
+    lcd.setAddrWindow(rect.x, rect.y, rect.w, rect.h);
+    lcd.writePreparedDMA(pixels, rect.w * rect.h);
+#else
+    send(rect, pixels);
+#endif
+  }
+
   void clearFooter() {
     buildBlankFooter();
     lcd.startWrite();
-    send({FOOTER_REGION_X, FOOTER_REGION_Y, FOOTER_REGION_W, FOOTER_REGION_H}, scratch);
+    sendPrepared({FOOTER_REGION_X, FOOTER_REGION_Y, FOOTER_REGION_W, FOOTER_REGION_H}, scratch);
     buildDuringTransfer(0, 1);
     lcd.waitDMA();
     lcd.endWrite();
@@ -2129,14 +2189,14 @@ struct PlayerSlide {
     scratchIsFooter = false;
     const bool samePixels = scratchCaption == &caption && scratchPitch == rect.w;
     const int count = rect.w == caption.pitch ? rect.w : rect.w - PadX;
-    const uint32_t inkBackground = static_cast<uint32_t>(slidePixel(cBg));
+    const uint32_t inkBackground = static_cast<uint32_t>(preparedSlidePixel(cBg));
     for (int y = 0; y < rect.h; ++y) {
       const uint16_t color = playerSurfaceColorAtY(rect.y + y);
       if (samePixels && rowColors[y] == color) continue;
       rowColors[y] = color;
       const SlidePixel* src = caption.pixels + y * caption.pitch;
       SlidePixel* dest = scratch + y * rect.w;
-      const SlidePixel bg = slidePixel(color);
+      const SlidePixel bg = preparedSlidePixel(color);
       if (color == cBg) {
         memcpy(dest, src, count * sizeof(SlidePixel));
       } else {
@@ -2163,11 +2223,11 @@ struct PlayerSlide {
     lcd.startWrite();
     PlayerLayout::clearUncovered(artRect(previous), picture, drawPlayerSurfaceRegion);
     PlayerLayout::clearUncovered(paintedCaption, padded, drawPlayerSurfaceRegion);
-    send(picture, pictures[step]);
+    sendPrepared(picture, pictures[step]);
     const SlidePixel* text = captionPacket(ink, padded);
     const int direction = playerLayout.target ? 1 : -1;
     buildDuringTransfer(step, direction);
-    send(padded, text);
+    sendPrepared(padded, text);
     buildDuringTransfer(step, direction);
     lcd.waitDMA();
     lcd.endWrite();
@@ -2209,7 +2269,7 @@ static void drawArt(const DisplayModel& m) {
   const int step = playerLayout.step;
   playerSlide.buildRows(step, PlayerSlide::PictureSide);
   lcd.startWrite();
-  PlayerSlide::send(PlayerSlide::picturePacketRect(step), playerSlide.pictures[step]);
+  PlayerSlide::sendPrepared(PlayerSlide::picturePacketRect(step), playerSlide.pictures[step]);
   playerSlide.buildDuringTransfer(step, step == 0 ? 1 : -1);
   lcd.waitDMA();
   lcd.endWrite();
@@ -3701,7 +3761,7 @@ static void previewTouchBrightness(const AppConfig& config, const TouchControls:
   const int row = gesture.start.item;
   const int stored = row == 0 ? config.brightness : row == 1 ? config.dayBrightness : config.nightBrightness;
   if (gesture.down && !gesture.consumed) {
-    const int value = TouchControls::brightnessValue(gesture.startX + gesture.dx);
+    const int value = TouchControls::brightnessValue(gesture.startX + gesture.confirmedX);
     if (value != brightnessPreview) {
       drawBrightnessRow(row, value, brightnessPreview < 0 ? stored : brightnessPreview);
       brightnessPreview = value;
@@ -5155,13 +5215,14 @@ void Display::pollTouch() {
 
   auto& config = AppConfig::instance();
   const auto saved = TouchSettings::takeResult();
-  const uint8_t baseKey = footerKeyFor(config.displayFooterModeId);
+  const auto savedFooter = config.lcdFooterMode();
+  const uint8_t baseKey = footerKeyFor(savedFooter);
   if (temporaryToolbar && toolbarBaseKey != baseKey) temporaryToolbar = false;
   if (saved == TouchSettings::Save::Saved && submittedPage == View::FooterChoices && touchPage == submittedPage) {
     closeTouchSettings();
     // Return at the size visible when settings opened, then let the existing
     // player animation grow the artwork if the new choice is Off.
-    temporaryToolbar = config.displayFooterModeId == DisplayFooterMode::Off;
+    temporaryToolbar = savedFooter == DisplayFooterMode::Off;
     renderCurrent();
     temporaryToolbar = false;
   } else if (saved == TouchSettings::Save::Saved && touchPage == View::Brightness &&

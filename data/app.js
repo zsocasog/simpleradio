@@ -2397,6 +2397,7 @@ function clearSelectedIr() {
 }
 
 function applyConfigToUI(config) {
+  const previousArtworkMode = currentConfig.displayArtworkMode;
   currentConfig = config;
   configLoaded = true;
   if (!config.irActionLearning) clearInterval(irPollTimer);
@@ -2492,6 +2493,10 @@ function applyConfigToUI(config) {
   setConfigValue("frontLedColor", ledColor);
   setConfigValue("frontLedColorText", ledColor);
   syncFrontLedControls();
+  // The initial WebSocket state can precede /api/config. A settings reply
+  // does not cause another player event, even when a cover is already ready.
+  const player = window.SRUI?.lastPlayer;
+  if (player && previousArtworkMode !== config.displayArtworkMode) updatePlayerCover(player);
   window.SRLedSettings?.configuration(config);
   window.SRUI?.configuration(config);
 }
@@ -2780,7 +2785,7 @@ function refreshMissingStationArtwork() {
   });
 }
 
-function updateCover(state) {
+function updatePlayerCover(state) {
   const cachedPath = String(state.cachedArtworkPath || "");
   const webCachedPath = cachedPath.toLowerCase().endsWith(".sr565") ? "" : cachedPath;
   const albumPath = String(state.albumArtworkPath || "");
@@ -2802,6 +2807,10 @@ function updateCover(state) {
   const alternatives = [...stationPaths, state.streamLogoUrl, state.stationLogo];
   applyArtworkNode($("webCoverArt"), path, logoKey, fallback, alternatives);
   applyArtworkNode($("brandMark"), path, logoKey, fallback, alternatives);
+}
+
+function updateCover(state) {
+  updatePlayerCover(state);
   // A logo may finish prewarming after the list was built. Retry only failed
   // images after their backoff; successfully loaded badges remain untouched.
   document.querySelectorAll(".station-item[data-station-id]").forEach(row => {

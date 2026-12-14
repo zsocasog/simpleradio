@@ -121,6 +121,17 @@ struct Gesture {
   Target start, last;
   PairGesture pair;
   int id = -1, startX = 0, startY = 0, dx = 0, dy = 0, sentSteps = 0;
+  int confirmedX = 0, confirmedY = 0;
+
+  // A fingertip can roll a few pixels just before contact is lost. For
+  // small changes keep only the distance covered by two live samples.
+  // Fast moves pass through immediately. Release never flushes a sample.
+  static constexpr int confirmedMotion(int held, int previous, int current) {
+    if (PairGesture::magnitude(current - previous) >= 8) return current;
+    if (previous > held && current > held) return previous < current ? previous : current;
+    if (previous < held && current < held) return previous > current ? previous : current;
+    return held;
+  }
 
   static constexpr bool playerArea(const Target& hit, int y) {
     if (hit.view == View::Player) return hit.action == Action::Reveal;
@@ -135,29 +146,27 @@ struct Gesture {
   constexpr Command onRelease(const Target& screen, uint32_t now) {
     if (!down || consumed || !start.sameScreen(screen)) return {Action::None};
     if (start.action == Action::BrightnessDrag)
-      return {Action::BrightnessDrag, brightnessValue(startX + dx)};
+      return {Action::BrightnessDrag, brightnessValue(startX + confirmedX)};
+    const int horizontal = PairGesture::magnitude(confirmedX);
+    const int vertical = PairGesture::magnitude(confirmedY);
     if (inGuide(start.action) && travelled) {
-      if (PairGesture::magnitude(dx) >= 38 && PairGesture::magnitude(dx) > PairGesture::magnitude(dy) * 2)
-        return {dx < 0 ? Action::GuideNext : Action::GuidePrevious};
+      if (horizontal >= 38 && horizontal > vertical * 2)
+        return {confirmedX < 0 ? Action::GuideNext : Action::GuidePrevious};
       return {Action::None};
     }
     if (footerSwipe) {
       if (now - pressedAt <= PairGesture::SwipeMs &&
-          PairGesture::magnitude(dx) >= PairGesture::SwipeDistance &&
-          PairGesture::magnitude(dx) * 3 >= PairGesture::magnitude(dy) * 4)
-        return {Action::CycleFooter, dx < 0 ? 1 : -1};
+          horizontal >= PairGesture::SwipeDistance && horizontal * 3 >= vertical * 4)
+        return {Action::CycleFooter, confirmedX < 0 ? 1 : -1};
       return {Action::None};
     }
     if (stationSwipe) {
-      const int distance = dx < 0 ? -dx : dx;
-      const int drift = dy < 0 ? -dy : dy;
-      if (now - pressedAt <= SwipeMs && distance >= SwipeDistance && distance * 2 >= drift * 3)
-        return {dx < 0 ? Action::Next : Action::Previous};
+      if (now - pressedAt <= SwipeMs && horizontal >= SwipeDistance && horizontal * 2 >= vertical * 3)
+        return {confirmedX < 0 ? Action::Next : Action::Previous};
       return {Action::None};
     }
-    if (start.action == Action::StationRow && (dy >= 30 || dy <= -30) &&
-        (dy < 0 ? -dy : dy) > (dx < 0 ? -dx : dx))
-      return {Action::Browse, dy < 0 ? 1 : -1, start.request, start.revision};
+    if (start.action == Action::StationRow && vertical >= 30 && vertical > horizontal)
+      return {Action::Browse, confirmedY < 0 ? 1 : -1, start.request, start.revision};
     if (travelled || start.action != last.action || start.item != last.item ||
         start.action == Action::VolumeDrag || (start.action == Action::StationRow && start.item < 0))
       return {Action::None};
@@ -308,7 +317,7 @@ struct Gesture {
       id = finger;
       startX = x;
       startY = y;
-      dx = dy = sentSteps = 0;
+      dx = dy = confirmedX = confirmedY = sentSteps = 0;
       travelled = false;
       playerVolume = false;
       if (hit.view == View::Standby) {
@@ -321,6 +330,10 @@ struct Gesture {
       consumed = true;
       return {Action::None};
     }
+    // Keep the raw offsets for axis capture, tap cancellation and joining
+    // a second finger. Only one-finger drag values use the confirmed path.
+    confirmedX = confirmedMotion(confirmedX, dx, x - startX);
+    confirmedY = confirmedMotion(confirmedY, dy, y - startY);
     dx = x - startX;
     dy = y - startY;
     if (inGuide(start.action)) {
@@ -361,7 +374,7 @@ struct Gesture {
       }
       if (!playerVolume && vertical < 12) return {Action::None};
       playerVolume = true;
-      const int steps = playerVolumeSteps(dy);
+      const int steps = playerVolumeSteps(confirmedY);
       return steps == sentSteps ? Command{Action::None} : Command{Action::PlayerVolume, steps - sentSteps};
     }
     if (start.action == Action::VolumeDrag && !travelled && moved(dx, dy) &&
@@ -371,8 +384,8 @@ struct Gesture {
     }
     travelled |= moved(dx, dy);
     last = hit;
-    if (start.action == Action::VolumeDrag && travelled && dragSteps(dx) != sentSteps)
-      return {Action::VolumeDrag, dragSteps(dx) - sentSteps};
+    if (start.action == Action::VolumeDrag && travelled && dragSteps(confirmedX) != sentSteps)
+      return {Action::VolumeDrag, dragSteps(confirmedX) - sentSteps};
     return {Action::None};
   }
 };

@@ -38,6 +38,7 @@ public:
   bool saveLanguage(const I18n::Pack& language);
   static void writeLanguageOptions(JsonDocument& doc);
   uint32_t revision() const;
+  DisplayFooterMode lcdFooterMode() const;
   void applyTimeZone() const;
 
   String toJson() const;

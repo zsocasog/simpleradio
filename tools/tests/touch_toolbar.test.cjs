@@ -11,6 +11,7 @@ const names = new Proxy({}, {get: (_, key) => key});
 function harness(initial = 'Spectrum') {
   const views = [], posted = [], painted = [], pages = [], saves = [];
   const cfg = {displayFooterModeId:initial, revision:() => 5, frontLedEnabled:false, displayInvert:false,
+    lcdFooterMode(){return this.displayFooterModeId;},
     autoBrightness:false,brightness:230,dayBrightness:185,nightBrightness:40,touchDoubleTapMs:240};
   const c = vm.createContext({
     View:names, Action:names, DisplayFooterMode:names, AppConfig:{instance:()=>cfg},
@@ -134,6 +135,19 @@ test('the guide pages stay on the footer and gestures are available on the playe
   assert.deepEqual(h.posted,['PlayerMute','TogglePlay','Next']);
 });
 
+test('a pending flash save does not start a zoom or cancel a temporary toolbar',()=>{
+  const {c,cfg,poll,paint}=harness('Off');
+  let committed='Off';
+  cfg.lcdFooterMode=()=>committed;
+  cfg.displayFooterModeId='Spectrum';
+  assert.equal(c.footerMode(),'Off');
+  assert.equal(poll('Reveal'),'Player'); paint();
+  poll(); assert.equal(c.footerMode(),'Controls');
+  committed='Spectrum';
+  poll(); assert.equal(c.footerMode(),'Spectrum');
+  assert.equal(c.temporaryToolbar,false);
+});
+
 test('a tap reveals over Off, touches wait for the painted bar, and repeated station steps keep it open',()=>{
   const {c,cfg,poll,paint,posted,painted}=harness('Off');
   assert.equal(poll('Reveal'),'Player'); assert.equal(c.footerMode(),'Controls');
@@ -180,7 +194,7 @@ test('brightness previews while dragging, cancels cleanly and saves just the rel
   c.choice=1; h.poll('BrightnessMode');
   assert.deepEqual(h.saves,[['Invert',true],['AutoBrightness',1]]);
   cfg.autoBrightness=true;
-  Object.assign(c.gesture,{start:{action:'BrightnessDrag',item:2},down:true,consumed:false,startX:100,dx:25});
+  Object.assign(c.gesture,{start:{action:'BrightnessDrag',item:2},down:true,consumed:false,startX:100,dx:29,confirmedX:25});
   h.poll();h.poll();assert.equal(c.brightnessPreview,125);
   assert.deepEqual(c.brightnessDraws,[[2,125,40]]);
   c.gesture.consumed=true; h.poll(); assert.equal(c.brightnessPreview,-1);

@@ -13,6 +13,14 @@
 
 static const char* CONFIG_FILE = "/config.json";
 static std::atomic<uint32_t> configurationRevision{1};
+// The display runs on another task. A pending setting can be visible for
+// several flash operations before save() finishes. Publish the layout only
+// after the write, so no flash erase interrupts a zoom started by this change.
+static std::atomic<DisplayFooterMode> savedFooterMode{DisplayFooterMode::Spectrum};
+
+DisplayFooterMode AppConfig::lcdFooterMode() const {
+  return savedFooterMode.load(std::memory_order_acquire);
+}
 
 uint32_t AppConfig::revision() const {
   return configurationRevision.load(std::memory_order_acquire);
@@ -239,6 +247,7 @@ void AppConfig::load() {
     doc.remove("irRemoteCustom"); doc.remove("irRemoteProfile"); doc.remove("irRemoteCodeMap");
     applyJson(doc);
   }
+  savedFooterMode.store(displayFooterModeId, std::memory_order_release);
 }
 
 bool AppConfig::save() {
@@ -268,6 +277,7 @@ bool AppConfig::save() {
   doc["displayIdleBrightness"] = displayIdleBrightness;
   doc["displayClockEnabled"] = displayClockEnabled;
   doc["displayClockStyle"] = displayClockStyle;
+  const auto nextFooterMode = displayFooterModeId;
   doc["displayFooterMode"] = displayFooterMode;
   doc["touchGuideSeen"] = touchGuideSeen;
   doc["displayArtworkMode"] = displayArtworkMode;
@@ -358,6 +368,7 @@ bool AppConfig::save() {
   if (doc.overflowed()) return false; // Never replace settings with a partial document.
   if (!writeJsonAtomic(CONFIG_FILE, doc, true)) return false;
   I18n::select(language);
+  savedFooterMode.store(nextFooterMode, std::memory_order_release);
   configurationRevision.fetch_add(1, std::memory_order_release);
   return true;
 }
