@@ -406,22 +406,65 @@
       return keys.length;
     } };
   }
+  // The radio starting its responder says nothing about multicast reaching
+  // this browser. Check the same per-boot pixel as the Wi-Fi setup page.
+  function radioAddressWorks(address, probeId) {
+    if (address.origin === location.origin) return Promise.resolve(true);
+    if (!/^[0-9a-f]{1,8}$/i.test(probeId || "")) return Promise.resolve(false);
+    return new Promise(resolve => {
+      const img = new Image();
+      const done = ok => { clearTimeout(timer); img.onload = img.onerror = null; resolve(ok); };
+      const timer = setTimeout(() => done(false), 3500);
+      img.referrerPolicy = "no-referrer";
+      img.onload = () => done(img.naturalWidth === 1 && img.naturalHeight === 1);
+      img.onerror = () => done(false);
+      img.src = new URL("setup/ready.gif?id=" + probeId + "&t=" + Date.now(), address).href;
+    });
+  }
   function buildHostnameEditor(section) {
     const panel = id("networkName"), form = id("hostnameForm"), input = id("radioHostname");
     const edit = id("editHostname"), link = id("networkNameLink"), feedback = id("hostnameStatus");
     section.appendChild(panel);
-    let saved = "", busy = false;
-    U.networkName = wifi => {
+    const ip = id("networkIpLink"), note = id("networkNameNote");
+    let saved = "", busy = false, lookup = 0;
+    U.networkName = async wifi => {
+      const attempt = ++lookup;
       panel.hidden = !wifi?.defaultHostname;
       if (panel.hidden) return;
       saved = wifi.hostname;
       input.placeholder = wifi.defaultHostname;
-      link.textContent = saved + ".local";
-      if (wifi.mdnsReady) {
-        const address = new URL("/", location.href);
-        address.hostname = saved + ".local";
+      link.textContent = saved;
+      link.removeAttribute("href");
+      note.textContent = "";
+      ip.hidden = !/^\d{1,3}(\.\d{1,3}){3}$/.test(wifi.ip) || wifi.ip === "0.0.0.0" ||
+        wifi.ip.split(".").some(v => Number(v) > 255);
+      if (!ip.hidden) {
+        const address = new URL("http://" + wifi.ip + "/");
+        if (location.protocol === "http:" && location.hostname === wifi.ip) address.port = location.port;
+        ip.href = address.href;
+        ip.textContent = wifi.ip;
+      } else ip.removeAttribute("href");
+      if (!/^[a-z0-9]([a-z0-9-]{0,29}[a-z0-9])?$/.test(saved)) return;
+      note.textContent = tr("wifi.hostnameChecking", "A cím ellenőrzése…");
+      // Some LAN DNS servers publish the DHCP name as an absolute single
+      // label. Its trailing dot prevents the OS appending a search suffix.
+      for (const suffix of [".local", "."]) {
+        if (suffix === ".local" && !wifi.mdnsReady) continue;
+        const host = saved + suffix;
+        let address;
+        try { address = new URL("http://" + host + "/"); } catch { continue; }
+        // A numeric label such as "123" can be parsed as an IPv4 address.
+        if (address.hostname !== host || host === "localhost.") continue;
+        const works = await radioAddressWorks(address, wifi.probeId);
+        if (attempt !== lookup) return;
+        if (!works) continue;
         link.href = address.href;
-      } else link.removeAttribute("href");
+        link.textContent = suffix === ".local" ? host : address.href;
+        note.textContent = suffix === ".local" ? "" :
+          tr("wifi.hostnameShort", "A .local cím itt nem elérhető. A rövid cím végén a pont is szükséges.");
+        return;
+      }
+      note.textContent = tr("wifi.hostnamePending", "A név ezen az eszközön nem érhető el. Használd az IP-címet.");
     };
     function editing(open) {
       form.hidden = !open;
@@ -447,8 +490,7 @@
         const result = await response.json();
         U.networkName({ ...result, defaultHostname: input.placeholder });
         form.hidden = true;
-        feedback.textContent = result.mdnsReady ? tr("wifi.hostnameSaved", "A hálózati név mentve.") :
-          tr("wifi.hostnamePending", "A név mentve. A helyi névfeloldás indulásáig az IP-címen éred el a rádiót.");
+        feedback.textContent = tr("wifi.hostnameSaved", "A hálózati név mentve.");
       } catch {
         feedback.textContent = tr("ui.saveFailed", "A mentés nem sikerült. Próbáld újra.");
       } finally {
@@ -528,7 +570,7 @@
     for (const name of ["statusWifiDetail", "statusMqttDetail", "statusFilesystemDetail"]) {
       if (id(name)) technical.appendChild(id(name));
     }
-    const versions = make("dl", "version-grid"); versions.innerHTML = '<div><dt>Firmware</dt><dd id="overviewFirmware">—</dd></div><div><dt>' + esc(tr("ui.webInterface", "Webfelület")) + '</dt><dd id="overviewWebui">—</dd></div><div><dt>' + esc(tr("ui.device", "Eszköz")) + '</dt><dd id="overviewChip">—</dd></div><div><dt>' + esc(tr("ui.uptime", "Futásidő")) + '</dt><dd id="overviewUptime">—</dd></div>'; status.after(versions);
+    const versions = make("dl", "version-grid"); versions.innerHTML = '<div><dt>SimpleRadio</dt><dd id="overviewFirmware">—</dd></div><div><dt>' + esc(tr("ui.device", "Eszköz")) + '</dt><dd id="overviewChip">—</dd></div><div><dt>' + esc(tr("ui.uptime", "Futásidő")) + '</dt><dd id="overviewUptime">—</dd></div>'; status.after(versions);
     buildHostnameEditor(sections.overview);
     buildLanguageSelector(sections.overview);
     const serviceButton = (kind, label) => {
@@ -1455,9 +1497,9 @@
   U.systemStatus = status => {
     U.lastStatus = status; if (!U.ready) return;
     U.networkName(status.wifi);
-    const system = status.system || {}, webui = status.webui || {};
+    const system = status.system || {};
     id("overviewWifiState").textContent = status.wifi?.connected ? tr("status.connected", "Csatlakozva") : tr("status.disconnected", "Nincs kapcsolat");
-    id("overviewFirmware").textContent = system.version || "—"; id("overviewWebui").textContent = webui.version || "—";
+    id("overviewFirmware").textContent = system.version || "—";
     id("overviewChip").textContent = system.chipModel || "—"; id("overviewUptime").textContent = formatDuration(system.uptimeMs);
     id("connectionMqtt").textContent = id("statusMqtt").textContent;
   };
@@ -1469,7 +1511,7 @@
   U.state = state => {
     U.lastPlayer = state; if (!U.ready) return;
     U.eqState(state);
-    const connection = state.playing ? streamConnectionMessage(state) : "";
+    const connection = streamConnectionMessage(state);
     const hasSong = state.playing && !connection && (state.title || state.artist);
     id("headerTrack").textContent = hasSong ? state.title || state.artist : "";
     id("playerStationName").textContent = hasSong ? state.station || "" : "";
@@ -1480,7 +1522,7 @@
     id("playerArtist").title = id("playerArtist").textContent;
     id("meta").textContent = connection || (!state.playing ? tr("state.playbackPaused", "Lejátszás megállítva") : hasSong ? "" : tr("state.noMetadata", "Nincs számadat"));
     visible(id("meta"), !!id("meta").textContent);
-    id("playState").textContent = connection ? tr("status.connecting", "Kapcsolódás…") : state.playing ? tr("status.playing", "Lejátszás") : tr("status.stopped", "Megállítva");
+    id("playState").textContent = !state.playing ? tr("status.stopped", "Megállítva") : connection ? tr("status.connecting", "Kapcsolódás…") : tr("status.playing", "Lejátszás");
     U.volume(numberValue("volume", state.volume)); U.transport(); U.updateLayoutPreview();
   };
   U.view = view => {

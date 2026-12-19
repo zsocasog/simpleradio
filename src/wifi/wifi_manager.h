@@ -18,6 +18,7 @@ public:
     uint32_t setupLanAddress() const;
     void acknowledgeSetupAddress(uint32_t address);
     bool matchesSetupHandoff(const String& id) const;
+    const String& addressProbeId() const;
     String hostname() const;
     bool discoveryReady() const;
     const char* defaultHostname() const;

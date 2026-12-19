@@ -92,6 +92,7 @@ AudioMeterSnapshot AudioMeter::takeFrame() {
 }
 
 void audio_process_raw_samples(int32_t* outBuff, int16_t validSamples) {
+  if (outBuff && validSamples > 0) AudioMeter::instance().decodedBlocks.fetch_add(1, std::memory_order_relaxed);
   AudioMeter::instance().updateFromSamples(outBuff, validSamples);
   GraphicEq::process(outBuff, validSamples);
 }

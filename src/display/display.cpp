@@ -47,6 +47,13 @@ static constexpr bool USE_MSP4031_COLORS = DISPLAY_DRIVER == DISPLAY_ST7796;
 #include "msp4031_color_bus.h"
 
 class Msp4031Panel final : public lgfx::Panel_ST7796 {
+public:
+  void invalidateWindow() {
+    // LovyanGFX normally omits CASET and RASET when the bounds repeat.
+    // A write-only display cannot confirm that it still has those bounds.
+    _xsxe = _ysye = ~0u;
+  }
+
 protected:
   const uint8_t* getInitCommands(uint8_t listno) const override {
     // Preserve the driver's reset, timing, pixel format and orientation.
@@ -74,6 +81,11 @@ class LGFX : public lgfx::LGFX_Device {
 
 public:
 #if DISPLAY_DRIVER == DISPLAY_ST7796
+  void setSpectrumWindow(int top, int height) {
+    panel.invalidateWindow();
+    setAddrWindow(0, top, width(), height);
+  }
+
   void writePreparedDMA(const lgfx::swap565_t* pixels, int count) {
     bus.writePrepared([&] { writePixelsDMA(pixels, count); });
   }
@@ -271,18 +283,27 @@ static constexpr int PICKER_VIEWPORT_H = PICKER_VISIBLE_ROWS * PICKER_ROW_H;
 static constexpr int PICKER_ROW_X = sx(26);
 static constexpr int PICKER_ROW_W = SCREEN_W - sx(52);
 static constexpr int PICKER_ROW_Y = sy(54);
-static constexpr int PICKER_LOGO_SIZE = ss(32);
+static constexpr int PICKER_LOGO_SIZE = ss(38);
+static_assert(PICKER_LOGO_SIZE <= PICKER_ROW_H - sy(6), "Station logo must fit its row");
 static constexpr int PICKER_LOGO_X = PICKER_ROW_X + sx(8);
-static constexpr int PICKER_TEXT_X = PICKER_LOGO_X + PICKER_LOGO_SIZE + sx(14);
+static constexpr int PICKER_TEXT_X = PICKER_LOGO_X + PICKER_LOGO_SIZE + sx(10);
 static constexpr int PICKER_TEXT_W = PICKER_ROW_X + PICKER_ROW_W - PICKER_TEXT_X - sx(76);
-static constexpr unsigned long PICKER_MARQUEE_MS = 110;
-static constexpr unsigned long PICKER_MARQUEE_HOLD_MS = 650;
-static constexpr int PICKER_MARQUEE_STEP = sx(4) > 2 ? sx(4) : 2;
+// Key by absolute index modulo the page height so retained rows keep the
+// correct text and position when the viewport shifts by one or more rows.
+struct PickerLabel {
+  String text;
+  int index = -1;
+  uint16_t background = 0;
+  int overflow = 0;
+  int offset = 0;
+  uint32_t started = 0;
+};
+static PickerLabel pickerLabels[PICKER_VISIBLE_ROWS];
 static std::atomic<uint32_t> pickerRequestSerial{0};
 static std::atomic<uint32_t> pickerPresentedSerial{0};
 static std::atomic<uint32_t> pickerPresentedAt{0};
 static uint32_t pickerActiveSerial = 0;
-static unsigned long pickerLastInputMs = 0;
+static std::atomic<uint32_t> pickerLastInputMs{0};
 
 static uint32_t nextPickerRequest() {
   uint32_t serial = ++pickerRequestSerial;
@@ -1618,6 +1639,7 @@ static bool updateSpectrumBars(bool playing, AudioSpectrumSnapshot& spectrum) {
 }
 
 struct VuLayout {
+  static constexpr uint8_t SpectrumKey = 128;
   bool symmetric = false;
   bool classic = false;
   uint8_t styleKey = 0;
@@ -1641,7 +1663,7 @@ static VuLayout currentVuLayout() {
   VuLayout layout;
   layout.symmetric = symmetric;
   layout.classic = classic;
-  layout.styleKey = spectrum ? 128 : static_cast<uint8_t>(style);
+  layout.styleKey = spectrum ? VuLayout::SpectrumKey : static_cast<uint8_t>(style);
   if (spectrum) {
     // Same complete 24-column grid, thin bars and gaps as the symmetric VU.
     layout.barCount = SpectrumMath::BAND_COUNT;
@@ -1725,6 +1747,46 @@ static void drawMeterBarBuffered(const VuLayout& layout, int index, int height, 
   lcd.writePixels(pixels, VU_BAR_W * bufferH, false);
 }
 
+#if DISPLAY_DRIVER == DISPLAY_ST7796
+// One contiguous RGB565 window per spectrum frame. A column-only update
+// never touches the gaps or the pixels above a quiet band. Compose each
+// scanline completely before sending it, including the original gradient.
+static void drawSpectrumFrame(const VuLayout& layout, bool full) {
+  const int top = full ? layout.clearY : layout.axisY - layout.maxH;
+  const int bottom = full ? layout.clearY + layout.clearH : layout.axisY + layout.maxH + 1;
+  const uint16_t ink = Msp4031Color::correct(vuBarColor());
+  const uint16_t base = Msp4031Color::correct(blend565(cLine, cBg, 150));
+  alignas(4) lgfx::swap565_t pixels[2][SCREEN_W + 2];
+  lgfx::LGFX_Sprite rows[2];
+  for (int i = 0; i < 2; ++i) rows[i].setBuffer(pixels[i], SCREEN_W, 1, 16);
+
+  lcd.startWrite();
+  lcd.waitDMA();
+  lcd.setSpectrumWindow(top, bottom - top);
+  for (int y = top; y < bottom; ++y) {
+    const int slot = (y - top) & 1;
+    auto& row = rows[slot];
+    row.fillScreen(Msp4031Color::correct(playerSurfaceColorAtY(y)));
+    if (y == layout.axisY) row.drawFastHLine(layout.meterX, 0, layout.meterW, base);
+    const int distance = abs(y - layout.axisY);
+    for (int i = 0; i < layout.barCount; ++i) {
+      const int height = min<int>(vuBars[i], layout.maxH);
+      // The shortest rounded bar extends one pixel past either end.
+      if (!height || distance > height + 1) continue;
+      const int x = vuBarXInLayout(layout, i);
+      if (distance + 3 <= height) row.drawFastHLine(x, 0, layout.barWidth, ink);
+      else row.fillRoundRect(x, layout.axisY - height - y, layout.barWidth, 2 * height + 1, 3, ink);
+    }
+    // While this row was composed DMA could read the other row. Finish
+    // that transfer before submitting this one and reusing its predecessor.
+    lcd.waitDMA();
+    lcd.writePreparedDMA(pixels[slot], SCREEN_W);
+  }
+  lcd.waitDMA();
+  lcd.endWrite();
+}
+#endif
+
 static void clearRenderedVuArea(const VuLayout& layout) {
   lcd.startWrite();
   if (vuRendered && vuRenderedClearH > 0) {
@@ -1757,7 +1819,8 @@ static void drawVuMeter(const DisplayModel& m, bool forceFull = false) {
 #endif
   VuLayout layout = currentVuLayout();
   if (vuRendered && vuRenderedStyleKey != layout.styleKey) clearVuBars();
-  const bool spectrumRelease = footerMode() == DisplayFooterMode::Spectrum && vuBarsHaveSignal();
+  const bool spectrum = layout.styleKey == VuLayout::SpectrumKey;
+  const bool spectrumRelease = spectrum && vuBarsHaveSignal();
   if (!m.playing && !spectrumRelease) {
     clearVuBars();
     if (vuRendered || forceFull) {
@@ -1771,6 +1834,17 @@ static void drawVuMeter(const DisplayModel& m, bool forceFull = false) {
               vuRenderedStyleKey != layout.styleKey ||
               vuRenderedClearY != layout.clearY ||
               vuRenderedClearH != layout.clearH;
+
+#if DISPLAY_DRIVER == DISPLAY_ST7796
+  if (spectrum) {
+    if (!forceFull && std::equal(vuBars, vuBars + layout.barCount, renderedVuBars)) return;
+    drawSpectrumFrame(layout, forceFull);
+    std::copy_n(vuBars, layout.barCount, renderedVuBars);
+    rememberVuLayout(layout);
+    if (!forceFull) spectrumFrames.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+#endif
 
   if (forceFull) {
     clearRenderedVuArea(layout);
@@ -1797,10 +1871,15 @@ static void drawVuMeter(const DisplayModel& m, bool forceFull = false) {
   }
   lcd.endWrite();
   if (painted)
-    (footerMode() == DisplayFooterMode::Spectrum ? spectrumFrames : vuFrames).fetch_add(1, std::memory_order_relaxed);
+    (spectrum ? spectrumFrames : vuFrames).fetch_add(1, std::memory_order_relaxed);
 }
 
 static void displayTitleArtist(const DisplayModel& m, String& title, String& artist) {
+  if (m.streamConnectionState == StreamConnectionState::Failed) {
+    title = m.station.length() ? m.station : I18n::current().SIMPLE_RADIO;
+    artist = I18n::current().STREAM_FAILED;
+    return;
+  }
   if (m.playing) {
     if (!m.networkConnected || m.streamConnectionState == StreamConnectionState::WaitingForNetwork) {
       title = m.station.length() ? m.station : I18n::current().SIMPLE_RADIO;
@@ -1812,11 +1891,8 @@ static void displayTitleArtist(const DisplayModel& m, String& title, String& art
       title = m.station.length() ? m.station : I18n::current().SIMPLE_RADIO;
       artist = I18n::current().STREAM_RETRYING;
       if (m.streamConnectFailures > 0) {
-        artist += " (" + String(m.streamConnectFailures) + ")";
+        artist += " (" + String(m.streamConnectFailures) + "/5)";
       }
-    } else if (m.streamConnectionState == StreamConnectionState::Failed) {
-      title = m.station.length() ? m.station : I18n::current().SIMPLE_RADIO;
-      artist = I18n::current().STREAM_FAILED;
     } else if (m.title.length() || m.artist.length()) {
       title = m.title.length() ? m.title : (m.station.length() ? m.station : I18n::current().SIMPLE_RADIO);
       artist = m.artist;
@@ -2751,6 +2827,31 @@ static void drawPickerLogoTile(int row, int stationIndex, const Station& station
     presentPickerRect(*frame, PICKER_LOGO_X, localY, PICKER_LOGO_SIZE, PICKER_LOGO_SIZE, PICKER_ROW_Y + localY);
 }
 
+static const LcdFont& pickerNameFont() {
+  if (!COMPACT_LCD) return kLcdFontArtist;
+  return PICKER_ROW_H - sy(6) >= fontLineHeight(kLcdFontMedium) ? kLcdFontMedium : kLcdFontSmall;
+}
+
+static void drawPickerName(lgfx::LGFX_Sprite* frame, int row, const String& name, int offset,
+                           uint16_t bg, bool refresh) {
+  const LcdFont& font = pickerNameFont();
+  const int height = fontLineHeight(font);
+  const int localY = row * PICKER_ROW_H + (PICKER_ROW_H - sy(6) - height) / 2;
+  const int screenY = PICKER_ROW_Y + localY;
+  if (!frame) {
+    if (refresh) lcd.fillRect(PICKER_TEXT_X, screenY, PICKER_TEXT_W, height, bg);
+    drawUiTextClipped(name, PICKER_TEXT_X - offset, screenY, font, cText, bg,
+                      PICKER_TEXT_X, screenY, PICKER_TEXT_W, height);
+    return;
+  }
+  if (refresh) frame->fillRect(PICKER_TEXT_X, localY, PICKER_TEXT_W, height, bg);
+  frame->setClipRect(PICKER_TEXT_X, localY, PICKER_TEXT_W, height);
+  drawUiTextOnSprite(*frame, name, PICKER_TEXT_X - offset, localY, font, cText, bg,
+                     PICKER_TEXT_X + PICKER_TEXT_W, localY + height);
+  frame->clearClipRect();
+  if (refresh) presentPickerRect(*frame, PICKER_TEXT_X, localY, PICKER_TEXT_W, height, screenY);
+}
+
 static void drawStationPickerPagedRow(int row, int stationIndex, int selectedId,
                                       int scrollOffset = 0, bool drawLogo = true, bool present = true) {
   StationManager& manager = StationManager::instance();
@@ -2763,7 +2864,6 @@ static void drawStationPickerPagedRow(int row, int stationIndex, int selectedId,
   String stationName = lcdSafeText(station.name);
   const int rowH = PICKER_ROW_H - sy(6);
   const uint16_t rowBg = selected ? blend565(cAccent, cBg, 28) : cBg;
-  const uint16_t textFg = cText;
   lgfx::LGFX_Sprite* frame = pickerCanvas();
   lgfx::LovyanGFX& canvas = frame ? static_cast<lgfx::LovyanGFX&>(*frame) : static_cast<lgfx::LovyanGFX&>(lcd);
   const int localY = frame ? row * PICKER_ROW_H : y;
@@ -2787,77 +2887,21 @@ static void drawStationPickerPagedRow(int row, int stationIndex, int selectedId,
     canvas.fillTriangle(playingX, playingY - sy(9), playingX, playingY + sy(9),
                      playingX + sx(14), playingY, cAccent);
   }
-  setUiFont(2);
-  const int textY = localY + (rowH - fontLineHeight(*currentUiFont)) / 2;
-
-  if (frame) {
-    frame->setClipRect(PICKER_TEXT_X, localY, PICKER_TEXT_W, rowH);
-    drawUiTextOnSprite(*frame, selected && scrollOffset > 0 ? stationName : fitText(stationName, PICKER_TEXT_W),
-                       PICKER_TEXT_X - (selected ? scrollOffset : 0), textY,
-                       *currentUiFont, textFg, rowBg, SCREEN_W, PICKER_VIEWPORT_H);
-    frame->clearClipRect();
-  } else if (selected) {
-    if (scrollOffset > 0 && uiTextWidth(stationName) > PICKER_TEXT_W) {
-      drawUiTextClipped(stationName,
-                        PICKER_TEXT_X - scrollOffset,
-                        textY,
-                        *currentUiFont,
-                        textFg,
-                        rowBg,
-                        PICKER_TEXT_X,
-                        y + sy(2),
-                        PICKER_TEXT_W,
-                        rowH - sy(4));
-    } else {
-      drawUiText(fitText(stationName, PICKER_TEXT_W), PICKER_TEXT_X, textY, *currentUiFont, textFg, rowBg);
-    }
-  } else {
-    drawUiText(fitText(stationName, PICKER_TEXT_W), PICKER_TEXT_X, textY, *currentUiFont, textFg, rowBg);
-  }
+  drawPickerName(frame, row, stationName, scrollOffset, rowBg, false);
+  auto& label = pickerLabels[stationIndex % PICKER_VISIBLE_ROWS];
+  label.index = stationIndex;
+  label.background = rowBg;
+  label.overflow = uiTextWidth(stationName, pickerNameFont()) - PICKER_TEXT_W;
+  label.offset = scrollOffset;
+  label.started = millis();
+  if (label.overflow > 0) label.text = std::move(stationName);
+  else label.text = String();
   canvas.endWrite();
   if (frame && present) {
     if (drawLogo) presentPickerCanvas(*frame, y, PICKER_ROW_H, localY);
     else for (const auto& part : parts)
       presentPickerRect(*frame, part.x, localY + part.y, part.w, part.h, y + part.y);
   }
-}
-
-static void drawStationPickerMarqueeText(int row, const String& stationName, int scrollOffset) {
-  lgfx::LGFX_Sprite* frame = pickerCanvas();
-  const int y = PICKER_ROW_Y + row * PICKER_ROW_H;
-  setUiFont(2);
-  const uint16_t rowBg = blend565(cAccent, cBg, 28);
-  const uint16_t textFg = cText;
-  const int rowH = PICKER_ROW_H - sy(6);
-  const int textY = y + (rowH - fontLineHeight(*currentUiFont)) / 2;
-  if (!frame) {
-    lcd.fillRect(PICKER_TEXT_X, y, PICKER_TEXT_W, rowH, rowBg);
-    if (scrollOffset > 0) {
-      drawUiTextClipped(stationName,
-                        PICKER_TEXT_X - scrollOffset,
-                        textY,
-                        *currentUiFont,
-                        textFg,
-                        rowBg,
-                        PICKER_TEXT_X,
-                        y,
-                        PICKER_TEXT_W,
-                        rowH);
-    } else {
-      drawUiText(fitText(stationName, PICKER_TEXT_W), PICKER_TEXT_X, textY, *currentUiFont, textFg, rowBg);
-    }
-    return;
-  }
-
-  if (!pickerViewportValid) return;
-  const int localY = row * PICKER_ROW_H;
-  frame->fillRect(PICKER_TEXT_X, localY, PICKER_TEXT_W, rowH, rowBg);
-  frame->setClipRect(PICKER_TEXT_X, localY, PICKER_TEXT_W, rowH);
-  drawUiTextOnSprite(*frame, scrollOffset > 0 ? stationName : fitText(stationName, PICKER_TEXT_W),
-      PICKER_TEXT_X - scrollOffset, localY + (rowH - fontLineHeight(*currentUiFont)) / 2,
-      *currentUiFont, textFg, rowBg, SCREEN_W, PICKER_VIEWPORT_H);
-  frame->clearClipRect();
-  presentPickerRect(*frame, PICKER_TEXT_X, localY, PICKER_TEXT_W, rowH, y);
 }
 
 static void drawStationPickerViewport(int selectedId, int start, int previousStart, int previousSelected) {
@@ -2895,6 +2939,7 @@ static void drawStationPickerViewport(int selectedId, int start, int previousSta
 }
 
 static void drawStationPickerPagedPage(int selectedId, int windowStart) {
+  for (auto& label : pickerLabels) label = PickerLabel{};
   StationManager& manager = StationManager::instance();
   int stationCount = static_cast<int>(manager.count());
   if (!stationCount) return;
@@ -5042,14 +5087,6 @@ void Display::tick() {
   }
 }
 
-void Display::resetStationPickerMarqueeNow(int selectedStationId) {
-  stationPickerMarqueeSelectedId = selectedStationId;
-  stationPickerMarqueeOffset = 0;
-  stationPickerMarqueeDirection = 1;
-  stationPickerMarqueeLastMs = 0;
-  stationPickerMarqueeHoldUntil = millis() + PICKER_MARQUEE_HOLD_MS;
-}
-
 void Display::renderStationPickerMarqueeFrame() {
   if (!stationPickerActive ||
       !hasRenderedModel ||
@@ -5071,7 +5108,7 @@ void Display::renderStationPickerMarqueeFrame() {
   }
   static unsigned long lastLogoCheck = 0;
   static unsigned nextLogoRow = 0;
-  if (StationPickerPolicy::elapsedAtLeast(now, pickerLastInputMs, StationPickerPolicy::INPUT_SETTLE_MS)) {
+  if (StationPickerPolicy::elapsedAtLeast(now, pickerLastInputMs.load(), StationPickerPolicy::INPUT_SETTLE_MS)) {
     const int readyRow = advancePickerLogo();
     if (readyRow >= 0 && readyRow < PICKER_VISIBLE_ROWS) {
       Station visible;
@@ -5093,47 +5130,21 @@ void Display::renderStationPickerMarqueeFrame() {
       }
     }
   }
-  if (stationPickerMarqueeSelectedId != stationPickerSelectedId) {
-    resetStationPickerMarqueeNow(stationPickerSelectedId);
+  // Update at most one text rectangle per tick, keeping touch and audio
+  // responsive even if every visible name overflows. No station/IO reads.
+  if (!StationPickerPolicy::elapsedAtLeast(now, pickerLastInputMs.load(), StationPickerPolicy::INPUT_SETTLE_MS)) return;
+  static unsigned nextLabel = 0;
+  for (int i = 0; i < PICKER_VISIBLE_ROWS; ++i) {
+    const int row = nextLabel++ % PICKER_VISIBLE_ROWS;
+    const int index = stationPickerWindowStart + row;
+    auto& label = pickerLabels[index % PICKER_VISIBLE_ROWS];
+    if (label.index != index || label.overflow <= 0 || !label.text.length()) continue;
+    const int offset = StationPickerPolicy::textOffset(millis() - label.started, label.overflow, COMPACT_LCD);
+    if (offset == label.offset) continue;
+    drawPickerName(pickerCanvas(), row, label.text, offset, label.background, true);
+    label.offset = offset;
+    break;
   }
-  if (now - stationPickerMarqueeLastMs < PICKER_MARQUEE_MS) return;
-
-  StationManager& manager = StationManager::instance();
-  int selectedIndex = manager.indexOfStation(stationPickerSelectedId);
-  if (selectedIndex < 0 ||
-      selectedIndex < stationPickerWindowStart ||
-      selectedIndex >= stationPickerWindowStart + PICKER_VISIBLE_ROWS) {
-    return;
-  }
-
-  Station station;
-  if (!manager.stationAtIndex(selectedIndex, station)) return;
-
-  setUiFont(2);
-  String stationName = lcdSafeText(station.name);
-  int32_t textWidth = uiTextWidth(stationName);
-  if (textWidth <= PICKER_TEXT_W) {
-    stationPickerMarqueeOffset = 0;
-    return;
-  }
-
-  if (now < stationPickerMarqueeHoldUntil) return;
-
-  stationPickerMarqueeLastMs = now;
-  int maxOffset = max(0, static_cast<int>(textWidth - PICKER_TEXT_W));
-  stationPickerMarqueeOffset += PICKER_MARQUEE_STEP * (stationPickerMarqueeDirection >= 0 ? 1 : -1);
-  if (stationPickerMarqueeOffset >= maxOffset) {
-    stationPickerMarqueeOffset = maxOffset;
-    stationPickerMarqueeDirection = -1;
-    stationPickerMarqueeHoldUntil = now + PICKER_MARQUEE_HOLD_MS;
-  } else if (stationPickerMarqueeOffset <= 0) {
-    stationPickerMarqueeOffset = 0;
-    stationPickerMarqueeDirection = 1;
-    stationPickerMarqueeHoldUntil = now + PICKER_MARQUEE_HOLD_MS;
-  }
-
-  int row = selectedIndex - stationPickerWindowStart;
-  drawStationPickerMarqueeText(row, stationName, stationPickerMarqueeOffset);
 }
 
 #if HAS_TOUCH
@@ -5258,6 +5269,10 @@ void Display::pollTouch() {
   }
 
   const auto sample = TouchPanel::read();
+  if (target.view == View::Stations && (gesture.down || sample.contact == TouchPanel::Contact::Single ||
+                                        sample.contact == TouchPanel::Contact::Pair)) {
+    pickerLastInputMs.store(now);
+  }
   const int x = sample.x * 480 / SCREEN_W;
   const int y = sample.y * 320 / SCREEN_H;
   target.action = TouchControls::target(target.view, x, y, footerGroup, config.autoBrightness);
@@ -5658,6 +5673,13 @@ bool Display::stationPickerPresented(uint32_t request, uint32_t& presentedMs) co
   return pickerPresentedSerial.load(std::memory_order_acquire) == request;
 }
 
+bool Display::stationPickerIdle(uint32_t request) const {
+  uint32_t presented = 0;
+  if (!stationPickerPresented(request, presented)) return false;
+  const uint32_t lastInput = pickerLastInputMs.load();
+  return StationPickerPolicy::idle(millis(), presented, lastInput);
+}
+
 void Display::publishStationPickerPresentation() {
   if (!hasRenderedModel || !stationPickerActive || stationPickerWindowStart < 0 ||
       stationPickerRenderedSelectedId != stationPickerSelectedId || pickerSelectionPending()) return;
@@ -5671,16 +5693,12 @@ void Display::showStationPickerNow(int selectedStationId, uint32_t request) {
   closeTouchSettings();
   if (touchVolumeOpen) dismissVolumePopupNow();
   bool wasActive = stationPickerActive;
-  bool selectionChanged = !stationPickerActive || stationPickerSelectedId != selectedStationId;
   pickerActiveSerial = request;
   pickerLastInputMs = millis();
   stationPickerActive = true;
   stationPickerSelectedId = selectedStationId;
   notifyActivityNow();
   if (pickerPresentedSerial.load(std::memory_order_acquire) == request) return;
-  if (selectionChanged) {
-    resetStationPickerMarqueeNow(selectedStationId);
-  }
 
   if (!hasRenderedModel || idleBlanked || idleClockActive || lastModel.apMode) {
     stationPickerWindowStart = -1;
@@ -5725,11 +5743,7 @@ void Display::hideStationPickerNow() {
   cancelPickerLogoJob();
   stationPickerWindowStart = -1;
   stationPickerRenderedSelectedId = -1;
-  stationPickerMarqueeSelectedId = -1;
-  stationPickerMarqueeOffset = 0;
-  stationPickerMarqueeDirection = 1;
-  stationPickerMarqueeLastMs = 0;
-  stationPickerMarqueeHoldUntil = 0;
+  for (auto& label : pickerLabels) label = PickerLabel{};
 
   if (hasRenderedModel && !idleBlanked && !idleClockActive && !lastModel.apMode) {
     renderCurrent();
@@ -5749,6 +5763,7 @@ void Display::notifyActivity() {
 
 void Display::notifyActivityNow() {
   lastActivityMs = millis();
+  if (stationPickerActive) pickerLastInputMs.store(lastActivityMs);
   bool wasIdle = idleBlanked || idleClockActive || idleGuardBlanked;
   idleGuardBlanked = false;
   idleGuardLastMs = lastActivityMs;

@@ -68,7 +68,7 @@ const Budget = new Function('LOOKUP_BUDGET_MS','IMAGE_BUDGET_MS','PROVIDER_BUDGE
 const searchBody = block(cpp, 'bool ArtworkCache::resolveAndDownloadAlbumArtwork(')
   .replace('const ArtworkRamWorkPriority priority;', '') // Tested by artwork_ram_priority.test.cjs.
   .replace('const AlbumSearchPolicy::Budget budget(searchStartedMs);', 'const budget = new Budget(searchStartedMs);')
-  .replace('AlbumArtworkFallbacks fallbacks;', 'const fallbacks = { singles:[], artistCollections:[], unverified:[], compilations:[] };')
+  .replace('AlbumArtworkFallbacks fallbacks;', 'const fallbacks = { singles:[], sharedSingles:[], artistCollections:[], unverified:[], compilations:[] };')
   .replace('AlbumArtworkSearch search;', 'const search = { musicBrainz:new Round() };')
   .replace(/const AlbumArtworkProvider providers\[\] = \{([\s\S]*?)\};/, 'const providers = [$1];')
   .replace(/AlbumArtworkProvider::/g, 'Provider.')
@@ -128,6 +128,22 @@ test('production search retries MusicBrainz after other providers and before sav
   assert.deepEqual(runSearch({ single:true }), {
     result:true, calls:['MB','Last.fm','iTunes','Deezer','MB-retry'], downloads:['single']
   });
+});
+test('a shared EP stays behind ordinary albums and singles, ahead of compilations', () => {
+  for (const winner of ['album', 'single', 'shared']) {
+    const result = runSearch({providerAction:({provider,image,fallbacks}) => {
+      if (provider === 'iTunes') {
+        fallbacks.sharedSingles.push(image('shared'));
+        fallbacks.compilations.push(image('compilation'));
+      }
+      if (provider === 'Deezer') {
+        if (winner === 'single') fallbacks.singles.push(image('single'));
+        if (winner === 'album') return [image('album')];
+      }
+      return [];
+    }});
+    assert.deepEqual(result.downloads, [winner]);
+  }
 });
 test('a downloaded own album stops the search and an ordinary miss does not repeat MusicBrainz', () => {
   assert.deepEqual(runSearch({ earlyCover:true }), {
@@ -233,6 +249,7 @@ test('subtitle quality needs verified own-album evidence at every provider and d
   const kinds={Album:'Album',Single:'Single',ArtistCollection:'ArtistCollection',Unverified:'Unverified',Compilation:'Compilation'};
   const allows=new Function('AlbumArtworkKind','artworkMatchNeedsVerifiedAlbum','quality','kind',
     block(cpp,'static bool artworkMatchAllowsRelease(').replace(/AlbumArtworkKind::/g,'AlbumArtworkKind.')).bind(null,kinds,needsAlbum);
+  for (const kind of Object.values(kinds)) assert.equal(allows(0, kind), false);
   for(const quality of [1,2]) for(const kind of Object.values(kinds))
     assert.equal(allows(quality,kind),kind==='Album',`${quality} / ${kind}`);
   assert.equal((cpp.match(/!artworkMatchAllowsRelease\([^)]*, (?:album\.)?kind\)/g)||[]).length,5);

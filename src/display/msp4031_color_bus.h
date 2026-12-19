@@ -1,7 +1,7 @@
 #pragma once
 #include "msp4031_color.h"
 
-// LovyanGFX 1.3.0, single-lane ST7796 in RGB565. At this boundary fills,
+// LovyanGFX 1.3.1, single-lane ST7796 in RGB565. At this boundary fills,
 // individual pixels, sprites, images and DMA all carry panel-order colors.
 // Do not modify the source image, the pixel cache, or any register data.
 namespace Msp4031Color {

@@ -122,6 +122,7 @@ public:
   void setCodec(const String& value);
   void setHasStreamImage(bool value);
   void setStreamConnectionState(StreamConnectionState state, uint8_t failures = 0);
+  bool finishFailedStream(const String& url, uint8_t retries);
   void setEq(int8_t low, int8_t mid, int8_t high);
   void setBalance(int8_t value);
 

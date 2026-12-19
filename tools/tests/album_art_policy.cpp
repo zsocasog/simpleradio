@@ -6,9 +6,12 @@ using namespace AlbumArtPolicy;
 static_assert(SLOT_COUNT == 2);
 static_assert(internalReady(Format::Jpeg, 30 * 1024, 8 * 1024));
 static_assert(!internalReady(Format::Png, 30 * 1024, 8 * 1024));
-static_assert(!internalReady(Format::Jpeg, 23 * 1024, 8 * 1024));
+static_assert(internalReady(Format::Jpeg, 24160, 12788)); // +44 on FLAC
+static_assert(internalReady(Format::Jpeg, 23532, 12788)); // Paradise City on FLAC
+static_assert(!internalReady(Format::Jpeg, 22 * 1024 - 1, 12788));
+static_assert(!internalReady(Format::Png, 24160, 12788));
 static_assert(!internalReady(Format::Jpeg, 30 * 1024, 3900));
-static_assert(!internalReady(Format::Jpeg, 22988, 7668)); // The reported Nickelback log.
+static_assert(internalReady(Format::Jpeg, 22988, 7668)); // Nickelback now fits with a PSRAM pool.
 static_assert(!internalReady(Format::Jpeg, 15104, 4084)); // Def Leppard, Adrenalize. Preserve the decoder reserve.
 static_assert(ramRetryRemaining(100, 100, 0) == 1500);
 static_assert(ramRetryRemaining(100, 1599, 0) == 1);
@@ -19,7 +22,7 @@ static_assert(ramRetryRemaining(100, 221, 220) == 0);
 static_assert(ramRetryRemaining(0xfffffff0, 0x20, 0) == 1452);
 static_assert(ramRetryRemaining(0xfffffff0, 0x20, 0x30) == 16);
 static_assert(internalReady(Format::Png, 32 * 1024, 8 * 1024));
-static_assert(internalHeadroom(Format::Jpeg) - 3900 > 20 * 1024);
+static_assert(internalHeadroom(Format::Jpeg) > 24 * 1024 - JPEG_WORKSPACE);
 static_assert(reusable(false, 1));
 static_assert(!reusable(true, 1)); // Published pixels cannot be used as scratch.
 static_assert(!reusable(false, 2)); // An HTTP or LCD reader still holds a lease.

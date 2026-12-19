@@ -1,8 +1,7 @@
 #pragma once
 
-// Edit release versions here; builds generate the WebUI manifest and asset URLs.
-#define APP_VERSION "1.4.14"
-#define WEB_UI_VERSION "1.4.14"
+// Edit the SimpleRadio version here; builds generate the WebUI manifest and asset URLs.
+#define APP_VERSION "1.4.16"
 
 // Increment only when a WebUI/API change is not backwards compatible.
 #define WEB_API_VERSION 1

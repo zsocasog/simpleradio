@@ -128,7 +128,11 @@ test('JPEG accepts the constrained-memory case while retaining PNG and contiguou
   }).join('\n');
   const ready=new Function('Format',code+'; return internalReady;')({Jpeg:1,Png:2});
   assert.equal(ready(1,30000,8000),true);assert.equal(ready(2,30000,8000),false);
-  assert.equal(ready(1,23000,8000),false);assert.equal(ready(1,30000,3900),false);
+  for (const free of [24160,23532]) {
+    assert.equal(ready(1,free,12788),true);
+    assert.equal(ready(2,free,12788),false);
+  }
+  assert.equal(ready(1,22527,8000),false);assert.equal(ready(1,30000,3900),false);
 });
 test('temporary slot or internal-memory contention retries existing bytes only, within the image deadline',()=>{
   const p=body(cache,'bool ArtworkCache::prepareAlbumMemory(');

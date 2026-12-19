@@ -6,6 +6,21 @@
 
 namespace StationPickerPolicy {
 constexpr uint32_t INPUT_SETTLE_MS = 120;
+constexpr uint32_t IDLE_RETURN_MS = 20000;
+constexpr uint32_t END_HOLD_MS = 1200;
+
+// Position follows elapsed time, including a reading pause at both ends.
+// A busy display may skip pixels without slowing the next row down.
+constexpr int textOffset(uint32_t elapsed, int overflow, bool compact) {
+  if (overflow <= 0) return 0;
+  const uint32_t pixelMs = compact ? 48 : 36;
+  const uint32_t travel = static_cast<uint32_t>(overflow) * pixelMs;
+  const uint32_t half = END_HOLD_MS + travel;
+  const uint32_t phase = elapsed % (2 * half);
+  const uint32_t leg = phase % half;
+  const int pixels = leg <= END_HOLD_MS ? 0 : (leg - END_HOLD_MS) / pixelMs;
+  return phase < half ? pixels : overflow - pixels;
+}
 constexpr uint32_t READY_LOGO_RECHECK_MS = 5000;
 constexpr uint32_t MISSING_LOGO_RECHECK_MS = 1000;
 
@@ -42,8 +57,12 @@ inline bool shiftRows(uint16_t* pixels, int width, int height, int rows, int del
   return true;
 }
 
-inline bool elapsedAtLeast(uint32_t now, uint32_t since, uint32_t delay) {
+constexpr bool elapsedAtLeast(uint32_t now, uint32_t since, uint32_t delay) {
   return static_cast<uint32_t>(now - since) >= delay;
+}
+
+constexpr bool idle(uint32_t now, uint32_t presented, uint32_t lastInput) {
+  return elapsedAtLeast(now, presented, IDLE_RETURN_MS) && elapsedAtLeast(now, lastInput, IDLE_RETURN_MS);
 }
 
 inline bool autoPlayReady(uint32_t now, uint32_t opened, uint32_t changed,

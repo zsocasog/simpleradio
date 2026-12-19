@@ -5,6 +5,7 @@
 #include <Update.h>
 #include <WiFi.h>
 #include <esp_system.h>
+#include <esp_task_wdt.h>
 #include <esp_heap_caps.h>
 #include <esp_app_desc.h>
 #include <sys/stat.h>
@@ -47,6 +48,7 @@
 #include "recovery_page.h"
 #include "webui_compatibility.h"
 #include "../diagnostics/runtime_probe.h"
+#include "../audio/audio_meter.h"
 #if SIMPLE_RADIO_RUNTIME_DIAGNOSTICS
 #include "diagnostic_json_response.h"
 #endif
@@ -202,7 +204,6 @@ static void sendRecoveryPage(AsyncWebServerRequest* request) {
   String page = FPSTR(RECOVERY_PAGE);
   page.replace("__FW_VERSION__", htmlEscape(APP_VERSION));
   page.replace("__FW_API__", String(WEB_API_VERSION));
-  page.replace("__UI_VERSION__", htmlEscape(webui.webuiVersion.length() ? webui.webuiVersion : "ismeretlen / unknown"));
   String apiRange = webui.manifestValid
                       ? String(webui.minimumApiVersion) + ".." + String(webui.maximumApiVersion)
                       : "?";
@@ -271,6 +272,14 @@ static void clearOtaRuntimeBackups() {
   otaRuntimeBackupReady = false;
 }
 
+// AsyncTCP may keep draining a full queue throughout a multi-megabyte OTA.
+// Yield a real tick after each sector so the monitored idle task can run.
+// A large snapshot can also keep us inside one callback for several seconds.
+static void otaStorageProgress() {
+  if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
+  vTaskDelay(1);
+}
+
 static bool backupOtaRuntimeFiles() {
   // Keep a previous snapshot if an interrupted update still needs recovery.
   if (otaRuntimeBackupReady) return true;
@@ -284,7 +293,7 @@ static bool backupOtaRuntimeFiles() {
         const size_t count = file.read(data + offset, std::min(size - offset, size_t(4096)));
         if (!count) return false;
         offset += count;
-        delay(0);
+        otaStorageProgress();
       }
       return true;
     });
@@ -324,7 +333,7 @@ static bool restoreOtaRuntimeFiles() {
       const size_t count = file.write(data + offset, std::min(size - offset, size_t(4096)));
       if (!count) return false;
       offset += count;
-      delay(0);
+      otaStorageProgress();
     }
     file.flush();
     const bool complete = file.size() == size && !file.getWriteError();
@@ -505,18 +514,31 @@ static void handleOtaChunk(AsyncWebServerRequest* request,
       !otaUploadActive || otaUploadFailed) return;
 
   otaUploadLastMs = millis();
+  if (index != otaUploadedBytes || index > total || len > total - index) {
+    failOtaUpload(request, I18n::current().OTA_UPLOAD_INCOMPLETE);
+    return;
+  }
   if (!filesystemTarget && index == 0 && len && data[0] != 0xE9) {
     failOtaUpload(request, I18n::current().OTA_NOT_FIRMWARE_BIN);
     return;
   }
 
-  if (len && Update.write(data, len) != len) {
-    failOtaUpload(request, I18n::current().OTA_WRITE_FAILED);
-    return;
+  // HTTP callback boundaries do not align with flash sectors. Keep the
+  // maximum continuous write bounded even for a large coalesced packet.
+  constexpr size_t sectorBytes = 4096;
+  size_t offset = 0;
+  while (offset < len) {
+    const size_t count = std::min(len - offset, sectorBytes - otaUploadedBytes % sectorBytes);
+    if (Update.write(data + offset, count) != count) {
+      failOtaUpload(request, I18n::current().OTA_WRITE_FAILED);
+      return;
+    }
+    offset += count;
+    otaUploadedBytes += count;
+    if (otaUploadedBytes % sectorBytes == 0) otaStorageProgress();
   }
 
-  otaUploadedBytes += len;
-  if (index + len >= total) {
+  if (otaUploadedBytes == total) {
     finishOtaUpload(request);
   }
 }
@@ -569,6 +591,7 @@ static String systemStatusJson(bool includeLayoutTiming) {
   status["volume"] = player.volume;
   status["streamConnectionState"] = streamConnectionStateName(player.streamConnectionState);
   status["streamConnectFailures"] = player.streamConnectFailures;
+  status["decodedAudioBlocks"] = AudioMeter::instance().decodedBlocks.load(std::memory_order_relaxed);
   status["playerStateFresh"] = fresh;
   status["clients"] = ws.count();
 
@@ -579,6 +602,7 @@ static String systemStatusJson(bool includeLayoutTiming) {
   wifi["hostname"] = WifiManager::instance().hostname();
   wifi["defaultHostname"] = WifiManager::instance().defaultHostname();
   wifi["mdnsReady"] = WifiManager::instance().discoveryReady();
+  wifi["probeId"] = WifiManager::instance().addressProbeId();
   wifi["mac"] = WiFi.macAddress();
   wifi["rssi"] = WiFi.isConnected() ? WiFi.RSSI() : 0;
   wifi["quality"] = WiFi.isConnected() ? wifiQualityFromRssi(WiFi.RSSI()) : 0;
@@ -637,7 +661,7 @@ static String systemStatusJson(bool includeLayoutTiming) {
 
   const WebUiCompatibilityInfo& webuiInfo = WebUiCompatibility::info();
   JsonObject webui = doc["webui"].to<JsonObject>();
-  webui["version"] = webuiInfo.webuiVersion;
+  webui["version"] = APP_VERSION; // Compatibility alias for older clients.
   webui["manifestPresent"] = webuiInfo.manifestPresent;
   webui["manifestValid"] = webuiInfo.manifestValid;
   webui["compatible"] = webuiInfo.compatible;
@@ -2015,6 +2039,8 @@ static int saveNetworkHostname(const JsonDocument& doc, String& response) {
   JsonDocument result;
   result["hostname"] = wifi.hostname();
   result["mdnsReady"] = wifi.discoveryReady();
+  result["probeId"] = wifi.addressProbeId();
+  result["ip"] = WiFi.isConnected() ? WiFi.localIP().toString() : "";
   serializeJson(result, response);
   return 200;
 }
@@ -2306,7 +2332,9 @@ void webServerBegin() {
       request->send(404); return;
     }
     static const uint8_t pixel[] = {71,73,70,56,57,97,1,0,1,0,128,0,0,0,0,0,255,255,255,44,0,0,0,0,1,0,1,0,0,2,2,68,1,0,59};
-    request->send(200, "image/gif", pixel, sizeof(pixel));
+    auto* response = request->beginResponse(200, "image/gif", pixel, sizeof(pixel));
+    response->addHeader("Cache-Control", "no-store");
+    request->send(response);
   });
   for (const char* path : {"/wifi.json", "/wifi.json.tmp", "/wifi.json.bak"}) {
     server.on(path, HTTP_ANY, [](AsyncWebServerRequest* request) { request->send(404); });

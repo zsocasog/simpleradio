@@ -59,10 +59,10 @@ test("all shipped language bundles contain the spectrum label", () => {
   }
 });
 
-test("web asset cache keys and manifest match the central WebUI version", () => {
+test("web asset cache keys and manifest match the single application version", () => {
   const html = fs.readFileSync(path.join(root, "data/index.html"), "utf8");
   const header = fs.readFileSync(path.join(root, "src/config/version.h"), "utf8");
-  const version = header.match(/#define WEB_UI_VERSION "([^"]+)"/)[1];
+  const version = header.match(/#define APP_VERSION "([^"]+)"/)[1];
   const manifest = JSON.parse(fs.readFileSync(path.join(root, "data/build-info.json"), "utf8"));
   assert.equal(manifest.webuiVersion, version);
   for (const asset of ["style.css", "i18n.js", "app.js"]) {
@@ -138,7 +138,8 @@ test("stop releases spectrum while still clearing the conventional VU immediatel
   assert.match(render, /const bool releaseFinished = spectrum && !lastModel.playing && !vuBarsHaveSignal\(\) && vuRendered/);
   assert.match(render, /drawVuMeter\(lastModel, force\)/);
   const draw = display.match(/static void drawVuMeter\(const DisplayModel& m, bool forceFull = false\) \{[\s\S]*?\n\}/)[0];
-  assert.match(draw, /spectrumRelease = footerMode\(\) == DisplayFooterMode::Spectrum && vuBarsHaveSignal\(\)/);
+  assert.match(display, /layout\.styleKey = spectrum \? VuLayout::SpectrumKey :/);
+  assert.match(draw, /const bool spectrum = layout\.styleKey == VuLayout::SpectrumKey;\s*const bool spectrumRelease = spectrum && vuBarsHaveSignal\(\)/);
   assert.match(draw, /if \(!m.playing && !spectrumRelease\) \{\s*clearVuBars\(\);\s*if \(vuRendered \|\| forceFull\) \{\s*clearRenderedVuArea\(layout\);/);
   assert.doesNotMatch(draw, /!m.playing && !vuBarsHaveSignal/);
   assert.match(display, /\(audioFooterMode\(\) \|\| currentFooterMode == DisplayFooterMode::Controls\) && previous.playing != m.playing/);

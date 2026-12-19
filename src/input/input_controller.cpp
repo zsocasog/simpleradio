@@ -912,4 +912,9 @@ void InputController::loop() {
     // would erase the start of a new frame received while handling this one.
   }
 #endif
+  // The input owner closes the list, so pending touch requests are invalidated
+  // and a highlighted station is never played just because the user walked away.
+  if (stationPickerActive && Display::instance().stationPickerIdle(stationPickerRequest)) {
+    closeStationPicker();
+  }
 }

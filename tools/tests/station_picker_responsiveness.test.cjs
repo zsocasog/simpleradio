@@ -21,7 +21,7 @@ function body(source, signature) {
 
 const timing = vm.runInNewContext(`
   const u32 = n => n >>> 0;
-  function elapsedAtLeast(now, since, delay) ${body(policy, 'inline bool elapsedAtLeast(').replace(/static_cast<uint32_t>\(/g, 'u32(')}
+  function elapsedAtLeast(now, since, delay) ${body(policy, 'constexpr bool elapsedAtLeast(').replace(/static_cast<uint32_t>\(/g, 'u32(')}
   function ready(now, opened, changed, presented, openGuard, delay) ${body(policy, 'inline bool autoPlayReady(')}
   ({ ready, elapsedAtLeast });
 `);
@@ -172,4 +172,49 @@ test('an older rendered request cannot acknowledge a newer selection of the same
   assert.equal(context.presentedMs, 9000);
   requested = 4;
   assert.equal(context.ready(3), false);
+});
+
+test('all overflowing rows get a turn, including retained rows after a window shift', () => {
+  const frame = body(display, 'void Display::renderStationPickerMarqueeFrame()');
+  const code = frame.slice(frame.indexOf('static unsigned nextLabel'), -1)
+    .replace('static unsigned nextLabel = 0;', '')
+    .replace('int i = 0', 'let i = 0')
+    .replace(/const int /g, 'const ').replace('auto& label', 'const label')
+    .replace('label.text.length()', 'label.text.length')
+    .replace('StationPickerPolicy::textOffset', 'textOffset');
+  const paints = [];
+  const labels = Array.from({length:5}, (_,index) => ({
+    index, text:'station '+index, offset:0, overflow:index === 1 ? 0 : 20,
+    started:0, background:index === 3 ? 'highlight' : 'normal'
+  }));
+  const c = vm.createContext({PICKER_VISIBLE_ROWS:5, nextLabel:0, stationPickerWindowStart:0,
+    COMPACT_LCD:false, pickerLabels:labels, millis:()=>2000, textOffset:()=>7, pickerCanvas:()=>({}),
+    drawPickerName:(_,row,text,offset,bg)=>paints.push([row,text,offset,bg])});
+  vm.runInContext('function tick(){'+code+'}', c);
+  for (let count=1;count<=4;count++) {
+    c.tick();
+    assert.equal(paints.length,count);
+  }
+  assert.deepEqual(paints.map(row=>row[0]), [0,2,3,4]);
+  assert.deepEqual(paints[2],[3,'station 3',7,'highlight']);
+  c.tick();
+  assert.equal(paints.length,4); // no traffic during a pause
+  c.stationPickerWindowStart=1;
+  c.textOffset=()=>8;
+  labels[0]={...labels[0],index:5,text:'station 5',offset:0};
+  for(let n=0;n<5;n++) c.tick();
+  assert.equal(paints.length,8);
+  for(const [row,text,offset] of paints.slice(4)) {
+    assert.equal(text,'station '+(row+1));
+    assert.equal(offset,8);
+  }
+});
+
+test('expiry is owned by input, and touch contact refreshes it without selecting a station', () => {
+  const input = read('src/input/input_controller.cpp');
+  const expiry = body(input, 'if (stationPickerActive && Display::instance().stationPickerIdle(');
+  assert.match(expiry, /closeStationPicker\(\)/);
+  assert.doesNotMatch(expiry, /playPickedStation|playStationIndex|applyCommand/);
+  assert.match(body(display, 'bool Display::stationPickerIdle('), /!stationPickerPresented\(request, presented\)/);
+  assert.match(display, /target\.view == View::Stations && \(gesture\.down[^{}]+\{\s*pickerLastInputMs\.store\(now\)/);
 });

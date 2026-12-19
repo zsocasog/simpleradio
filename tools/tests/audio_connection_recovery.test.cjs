@@ -56,13 +56,49 @@ test('background requests cannot open a socket during audio reservation, and may
   assert.equal(c.backgroundActive(), true); c.endBackground();
 });
 
+test('exhaustion clears stale metadata and stops only the station that actually failed', () => {
+  const state = read('src/state/player_state.cpp');
+  const c = vm.createContext({ lock: {ok: () => true}, streamUrl:'current', playing:true,
+    streamConnectionState:'retry_waiting', streamConnectFailures:4, dirty:0, clears:0,
+    StreamConnectionState:{Failed:'failed', Idle:'idle', Connecting:'connecting'},
+    stationId:1, clearPlaybackMetadata: () => ++c.clears, markPlayerStateDirty: () => ++c.dirty });
+  const finish = body(state, 'bool PlayerState::finishFailedStream(')
+    .replace('PlayerStateLock lock;', '').replaceAll('StreamConnectionState::', 'StreamConnectionState.');
+  const play = body(state, 'if (cmd["play"].is<bool>())')
+    .replaceAll('bool ', 'const ').replaceAll('StreamConnectionState::', 'StreamConnectionState.')
+    .replace('streamUrl.length()', '!!streamUrl.length');
+  vm.runInContext('function finish(url,retries)' + finish + '\nfunction command(cmd){let changed=false;' + play + '}', c);
+  assert.equal(c.finish('old', 5),false);
+  assert.equal(c.playing,true);
+  assert.equal(c.dirty,0);
+  assert.equal(c.finish('current',5),true);
+  assert.equal(c.playing,false);
+  assert.equal(c.streamConnectionState,'failed');
+  assert.equal(c.streamConnectFailures,5);
+  assert.equal(c.finish('current',5),false);
+  assert.equal(c.clears,1);
+  assert.equal(c.dirty,1);
+  c.command({play:true});
+  assert.equal(c.playing,true);
+  assert.equal(c.streamConnectionState,'connecting');
+  assert.equal(c.streamConnectFailures,0);
+  c.command({play:false});
+  assert.equal(c.finish('current',5),false);
+  assert.equal(c.streamConnectionState,'idle');
+});
+
 test('slow connect cannot immediately retry or publish a connection for a cancelled station', () => {
   const connect = body(audio, 'bool AudioPlayer::connectToStream(');
   assert.ok(connect.indexOf('while (ArtworkHttp::backgroundNetworkActive())') < connect.indexOf('audio.connecttohost('));
   assert.match(connect, /~AudioConnectionScope\(\) \{ ArtworkHttp::releaseAudioConnection\(\); \}/);
   const after = connect.slice(connect.indexOf('bool ok = audio.connecttohost('));
   assert.ok(after.indexOf('lastRetryMs = millis();') < after.indexOf('if (ok)'));
-  assert.ok(after.indexOf('if (!networkStillRequested())') < after.indexOf('notifyAudioConnectResult(true)'));
+  assert.match(after, /if \(!networkStillRequested\(\)\) \{\s*SimpleRadioAudio::setHlsOwner\(false\);\s*audio\.stopSong\(\);[\s\S]*?return false;\s*\}\s*if \(ok\)/);
+  assert.doesNotMatch(after, /notifyAudioConnectResult\(true\)|StreamConnectionState::Connected/);
+  const service = body(audio, 'void AudioPlayer::service(');
+  assert.match(service, /const bool first = retry\.observe\(now, AudioMeter::instance\(\)\.decodedBlocks\.load\(\)\);/);
+  assert.match(service, /else if \(first\) \{\s*PlayerState::instance\(\)\.setStreamConnectionState\(StreamConnectionState::Connected, 0\);\s*ArtworkCache::instance\(\)\.notifyAudioConnectResult\(true\);/);
+  assert.match(service, /retry\.due\(millis\(\), lastRetryMs, config\.streamRetryMs\)/);
   assert.match(audio, /if \(!streamControlOperation && s\.playing &&/);
   const desired = body(audio, 'bool AudioPlayer::networkStillRequested(')
     .replace('PlayerState::instance().refreshPlaybackControls(controls);', 'refresh(controls);');

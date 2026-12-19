@@ -23,11 +23,11 @@ def read_versions(header):
             raise RuntimeError(f'Missing {name} in {header}')
         return match.group(1) if match.group(1) is not None else int(match.group(2))
 
-    versions = {name: macro(name) for name in ('APP_VERSION', 'WEB_UI_VERSION',
+    versions = {name: macro(name) for name in ('APP_VERSION',
                 'WEB_API_VERSION', 'WEB_UI_MIN_API_VERSION', 'WEB_UI_MAX_API_VERSION')}
-    for name in ('APP_VERSION', 'WEB_UI_VERSION'):
-        if not isinstance(versions[name], str) or not re.fullmatch(r'[A-Za-z0-9._+-]+', versions[name]):
-            raise RuntimeError(f'{name} must be a nonempty release version string')
+    version = versions['APP_VERSION']
+    if not isinstance(version, str) or not re.fullmatch(r'[A-Za-z0-9._+-]+', version):
+        raise RuntimeError('APP_VERSION must be a nonempty release version string')
     for name in ('WEB_API_VERSION', 'WEB_UI_MIN_API_VERSION', 'WEB_UI_MAX_API_VERSION'):
         if not isinstance(versions[name], int) or versions[name] < 1:
             raise RuntimeError(f'{name} must be a positive integer')
@@ -64,10 +64,11 @@ def generate_web_metadata(project_dir):
     versions = read_versions(project_dir / 'src/config/version.h')
     data_dir = project_dir / 'data'
     revision = asset_revision(data_dir)
-    query = '?v=' + quote(versions['WEB_UI_VERSION'], safe='._-') + '&amp;ui=' + revision
+    query = '?v=' + quote(versions['APP_VERSION'], safe='._-') + '&amp;ui=' + revision
     for path in sorted(data_dir.rglob('*.html')):
         write_if_changed(path, rewrite_asset_urls(path.read_text(encoding='utf-8'), query))
-    manifest = dict(schemaVersion=1, webuiVersion=versions['WEB_UI_VERSION'],
+    # Legacy firmware requires this key during staged OTA updates.
+    manifest = dict(schemaVersion=1, webuiVersion=versions['APP_VERSION'],
                     requiresFirmwareApi={'min': versions['WEB_UI_MIN_API_VERSION'],
                                          'max': versions['WEB_UI_MAX_API_VERSION']})
     write_if_changed(data_dir / 'build-info.json', json.dumps(manifest, indent=2) + '\n')

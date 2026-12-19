@@ -87,7 +87,9 @@ AlbumArtStore::Preparation AlbumArtStore::reserve(const String& key, uint16_t si
   const size_t pixelBytes = static_cast<size_t>(side) * side * sizeof(uint16_t);
   current.psramFree = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   current.psramLargest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  const bool psramReady = current.psramFree >= pixelBytes + AlbumArtPolicy::PSRAM_HEADROOM && current.psramLargest >= pixelBytes;
+  const size_t scratch = format == AlbumArtPolicy::Format::Jpeg ? AlbumArtPolicy::JPEG_WORKSPACE : 0;
+  const bool psramReady = current.psramFree >= pixelBytes + scratch + AlbumArtPolicy::PSRAM_HEADROOM &&
+                          current.psramLargest >= pixelBytes + scratch;
   if (psramReady) {
     next->pixels = static_cast<uint16_t*>(heap_caps_malloc(pixelBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   }

@@ -1,6 +1,7 @@
 #include "artwork_cache.h"
 #include "artwork_http.h"
 #include "artwork_release_rank.h"
+#include "artwork_shared_single.h"
 #include "album_art_store.h"
 #include "artwork_memory_gate.h"
 #include "artwork_revision.h"
@@ -2002,6 +2003,7 @@ static bool isCompilationArtist(String artist) {
 enum class AlbumArtworkKind { Album, Single, ArtistCollection, Unverified, Compilation, Soundtrack };
 
 static bool artworkMatchAllowsRelease(int quality, AlbumArtworkKind kind) {
+  if (!quality) return false; // A shared cover alone never identifies the recording.
   // Movie context is admitted only after the SAME collection ID confirms both
   // its soundtrack type and the title relationship. No generic VA fallback.
   if (quality == -2) return kind == AlbumArtworkKind::Soundtrack;
@@ -2138,6 +2140,7 @@ struct StoreArtworkAlbum {
   int quality;
   String releaseDate;
   AlbumArtworkKind kind = AlbumArtworkKind::Unverified;
+  bool sharedVersions = false;
 };
 
 static bool isStoreAlbumId(const String& id) {
@@ -2146,6 +2149,35 @@ static bool isStoreAlbumId(const String& id) {
     if (id[i] < '0' || id[i] > '9') return false;
   }
   return true;
+}
+
+// Only inspect results already in the document. Reuse an existing weak match
+// (Deezer) or submit one ID to the normal lookup if no track matched (iTunes).
+static void findSharedSingle(JsonArray tracks, bool itunes, const String& artist, const String& title,
+                             std::vector<StoreArtworkAlbum>& albums) {
+  for (const auto& album : albums) if (album.quality > 2 || album.quality < 0) return;
+  ArtworkSharedSingle::Evidence evidence;
+  for (JsonObject row : tracks) {
+    const char* owner = itunes ? (row["artistName"] | "") : (row["artist"]["name"] | "");
+    const char* release = itunes ? (row["collectionName"] | "") : (row["album"]["title"] | "");
+    if (!ArtworkSharedSingle::releaseMatches(artist.c_str(), title.c_str(), owner, release)) continue;
+    const char* track = itunes ? (row["trackName"] | "") : (row["title"] | "");
+    const uint64_t number = itunes ? row["collectionId"].as<uint64_t>() : row["album"]["id"].as<uint64_t>();
+    if (!evidence.observe(number, ArtworkSharedSingle::variant(title.c_str(), track))) continue;
+    const String id = itunes ? row["collectionId"].as<String>() : row["album"]["id"].as<String>();
+    if (!isStoreAlbumId(id)) continue;
+    if (albums.empty()) {
+      String cover = itunes ? (row["artworkUrl100"] | "") : (row["album"]["cover_medium"] | "");
+      if (!cover.length()) continue;
+      if (itunes) cover.replace("100x100bb", "250x250bb");
+      albums.push_back({id, release, cover, owner, 0, ""});
+    }
+    for (auto& album : albums) {
+      if (album.id != id) continue;
+      album.sharedVersions = true;
+      return;
+    }
+  }
 }
 
 // Bind detailed credits to the SAME track, album and primary artist IDs. A
@@ -2705,6 +2737,7 @@ std::vector<String> ArtworkCache::resolveAlbumArtworkUrls(const String& artist, 
                                 ? rejectionReason : "recording identity/credits not verified");
         }
       }
+      findSharedSingle(tracks, false, artist, lookupTitle, albums);
       doc.clear();
       rankStoreArtworkAlbums(albums);
       // Search results normally omit album.artist. Verify ownership once on
@@ -2730,6 +2763,11 @@ std::vector<String> ArtworkCache::resolveAlbumArtworkUrls(const String& artist, 
                                   &search.artistAliases);
           const String verifiedCover = doc["cover_medium"] | "";
           if (verifiedCover.length()) cover = verifiedCover;
+          if (album.sharedVersions && kind == AlbumArtworkKind::Single &&
+              ArtworkSharedSingle::releaseMatches(artist.c_str(), lookupTitle.c_str(), albumArtist.c_str(), doc["title"] | "")) {
+            addUniqueArtworkCandidate(fallbacks.sharedSingles, cover);
+            albumArtTrace("Deezer verified shared single/EP: %s", albumTitle.c_str());
+          }
           albumArtTrace("Deezer album owner: %s - %s", albumArtist.c_str(), albumTitle.c_str());
         }
         doc.clear();
@@ -2804,6 +2842,7 @@ std::vector<String> ArtworkCache::resolveAlbumArtworkUrls(const String& artist, 
                         foundTitle.c_str(), albumTitle.c_str());
         }
       }
+      findSharedSingle(results, true, artist, lookupTitle, albums);
       doc.clear();
       rankStoreArtworkAlbums(albums);
       // A single batched lookup provides the real album artists. A missing
@@ -2836,6 +2875,11 @@ std::vector<String> ArtworkCache::resolveAlbumArtworkUrls(const String& artist, 
                                            &search.artistAliases);
             if (album.quality == -2 && soundtrackReleaseMatches(lookupTitle, albumTitle, genre, true))
               album.kind = AlbumArtworkKind::Soundtrack;
+            if (album.sharedVersions && album.kind == AlbumArtworkKind::Single &&
+                ArtworkSharedSingle::releaseMatches(artist.c_str(), lookupTitle.c_str(), albumArtist.c_str(), result["collectionName"] | "")) {
+              addUniqueArtworkCandidate(fallbacks.sharedSingles, album.cover);
+              albumArtTrace("iTunes verified shared single/EP: %s", albumTitle.c_str());
+            }
             album.title = albumTitle;
             const String releaseDate = result["releaseDate"] | "";
             if (releaseDate.length()) album.releaseDate = releaseDate;
@@ -2879,7 +2923,7 @@ bool ArtworkCache::resolveAndDownloadAlbumArtwork(const String& artist, const St
   const size_t fallbackStart = retryStage + 1;
   const char* providerNames[] = { "MusicBrainz/CAA", "Last.fm", "iTunes", "Deezer",
                                 "MusicBrainz retry",
-                                "artist single/EP fallback", "artist collection fallback",
+                                "artist single/EP fallback", "shared single/EP fallback", "artist collection fallback",
                                 "unverified album fallback", "compilation fallback" };
   const size_t stageCount = sizeof(providerNames) / sizeof(providerNames[0]);
   for (size_t providerIndex = 0; providerIndex < stageCount; ++providerIndex) {
@@ -2889,8 +2933,9 @@ bool ArtworkCache::resolveAndDownloadAlbumArtwork(const String& artist, const St
     }
     // Reserve time to display an already known fallback rather than spending
     // the entire lookup budget on more metadata with nothing left to download.
-    const bool hasFallback = !fallbacks.singles.empty() || !fallbacks.artistCollections.empty() ||
-                             !fallbacks.unverified.empty() || !fallbacks.compilations.empty();
+    const bool hasFallback = !fallbacks.singles.empty() || !fallbacks.sharedSingles.empty() ||
+                             !fallbacks.artistCollections.empty() || !fallbacks.unverified.empty() ||
+                             !fallbacks.compilations.empty();
     if (providerIndex <= retryStage && !budget.canStartProvider(millis())) {
       albumArtTrace(hasFallback ? "metadata budget reached; reserving 12s for known artwork"
                                 : "metadata budget reached; no verified artwork available");
@@ -2912,7 +2957,7 @@ bool ArtworkCache::resolveAndDownloadAlbumArtwork(const String& artist, const St
       candidates = resolveAlbumArtworkUrls(artist, title, AlbumArtworkProvider::MusicBrainz,
                                            providerDeadlineMs, fallbacks, search);
     } else {
-      const std::vector<String>* fallbackStages[] = {&fallbacks.singles, &fallbacks.artistCollections,
+      const std::vector<String>* fallbackStages[] = {&fallbacks.singles, &fallbacks.sharedSingles, &fallbacks.artistCollections,
                                                     &fallbacks.unverified, &fallbacks.compilations};
       candidates = *fallbackStages[providerIndex - fallbackStart];
       if (candidates.size() > 2) candidates.resize(2);
@@ -2921,13 +2966,14 @@ bool ArtworkCache::resolveAndDownloadAlbumArtwork(const String& artist, const St
                   static_cast<unsigned>(candidates.size()),
                   static_cast<unsigned long>(millis() - providerStartedMs));
     if (providerIndex <= retryStage &&
-        (!fallbacks.singles.empty() || !fallbacks.artistCollections.empty() ||
+        (!fallbacks.singles.empty() || !fallbacks.sharedSingles.empty() || !fallbacks.artistCollections.empty() ||
          !fallbacks.unverified.empty() || !fallbacks.compilations.empty())) {
-      albumArtTrace("fallback images retained: single/EP=%u, artist-collection=%u, unverified=%u, compilation=%u",
+      albumArtTrace("fallback images retained: single/EP=%u, artist-collection=%u, unverified=%u, compilation=%u, shared=%u",
                     static_cast<unsigned>(fallbacks.singles.size()),
                     static_cast<unsigned>(fallbacks.artistCollections.size()),
                     static_cast<unsigned>(fallbacks.unverified.size()),
-                    static_cast<unsigned>(fallbacks.compilations.size()));
+                    static_cast<unsigned>(fallbacks.compilations.size()),
+                    static_cast<unsigned>(fallbacks.sharedSingles.size()));
     }
     for (const String& candidate : candidates) {
       if (!budget.imageRemaining(millis())) {
@@ -5377,13 +5423,14 @@ bool ArtworkCache::download(const String& url, String& outPath, uint32_t budgetM
 
     noteDownloadStatus(String("start ") + fetchUrl);
 
-    PlayerStateSnapshot downloadState = PlayerState::instance().snapshot();
+    // Drop the snapshot's strings before opening the connection or decoding.
+    const bool wasPlaying = PlayerState::instance().snapshot().playing;
     ArtworkHttp::Options options;
     options.deadlineMs = requestDeadlineMs ? requestDeadlineMs : deadlineMs;
     options.allowHttps = allowSecureFallback;
     options.cancelled = [&]() {
       return idlePrewarmCancellationRequested() || !albumSearchStillCurrent() ||
-             (downloadState.playing && !audioConnectionReady);
+             (wasPlaying && !audioConnectionReady);
     };
     ArtworkHttp::Response response;
     const unsigned long networkStartedMs = millis();

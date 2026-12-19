@@ -21,7 +21,7 @@ from language_packs import language_packs
 
 ROOT = Path(__file__).resolve().parents[1] / 'data'
 VERSIONS = read_versions(ROOT.parent / 'src/config/version.h')
-WEB_BUILD = json.loads((ROOT / 'build-info.json').read_text(encoding='utf-8'))
+
 LANGUAGES = language_packs(ROOT.parent)
 LOCK = threading.Lock()
 REQUESTS = []
@@ -30,7 +30,7 @@ SETUP_NETWORKS = [
     dict(ssid='Vendéghálózat', rssi=-69, open=True), dict(ssid='Műhely', rssi=-78, open=False)]
 SETUP = dict(state='idle', ready_at=0, outcome='idle', finished=False)
 DEFAULT_HOSTNAME = 'simpleradio-a01234'
-NETWORK_NAME = dict(hostname=DEFAULT_HOSTNAME, defaultHostname=DEFAULT_HOSTNAME, mdnsReady=True)
+NETWORK_NAME = dict(hostname=DEFAULT_HOSTNAME, defaultHostname=DEFAULT_HOSTNAME, mdnsReady=True, probeId='d3a01234')
 
 def valid_hostname(name):
     return name == '' or re.fullmatch(r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,29}[a-zA-Z0-9])?', name) is not None
@@ -83,7 +83,7 @@ def status():
         artworkCacheBytes=363000,artworkCacheLimitBytes=5500000,artworkCacheTargetBytes=5000000),
         system=dict(version=VERSIONS['APP_VERSION'],chipModel='ESP32-S3',cpuMhz=240,uptimeMs=180000,
         resetReasonText='USB',flashSize=16777216,sdk='v5.5.5'),
-        webui=dict(version=WEB_BUILD['webuiVersion'],manifestPresent=True,manifestValid=True,compatible=True))
+        webui=dict(version=VERSIONS['APP_VERSION'],manifestPresent=True,manifestValid=True,compatible=True))
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
@@ -115,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
                 if body['state']=='connected': body.update(ip='127.0.0.1', id='d3a01234', ssid=SETUP['ssid'])
             return self.reply(body)
         if path == '/setup/ready.gif':
-            if not SETUP['finished'] or time.monotonic()<SETUP['ready_at'] or parse_qs(url.query).get('id')!=['d3a01234']:
+            if (SETUP['state'] != 'idle' and not SETUP['finished']) or time.monotonic()<SETUP['ready_at'] or parse_qs(url.query).get('id')!=[NETWORK_NAME['probeId']]:
                 return self.reply({}, code=404)
             return self.reply(base64.b64decode('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkQBADs='),'image/gif')
         if path=='/ws': return self.websocket()
@@ -144,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
             if name is None or not valid_hostname(name): return self.reply({},code=400)
             with LOCK:
                 NETWORK_NAME['hostname']=name.lower() or DEFAULT_HOSTNAME
-                return self.reply(NETWORK_NAME)
+                return self.reply(dict(ip='127.0.0.1', **NETWORK_NAME))
         if path=='/save':
             submitted=parse_qs(body.decode(),keep_blank_values=True)
             network=next((n for n in SETUP_NETWORKS if n['ssid']==submitted.get('ssid',[''])[0]),None)

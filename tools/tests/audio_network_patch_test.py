@@ -13,16 +13,20 @@ class AudioNetworkPatchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         source = (ROOT / '.pio/libdeps/esp32-s3-devkitc1-n16r8/ESP32-audioI2S/src/Audio.cpp').read_text(encoding='utf-8')
-        for _, (_, (old, new)) in module.PATCHES.items():
-            source = source.replace(new, old)
+        for _, _, blocks in module.reviewed_blocks():
+            for old, new in reversed(blocks):
+                source = source.replace(new, old)
         cls.original = source.replace(module.INCLUDE, '')
 
     def test_only_reviewed_blocks_change(self):
         result = module.patch_source(self.original)
-        for _, (_, (old, new)) in module.PATCHES.items():
-            self.assertIn(new, result)
-        for _, (_, (old, new)) in module.PATCHES.items():
-            result = result.replace(new, old)
+        for _, _, blocks in module.reviewed_blocks():
+            for old, new in blocks:
+                self.assertIn(new, result)
+        self.assertNotIn("connecttohost(m_lastHost", result)
+        for _, _, blocks in module.reviewed_blocks():
+            for old, new in reversed(blocks):
+                result = result.replace(new, old)
         self.assertEqual(result.replace(module.INCLUDE, ''), self.original)
 
     def test_repeated_build_and_crlf_are_idempotent(self):

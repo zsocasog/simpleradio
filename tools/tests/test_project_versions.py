@@ -1,4 +1,4 @@
-"""Version generation preserves separate firmware and installed WebUI identities."""
+"""Version generation uses one release for the firmware and web interface."""
 import json
 import sys
 import tempfile
@@ -20,7 +20,7 @@ class ProjectVersionsTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         (self.root / 'src/config').mkdir(parents=True)
         self.header = self.root / 'src/config/version.h'
-        self.header.write_text('#define APP_VERSION "2.3.4"\n#define WEB_UI_VERSION "5.6.7"\n'
+        self.header.write_text('#define APP_VERSION "2.3.4"\n'
                                '#define WEB_API_VERSION 2\n#define WEB_UI_MIN_API_VERSION 1\n'
                                '#define WEB_UI_MAX_API_VERSION 2\n', encoding='utf-8')
         self.data = self.root / 'data'
@@ -34,15 +34,15 @@ class ProjectVersionsTest(unittest.TestCase):
         (self.root / 'README.md').write_text('> Current version: **old** · Radio\nHistory: 0.8.24\n', encoding='utf-8')
         (self.root / 'README.hu.md').write_text('> Jelenlegi verzió: **régi** · Rádió\nElőzmény: 0.8.24\n', encoding='utf-8')
 
-    def test_independent_versions_and_all_local_asset_links(self):
+    def test_single_version_and_all_local_asset_links(self):
         versions, revision = generate_web_metadata(self.root)
         manifest = json.loads((self.data / 'build-info.json').read_text(encoding='utf-8'))
         self.assertEqual(versions['APP_VERSION'], '2.3.4')
-        self.assertEqual(manifest['webuiVersion'], '5.6.7')
+        self.assertEqual(manifest['webuiVersion'], versions['APP_VERSION'])
         self.assertEqual(manifest['requiresFirmwareApi'], {'min': 1, 'max': 2})
         for name in ('index.html', 'wifi.html'):
-            self.assertIn('?v=5.6.7&amp;ui=' + revision, (self.data / name).read_text(encoding='utf-8'))
-            self.assertNotIn('?v=2.3.4', (self.data / name).read_text(encoding='utf-8'))
+            self.assertIn('?v=2.3.4&amp;ui=' + revision, (self.data / name).read_text(encoding='utf-8'))
+            self.assertNotIn('?v=5.6.7', (self.data / name).read_text(encoding='utf-8'))
         self.assertIn('https://example.org/help.js?v=1', (self.data / 'index.html').read_text(encoding='utf-8'))
         self.assertEqual((self.root / 'README.md').read_text(encoding='utf-8'),
                          '> Current version: **2.3.4** · Radio\nHistory: 0.8.24\n')
@@ -69,10 +69,10 @@ class ProjectVersionsTest(unittest.TestCase):
         self.assertNotEqual(second, third)
         self.assertEqual(generate_web_metadata(self.root)[1], third)
 
-    def test_missing_webui_version_fails_before_output_changes(self):
-        self.header.write_text(self.header.read_text(encoding='utf-8').replace('#define WEB_UI_VERSION "5.6.7"\n', ''), encoding='utf-8')
+    def test_missing_app_version_fails_before_output_changes(self):
+        self.header.write_text(self.header.read_text(encoding='utf-8').replace('#define APP_VERSION "2.3.4"\n', ''), encoding='utf-8')
         before = (self.data / 'index.html').read_bytes()
-        with self.assertRaisesRegex(RuntimeError, 'Missing WEB_UI_VERSION'):
+        with self.assertRaisesRegex(RuntimeError, 'Missing APP_VERSION'):
             generate_web_metadata(self.root)
         self.assertEqual((self.data / 'index.html').read_bytes(), before)
         self.assertFalse((self.data / 'build-info.json').exists())

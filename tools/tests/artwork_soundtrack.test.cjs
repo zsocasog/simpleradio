@@ -57,6 +57,7 @@ test('only the verified soundtrack release kind can finish a movie-context match
 });
 test('production collection verification binds the same ID and requires release relationship AND soundtrack metadata',()=>{
   const code=block('for (JsonObject result : lookupResults)')
+    .replace(/ArtworkSharedSingle::/g,'ArtworkSharedSingle.')
     .replace(/result\["(\w+)"\]\.as<String>\(\)/g,'String(result["$1"] ?? "")')
     .replace(/result\["(\w+)"\] \| ""/g,'(result["$1"] ?? "")')
     .replace('result["collectionName"] | album.title','(result["collectionName"] ?? album.title)')

@@ -472,10 +472,14 @@ void AudioPlayer::startTask() {
   }
 }
 
-uint32_t AudioPlayer::retryDelayMs(const AppConfig& config) const {
-  uint32_t base = max<uint32_t>(config.streamRetryMs, 1000);
-  uint32_t multiplier = min<uint32_t>(static_cast<uint32_t>(connectFailureCount) + 1, 8);
-  return min<uint32_t>(base * multiplier, 60000);
+void AudioPlayer::streamFailed() {
+  SimpleRadioAudio::setHlsOwner(false);
+  audio.stopSong();
+  ArtworkCache::instance().notifyAudioConnectResult(false);
+  AudioSpectrum::instance().setEnabled(false, 0);
+  resetQueuedAudioEventCache();
+  retry.failed();
+  lastRetryMs = millis();
 }
 
 bool AudioPlayer::networkStillRequested() {
@@ -487,10 +491,12 @@ bool AudioPlayer::connectToStream(const String& url) {
   if (!url.length()) return false;
 
   if (!WiFi.isConnected()) {
-    PlayerState::instance().setStreamConnectionState(StreamConnectionState::WaitingForNetwork, connectFailureCount);
+    PlayerState::instance().setStreamConnectionState(StreamConnectionState::WaitingForNetwork, retry.attempts);
     return false;
   }
 
+  SimpleRadioAudio::restartRequested.store(false);
+  retry.begin(millis(), AudioMeter::instance().decodedBlocks.load());
   // Stop admitting new web payloads before audio setup borrows internal RAM.
   // ACKs still drain; never wait indefinitely for a slow browser. The window
   // expires by itself, so a dead station leaves controls available.
@@ -500,7 +506,7 @@ bool AudioPlayer::connectToStream(const String& url) {
          millis() - drainStarted < 250U) vTaskDelay(1);
 
   ArtworkCache::instance().notifyAudioConnectStarting();
-  PlayerState::instance().setStreamConnectionState(StreamConnectionState::Connecting, connectFailureCount);
+  PlayerState::instance().setStreamConnectionState(StreamConnectionState::Connecting, retry.attempts);
   ArtworkCache::instance().cancelIdlePrewarm();
   struct AudioConnectionScope {
     AudioConnectionScope() { ArtworkHttp::reserveAudioConnection(); }
@@ -513,8 +519,7 @@ bool AudioPlayer::connectToStream(const String& url) {
   while (ArtworkHttp::backgroundNetworkActive()) {
     if (!networkStillRequested()) return false;
     if (millis() - handoverStarted >= 13000) {
-      lastRetryMs = millis();
-      PlayerState::instance().setStreamConnectionState(StreamConnectionState::RetryWaiting, connectFailureCount);
+      streamFailed();
       Serial.println("[audio] background network still closing; connection deferred");
       return false;
     }
@@ -523,6 +528,7 @@ bool AudioPlayer::connectToStream(const String& url) {
   if (!networkStillRequested()) return false;
   resetQueuedAudioEventCache();
   updateCodecFromText(PlayerState::instance(), url.c_str());
+  SimpleRadioAudio::setHlsOwner(containsIgnoreCase(url.c_str(), ".m3u8"));
   uint32_t startMs = millis();
   bool ok = audio.connecttohost(url.c_str());
   uint32_t durationMs = millis() - startMs;
@@ -530,6 +536,7 @@ bool AudioPlayer::connectToStream(const String& url) {
   // must never immediately consume another full connection timeout.
   lastRetryMs = millis();
   if (!networkStillRequested()) {
+    SimpleRadioAudio::setHlsOwner(false);
     audio.stopSong();
     ArtworkCache::instance().notifyAudioConnectResult(false);
     resetQueuedAudioEventCache();
@@ -537,20 +544,14 @@ bool AudioPlayer::connectToStream(const String& url) {
   }
 
   if (ok) {
-    connectFailureCount = 0;
-    PlayerState::instance().setStreamConnectionState(StreamConnectionState::Connected, 0);
-    ArtworkCache::instance().notifyAudioConnectResult(true);
-    Serial.printf("[audio] connect ok %lu ms: %s\n",
-                  static_cast<unsigned long>(durationMs),
-                  url.c_str());
+    // The response can still be an error page or an undecodable playlist.
+    retry.lastProgress = lastRetryMs;
+    Serial.printf("[audio] transport open %lu ms, retry=%u/%u\n",
+                  static_cast<unsigned long>(durationMs), retry.attempts, StreamRetry::LIMIT);
   } else {
-    ArtworkCache::instance().notifyAudioConnectResult(false);
-    if (connectFailureCount < 10) ++connectFailureCount;
-    PlayerState::instance().setStreamConnectionState(StreamConnectionState::RetryWaiting, connectFailureCount);
-    Serial.printf("[audio] connect failed %lu ms, failures=%u: %s\n",
-                  static_cast<unsigned long>(durationMs),
-                  static_cast<unsigned>(connectFailureCount),
-                  url.c_str());
+    streamFailed();
+    Serial.printf("[audio] connect failed %lu ms, retry=%u/%u\n",
+                  static_cast<unsigned long>(durationMs), retry.attempts, StreamRetry::LIMIT);
   }
 
   return ok;
@@ -584,19 +585,15 @@ void AudioPlayer::service() {
   if (wifiConnected != lastWifiConnected) {
     lastWifiConnected = wifiConnected;
     if (!wifiConnected && s.playing) {
-      ArtworkCache::instance().notifyAudioConnectResult(false);
-      AudioSpectrum::instance().setEnabled(false, 0);
-      audio.stopSong();
-      lastRetryMs = millis();
-      PlayerState::instance().setStreamConnectionState(StreamConnectionState::WaitingForNetwork, connectFailureCount);
-    } else if (wifiConnected && s.playing && !audio.isRunning()) {
-      lastRetryMs = millis() - retryDelayMs(config);
+      if (retry.started) streamFailed();
+      PlayerState::instance().setStreamConnectionState(StreamConnectionState::WaitingForNetwork, retry.attempts);
     }
   }
 
   if (s.playing != lastPlaying) {
     AudioSpectrum::instance().setEnabled(false, 0);
     lastPlaying = s.playing;
+    retry = {};
     audioLoopStallCount = 0;
     if (s.playing && s.streamUrl.length()) {
       ArtworkCache::instance().cancelIdlePrewarm();
@@ -606,16 +603,16 @@ void AudioPlayer::service() {
       if (wifiConnected) {
         connectToStream(lastStreamUrl);
       } else {
-        PlayerState::instance().setStreamConnectionState(StreamConnectionState::WaitingForNetwork, connectFailureCount);
+        PlayerState::instance().setStreamConnectionState(StreamConnectionState::WaitingForNetwork, retry.attempts);
       }
     } else {
       streamControlOperation = true;
+      SimpleRadioAudio::setHlsOwner(false);
       ArtworkCache::instance().notifyAudioConnectResult(false);
       audio.stopSong();
       resetQueuedAudioEventCache();
       lastStreamUrl = "";
       lastCodecName[0] = '\0';
-      connectFailureCount = 0;
       PlayerState::instance().setStreamConnectionState(StreamConnectionState::Idle, 0);
       audioLoopStallCount = 0;
       delay(50);
@@ -629,6 +626,7 @@ void AudioPlayer::service() {
     audio.stopSong();
     delay(50);
     lastStreamUrl = s.streamUrl;
+    retry = {};
     lastCodecName[0] = '\0';
     audioLoopStallCount = 0;
     lastRetryMs = millis();
@@ -636,33 +634,44 @@ void AudioPlayer::service() {
     if (wifiConnected) {
       connectToStream(lastStreamUrl);
     } else {
-      PlayerState::instance().setStreamConnectionState(StreamConnectionState::WaitingForNetwork, connectFailureCount);
+      PlayerState::instance().setStreamConnectionState(StreamConnectionState::WaitingForNetwork, retry.attempts);
     }
   }
 
   applyProcessingSettings(config, s);
   applyVolumeCurve(config.volumeCurve);
 
-  if (!streamControlOperation && s.playing &&
-      s.streamUrl.length() &&
-      lastStreamUrl == s.streamUrl &&
-      !audio.isRunning()) {
-    if (!wifiConnected) {
-      PlayerState::instance().setStreamConnectionState(StreamConnectionState::WaitingForNetwork, connectFailureCount);
-    } else if (!config.streamRetryEnabled) {
-      PlayerState::instance().setStreamConnectionState(StreamConnectionState::Failed, connectFailureCount);
-    } else {
-      PlayerState::instance().setStreamConnectionState(StreamConnectionState::RetryWaiting, connectFailureCount);
-      unsigned long now = millis();
-      if (now - lastRetryMs >= retryDelayMs(config)) {
-        ArtworkCache::instance().notifyAudioConnectResult(false);
-        lastRetryMs = now;
-        streamControlOperation = true;
-        audio.stopSong();
-        delay(20);
-        audioLoopStallCount = 0;
-        connectToStream(lastStreamUrl);
+  if (!streamControlOperation && s.playing && s.streamUrl.length() && lastStreamUrl == s.streamUrl) {
+    if (!wifiConnected) return; // A missing network consumes no retry slots.
+    const uint32_t now = millis();
+    if (retry.started) {
+      const bool first = retry.observe(now, AudioMeter::instance().decodedBlocks.load());
+      if (!audio.isRunning() || SimpleRadioAudio::restartRequested.exchange(false) || retry.stalled(now)) {
+        streamFailed();
+      } else if (first) {
+        PlayerState::instance().setStreamConnectionState(StreamConnectionState::Connected, 0);
+        ArtworkCache::instance().notifyAudioConnectResult(true);
+        Serial.println("[audio] decoded PCM ready");
       }
+    }
+    if (retry.exhausted(config.streamRetryEnabled)) {
+      if (PlayerState::instance().finishFailedStream(lastStreamUrl, retry.attempts)) {
+        Serial.printf("[audio] stream stopped after %u retries\n", retry.attempts);
+        lastPlaying = false;
+        lastStreamUrl = "";
+        lastCodecName[0] = '\0';
+        retry = {};
+      }
+      return;
+    }
+    if (retry.pending) {
+      PlayerState::instance().setStreamConnectionState(StreamConnectionState::RetryWaiting, retry.attempts + 1);
+      if (!retry.due(millis(), lastRetryMs, config.streamRetryMs)) return;
+    }
+    if (!retry.started) {
+      streamControlOperation = true;
+      audioLoopStallCount = 0;
+      connectToStream(lastStreamUrl);
     }
   }
 
@@ -686,14 +695,14 @@ void AudioPlayer::service() {
   RuntimeProbe::pump(audioLoopDurationUs, audio.inBufferFilled(), audio.getInBufferSize(), audio.isRunning());
   RuntimeProbe::setPumpStage(4);
 #endif
-  if (s.playing && !streamControlOperation && audioLoopDurationUs > AUDIO_LOOP_STALL_ABORT_US) {
+  if (s.playing && retry.started && !streamControlOperation && audioLoopDurationUs > AUDIO_LOOP_STALL_ABORT_US) {
     if (audioLoopStallCount < AUDIO_LOOP_STALL_ABORT_COUNT) ++audioLoopStallCount;
     Serial.printf("[audio] loop stall %lu ms (%u/%u)\n",
                   static_cast<unsigned long>(audioLoopDurationUs / 1000),
                   static_cast<unsigned>(audioLoopStallCount),
                   static_cast<unsigned>(AUDIO_LOOP_STALL_ABORT_COUNT));
     if (audioLoopStallCount >= AUDIO_LOOP_STALL_ABORT_COUNT) {
-      abortStalledPlayback(audioLoopDurationUs);
+      streamFailed();
       AudioMeter::instance().update(0, false);
     }
   } else {
@@ -768,20 +777,3 @@ void AudioPlayer::processAudioEvents(uint8_t maxEvents) {
   }
   flushTrackMetadata(state);
 }
-
-void AudioPlayer::abortStalledPlayback(uint32_t durationUs) {
-  uint32_t durationMs = durationUs / 1000;
-  Serial.printf("[audio] loop stall %lu ms, stopping stream\n", static_cast<unsigned long>(durationMs));
-  audio.stopSong();
-  lastPlaying = false;
-  lastStreamUrl = "";
-  lastCodecName[0] = '\0';
-  lastRetryMs = millis();
-
-  JsonDocument cmd;
-  cmd["play"] = false;
-  PlayerState::instance().applyCommand(cmd);
-}
-
-
-

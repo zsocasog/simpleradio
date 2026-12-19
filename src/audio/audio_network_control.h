@@ -1,13 +1,19 @@
 #pragma once
 #include <Arduino.h>
+#include <atomic>
+#include "hls_flac.h"
 
-// Used only by the stream connection/header path, never by the decoder or PCM
-// callback. The application remains the sole owner of the Audio instance.
+// The pump owns the Audio instance. Decoder errors can signal it asynchronously.
 namespace SimpleRadioAudio {
+void setHlsOwner(bool enabled);
+void selectFlacSocket(uint16_t local, uint16_t remote);
 using ContinueNetwork = bool (*)(void*);
 inline ContinueNetwork continueNetwork = nullptr;
 inline void* networkOwner = nullptr;
 inline uint32_t lastNetworkYieldMs = 0;
+// Decoder errors must return to the pump instead of connecting from the
+// decoder task while its audio lock is held.
+inline std::atomic<bool> restartRequested{false};
 
 inline bool serviceNetwork(bool forceCheck = false) {
   const uint32_t now = millis();

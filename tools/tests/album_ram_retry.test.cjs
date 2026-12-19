@@ -38,11 +38,11 @@ let loop = block(prepare, prepare.lastIndexOf('{', phase))
   .replace('static_cast<TickType_t>(1)', '1').replace(/const uint32_t /g, 'const ');
 
 function harness({ start = 100, deadline = 0, freeAt = 200, cancelAt = Infinity, failure = 'InternalLow', format = 1,
-  largest = 7668, stationUntil = null } = {}) {
+  largest = 7668, stationUntil = null, available = 22000, length = 24306 } = {}) {
   const gate = new Gate(), lease = createAlbumLease(gate), attempts = [], sleeps = [], logs = [];
   if (stationUntil !== null) gate.beginStationSave();
-  const image = { bytes: Buffer.alloc(24306, 7) };
-  const c = vm.createContext({ now: start, deadlineMs: deadline, frame: null, data: image, length: 24306,
+  const image = { bytes: Buffer.alloc(length, 7) };
+  const c = vm.createContext({ now: start, deadlineMs: deadline, frame: null, data: image, length,
     reserveAttempted: false, waitedForMemory: false, reserveStatus: { failure: null },
     memoryLease: lease, Failure: { InternalLow: 'InternalLow', SlotsBusy: 'SlotsBusy' },
     policy: policies, min: Math.min, max: Math.max, pdMS_TO_TICKS: value => value,
@@ -51,7 +51,7 @@ function harness({ start = 100, deadline = 0, freeAt = 200, cancelAt = Infinity,
     failureName: value => value,
     albumArtTrace: (...args) => logs.push(args),
     reserve: () => {
-      const bytes = c.now >= freeAt ? 30000 : 22988;
+      const bytes = c.now >= freeAt ? 30000 : available;
       attempts.push({ now: c.now, bytes, image: c.data });
       if (failure === 'SlotsBusy' && c.now < freeAt) c.reserveStatus.failure = failure;
       else if (failure !== 'InternalLow' && failure !== 'SlotsBusy') c.reserveStatus.failure = failure;
@@ -68,15 +68,27 @@ function harness({ start = 100, deadline = 0, freeAt = 200, cancelAt = Infinity,
     run() { try { vm.runInContext(loop, c); } finally { lease.dispose(); } } };
 }
 
-test('the Nickelback memory snapshot recovers using the already downloaded 24306 bytes', () => {
+test('FLAC memory snapshots admit the downloaded JPEG immediately without a retry or copy', () => {
+  for (const [available, largest, length] of [[24160,12788,24859],[23532,12788,20927],[22988,7668,24306]]) {
+    const h = harness({ freeAt:Infinity, available, largest, length });
+    h.run();
+    assert.ok(h.c.frame);
+    assert.equal(h.attempts.length, 1);
+    assert.equal(h.attempts[0].image, h.image);
+    assert.equal(h.c.data.bytes.length, length);
+    assert.deepEqual(h.sleeps, []);
+  }
+});
+
+test('temporary memory pressure recovers using the already downloaded 24306 bytes', () => {
   const h = harness(); h.run(); assert.ok(h.c.frame); assert.ok(h.attempts.length > 1);
-  assert.equal(h.attempts[0].bytes, 22988); assert.equal(h.c.now, 200);
+  assert.equal(h.attempts[0].bytes, 22000); assert.equal(h.c.now, 200);
   for (const attempt of h.attempts) assert.equal(attempt.image, h.image);
   assert.equal(h.c.data, h.image); assert.equal(h.logs.length, 2);
   assert.match(h.logs[0][0], /RAM wait/); assert.match(h.logs[1][0], /RAM recovered/);
 });
 
-test('steady low memory keeps the original 24 KiB guard and stops waiting after 1500 ms', () => {
+test('steady low memory keeps the internal reserve and stops waiting after 1500 ms', () => {
   const h = harness({freeAt:Infinity}); h.run(); assert.equal(h.c.frame, null);
   assert.equal(h.c.now, 1600); assert.equal(h.sleeps.reduce((a,b)=>a+b,0),1500); assert.equal(h.logs.length,1);
   assert.equal(h.gate.beginStationSave(),true);
@@ -120,7 +132,8 @@ test('retry timing remains bounded through millis rollover and preserves PNG/con
   assert.equal(policies.ramRetryRemaining(0xfffffff0,0x20,0x30),16);
   const h = harness({start:0xffffff00,freeAt:Infinity}); h.run(); assert.equal(h.c.now,1244);
   assert.equal(h.sleeps.reduce((a,b)=>a+b,0),1500);
-  assert.equal(policies.internalReady(1,22988,7668),false);
+  assert.equal(policies.internalReady(1,22000,7668),false);
+  assert.equal(policies.internalReady(1,22988,7668),true);
   assert.equal(policies.internalReady(1,30000,3900),false);
   assert.equal(policies.internalReady(2,30000,8000),false);
 });

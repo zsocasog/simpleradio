@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 #include <ESPAsyncWebServer.h>
 #include <ESPmDNS.h>
+#include <mdns.h>
 #include <esp_mac.h>
 #include <LittleFS.h>
 #include <WiFi.h>
@@ -40,7 +41,8 @@ enum class PortalPhase { Off, Idle, Queued, Connecting, Connected, JoinFailed, S
 static std::atomic<PortalPhase> portalPhase{PortalPhase::Off};
 static std::atomic<uint32_t> portalAddress{0};
 static std::atomic<uint32_t> acknowledgedAddress{0};
-static String handoffId;
+// One public, per-boot identifier for both the setup handoff and name checks.
+static String probeId;
 static WifiCred pendingNetwork;
 static String pendingHostname;
 static const I18n::Pack* pendingLanguage = nullptr;
@@ -86,6 +88,7 @@ bool WifiManager::validHostname(const String& name) {
 }
 
 const char* WifiManager::defaultHostname() const { return automaticName; }
+const String& WifiManager::addressProbeId() const { return probeId; }
 bool WifiManager::discoveryReady() const { return mdnsStarted.load(); }
 
 String WifiManager::hostname() const {
@@ -102,7 +105,13 @@ static void rememberHostname(const String& name) {
   portEXIT_CRITICAL(&hostnameMux);
 }
 
+static void stopDiscovery() {
+  if (mdnsStarted.exchange(false)) MDNS.end();
+  lastMdnsAttempt = 0;
+}
+
 static void startDiscovery() {
+  if (!WiFi.isConnected() || !uint32_t(WiFi.localIP())) return;
   lastMdnsAttempt = millis();
   const String name = WifiManager::instance().hostname();
   mdnsStarted = MDNS.begin(name) && MDNS.addService("http", "tcp", 80);
@@ -113,7 +122,13 @@ bool WifiManager::saveHostname(const String& name) {
   if (!validHostname(name)) return false;
   String next = name.length() ? name : String(defaultHostname());
   next.toLowerCase();
-  if (next == hostname()) return true;
+  if (next == hostname()) {
+    // Saving the same name is a deliberate retry. Rejoin the multicast
+    // group without writing flash or reconnecting the Wi-Fi station.
+    stopDiscovery();
+    startDiscovery();
+    return true;
+  }
   JsonDocument stored, doc;
   if (readJsonWithBackup(WIFI_FILE, stored)) {
     JsonArrayConst networks = stored.is<JsonArray>() ? stored.as<JsonArrayConst>() : stored["networks"].as<JsonArrayConst>();
@@ -124,16 +139,23 @@ bool WifiManager::saveHostname(const String& name) {
   }
   doc["hostname"] = next;
   if (doc.overflowed() || !writeJsonAtomic(WIFI_FILE, doc)) return false;
+  const bool running = mdnsStarted.exchange(false);
   rememberHostname(next);
   WiFi.setHostname(next.c_str());
   WiFi.STA.setHostname(next.c_str()); // Advertise to DHCP at its next negotiation.
-  if (mdnsStarted) MDNS.end();
-  startDiscovery();
+  // Keep the existing multicast membership on rename. ESPmDNS has no
+  // rename wrapper, but the underlying responder can update its records.
+  if (running && WiFi.isConnected() && mdns_hostname_set(next.c_str()) == ESP_OK) {
+    mdnsStarted = true;
+  } else {
+    if (running) MDNS.end();
+    startDiscovery();
+  }
   return true;
 }
 
 bool WifiManager::matchesSetupHandoff(const String& id) const {
-  return handoffId.length() && id == handoffId;
+  return probeId.length() && id == probeId;
 }
 
 bool WifiManager::loadCredentials() {
@@ -184,7 +206,6 @@ void WifiManager::startConfigPortal() {
   delay(100);
   WiFi.setAutoReconnect(false);
   WiFi.mode(WIFI_AP_STA);
-  handoffId = String(esp_random(), HEX);
   portalPhase = PortalPhase::Idle;
   WiFi.softAP("ESP32-WebRadio");
 
@@ -271,7 +292,7 @@ void WifiManager::registerSetupRoutes(AsyncWebServer& wifiServer) {
         doc["state"] = "connected";
         doc["ip"] = IPAddress(portalAddress.load()).toString();
         doc["ssid"] = WiFi.SSID();
-        doc["id"] = handoffId;
+        doc["id"] = probeId;
         break;
       case PortalPhase::Queued:
       case PortalPhase::Connecting: doc["state"] = "connecting"; break;
@@ -312,6 +333,7 @@ void WifiManager::begin() {
   uint8_t mac[6] = {};
   esp_read_mac(mac, ESP_MAC_WIFI_STA);
   snprintf(automaticName, sizeof(automaticName), "simpleradio-%02x%02x%02x", mac[3], mac[4], mac[5]);
+  probeId = String(esp_random(), HEX);
   rememberHostname(automaticName);
   loadCredentials();
   WiFi.setHostname(hostname().c_str());
@@ -443,7 +465,7 @@ bool WifiManager::loop() {
 
   if (connected && !mdnsStarted && (!lastMdnsAttempt || millis() - lastMdnsAttempt >= 30000)) startDiscovery();
   if (!connected) {
-    if (mdnsStarted) { MDNS.end(); mdnsStarted = false; lastMdnsAttempt = 0; }
+    if (mdnsStarted) stopDiscovery();
     handleReconnect();
   }
   return changed;

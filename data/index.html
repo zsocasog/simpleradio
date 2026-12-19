@@ -4,9 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SimpleRadio</title>
-  <link rel="icon" type="image/svg+xml" sizes="any" href="favicon.svg?v=1.4.14&amp;ui=959b42c9f4e4">
-  <link rel="stylesheet" href="style.css?v=1.4.14&amp;ui=959b42c9f4e4">
-  <link rel="stylesheet" href="ui.css?v=1.4.14&amp;ui=959b42c9f4e4">
+  <link rel="icon" type="image/svg+xml" sizes="any" href="favicon.svg?v=1.4.14&amp;ui=ccdfd3ca51d3">
+  <link rel="stylesheet" href="style.css?v=1.4.14&amp;ui=ccdfd3ca51d3">
+  <link rel="stylesheet" href="ui.css?v=1.4.14&amp;ui=ccdfd3ca51d3">
 </head>
 <body>
   <div class="app-shell">
@@ -604,7 +604,11 @@
         </div>
         <section class="network-name" id="networkName" hidden>
           <div class="network-name-summary">
-            <div><h3 data-i18n="wifi.hostname">Hálózati név</h3><a id="networkNameLink"></a></div>
+            <div>
+              <h3 data-i18n="wifi.hostname">Hálózati név</h3>
+              <div class="network-addresses"><a id="networkNameLink"></a><a id="networkIpLink" hidden></a></div>
+              <small id="networkNameNote" role="status"></small>
+            </div>
             <button type="button" id="editHostname" class="quiet-button" aria-expanded="false" aria-controls="hostnameForm" data-i18n="ui.modify">Módosítás</button>
           </div>
           <form id="hostnameForm" hidden>
@@ -661,7 +665,7 @@
                 </div>
                 <a class="status-about-link" href="https://github.com/zsocasog/simpleradio" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
               </div>
-              <small id="statusAboutVersion">Firmware - · WebUI -</small>
+              <small id="statusAboutVersion">SimpleRadio v-</small>
             </div>
           </div>
         </article>
@@ -694,8 +698,7 @@
               <small>Firmware és LittleFS/data feltöltés WiFi-n keresztül</small>
             </div>
             <span class="version-pills">
-              <span id="otaVersion" class="version-pill">FW v-</span>
-              <span id="otaWebUiVersion" class="version-pill">WebUI v-</span>
+              <span id="otaVersion" class="version-pill">SimpleRadio v-</span>
             </span>
           </header>
           <div id="otaCompatibility" class="ota-compatibility hidden"></div>
@@ -758,14 +761,14 @@
       <span id="footerVersion">v-</span>
     </footer>
   </div>
-  <script src="theme.js?v=1.4.14&amp;ui=959b42c9f4e4"></script>
-  <script src="i18n-catalog.js?v=1.4.14&amp;ui=959b42c9f4e4"></script>
-  <script src="i18n.js?v=1.4.14&amp;ui=959b42c9f4e4"></script>
-  <script src="ir-profiles.js?v=1.4.14&amp;ui=959b42c9f4e4"></script>
-  <script src="ir-editor.js?v=1.4.14&amp;ui=959b42c9f4e4"></script>
-  <script src="station-playlist.js?v=1.4.14&amp;ui=959b42c9f4e4"></script>
-  <script src="led-settings.js?v=1.4.14&amp;ui=959b42c9f4e4"></script>
-  <script src="ui.js?v=1.4.14&amp;ui=959b42c9f4e4"></script>
-  <script src="app.js?v=1.4.14&amp;ui=959b42c9f4e4"></script>
+  <script src="theme.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
+  <script src="i18n-catalog.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
+  <script src="i18n.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
+  <script src="ir-profiles.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
+  <script src="ir-editor.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
+  <script src="station-playlist.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
+  <script src="led-settings.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
+  <script src="ui.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
+  <script src="app.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
 </body>
 </html>

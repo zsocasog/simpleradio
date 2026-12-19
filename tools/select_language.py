@@ -49,6 +49,6 @@ print(f"SimpleRadio language: {lang} -> {TARGET_PATH.relative_to(PROJECT_DIR)}")
 
 versions, revision = generate_web_metadata(PROJECT_DIR)
 print(f"SimpleRadio WebUI manifest: {BUILD_INFO_PATH.relative_to(PROJECT_DIR)}")
-print(f"SimpleRadio versions: firmware={versions['APP_VERSION']}, WebUI={versions['WEB_UI_VERSION']}, assets={revision}")
+print(f"SimpleRadio {versions['APP_VERSION']}, assets={revision}")
 count, plain, compressed = prepare_web_assets(DATA_DIR)
 print(f"SimpleRadio WebUI precompressed on PC: {count} assets, {plain} -> {compressed} bytes")

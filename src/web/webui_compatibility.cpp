@@ -42,12 +42,10 @@ void refresh() {
     return;
   }
 
-  next.webuiVersion = doc["webuiVersion"].as<String>();
   next.minimumApiVersion = doc["requiresFirmwareApi"]["min"] | 0;
   next.maximumApiVersion = doc["requiresFirmwareApi"]["max"] | 0;
   const int schemaVersion = doc["schemaVersion"] | 0;
   next.manifestValid = schemaVersion == 1 &&
-                       next.webuiVersion.length() > 0 &&
                        next.minimumApiVersion > 0 &&
                        next.maximumApiVersion >= next.minimumApiVersion;
   if (!next.manifestValid) {
@@ -62,10 +60,9 @@ void refresh() {
   }
 
   currentInfo = next;
-  Serial.printf("[webui] firmware=%s api=%u, webui=%s api=%u..%u, compatible=%s\n",
+  Serial.printf("[webui] SimpleRadio=%s api=%u, required=%u..%u, compatible=%s\n",
                 APP_VERSION,
                 static_cast<unsigned>(WEB_API_VERSION),
-                currentInfo.webuiVersion.length() ? currentInfo.webuiVersion.c_str() : "unknown",
                 static_cast<unsigned>(currentInfo.minimumApiVersion),
                 static_cast<unsigned>(currentInfo.maximumApiVersion),
                 currentInfo.compatible ? "yes" : "no");

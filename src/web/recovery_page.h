@@ -19,7 +19,7 @@ static const char RECOVERY_PAGE[] PROGMEM = R"HTML(
     <p>A firmware és a WebUI/data nem kompatibilis. A normál kezelőfelület védelmi okból nem indult el.</p>
     <div class="versions">
       <div class="item"><small>Firmware</small><strong>__FW_VERSION__ (API __FW_API__)</strong></div>
-      <div class="item"><small>WebUI/data</small><strong>__UI_VERSION__ (API __UI_API__)</strong></div>
+      <div class="item"><small>WebUI/data</small><strong>API __UI_API__</strong></div>
     </div>
     <div class="reason">__REASON__</div>
     <label class="check"><input id="confirm" type="checkbox"> Megértettem / I understand</label>

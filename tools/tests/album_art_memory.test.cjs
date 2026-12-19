@@ -40,7 +40,8 @@ test("fixed two-slot pool cannot recycle published, preparing or leased frames",
 });
 
 test("memory allocation leaves headroom and never puts LCD pixels in internal RAM", () => {
-  assert.match(store, /pixelBytes \+ AlbumArtPolicy::PSRAM_HEADROOM/);
+  assert.match(store, /pixelBytes \+ scratch \+ AlbumArtPolicy::PSRAM_HEADROOM/);
+  assert.match(store, /Format::Jpeg \? AlbumArtPolicy::JPEG_WORKSPACE : 0/);
   assert.match(store, /AlbumArtPolicy::internalReady\(format, current.internalFree, current.internalLargest\)/);
   assert.match(store, /heap_caps_malloc\(pixelBytes, MALLOC_CAP_SPIRAM \| MALLOC_CAP_8BIT\)/);
   assert.doesNotMatch(store, /pixels.*\bmalloc\(/);

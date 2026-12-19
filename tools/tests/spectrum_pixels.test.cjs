@@ -42,6 +42,7 @@ class Canvas {
     if (this.record) this.events.push([x, y, color]);
   }
   drawFastHLine(x, y, w, color) { for (let i = 0; i < w; ++i) this.pixel(x + i, y, color); }
+  fillScreen(color) { this.fillRect(0, 0, this.width, this.height, color); }
   writeFastHLine(x, y, w) { this.drawFastHLine(x, y, w, this.color); }
   fillRect(x, y, w, h, color) { this.color = color; this.writeFillRect(x, y, w, h); }
   writeFillRect(x, y, w, h) {
@@ -155,11 +156,105 @@ test('all VU styles preserve the full draw at both edges, the stereo centre and 
   }
 });
 
-test('only changed columns use the same synchronous stack buffer for every meter style', () => {
+test('ordinary VU and other panels still buffer only the columns that change', () => {
   const draw = body(source, 'static void drawVuMeter(');
   assert.match(draw, /if \(renderedVuBars\[i\] == vuBars\[i\]\) continue;\s*drawMeterBarBuffered/);
   assert.doesNotMatch(draw, /restoreShrinkingVuBar/);
   const buffered = body(source, 'static void drawMeterBarBuffered(');
   assert.doesNotMatch(buffered, /createSprite|malloc|heap_caps|pushImageDMA|writePixelsDMA|restoreVuRect/);
   assert.match(buffered, /writePixels\(pixels, VU_BAR_W \* bufferH, false\)/);
+});
+
+// Use the real MSP4031 grid and execute the scanline renderer against a
+// deferred DMA reader. The reference paints the whole grid with the original
+// LovyanGFX rounded rectangles, without clipping those shapes to a scanline.
+function spectrumPanel(bg = 0, correct = c => c) {
+  const { context: p, lcd, layout } = renderer(480, 320, 0xfd20, bg);
+  const { context: original } = renderer(480, 320, 0xfd20, bg);
+  Object.assign(layout, { meterX: 51, meterW: 377, axisY: 278, barCount: 24, clearY: 242, clearH: 78 });
+  Object.assign(p, { abs: Math.abs, correct, vuBars: new Uint8Array(24) });
+  const code = body(source, 'static void drawSpectrumFrame(')
+    .replace('alignas(4) lgfx::swap565_t pixels[2][SCREEN_W + 2];',
+      'const pixels = [new Uint16Array(SCREEN_W+2), new Uint16Array(SCREEN_W+2)];')
+    .replace('lgfx::LGFX_Sprite rows[2];', 'const rows = [new Sprite(lcd), new Sprite(lcd)];')
+    .replace('auto& row', 'const row')
+    .replaceAll('Msp4031Color::correct', 'correct');
+  vm.runInContext('function frame(layout, full) ' + translate(code), p);
+  let pending, next, windows, writing;
+  lcd.startWrite = () => { writing = true; windows = 0; };
+  lcd.setSpectrumWindow = (y, h) => {
+    assert.ok(writing && !pending);
+    lcd.setAddrWindow(0, y, lcd.width, h);
+    next = y;
+    ++windows;
+  };
+  lcd.writePreparedDMA = (pixels, count) => {
+    assert.ok(writing && !pending);
+    assert.equal(count, lcd.width);
+    pending = { pixels, snapshot: pixels.slice() };
+  };
+  lcd.waitDMA = () => {
+    if (!pending) return;
+    assert.deepEqual(pending.pixels, pending.snapshot, 'row overwritten before DMA completed');
+    for (let x = 0; x < lcd.width; ++x) lcd.pixel(x, next, swap(pending.pixels[x]));
+    ++next;
+    pending = null;
+  };
+  lcd.endWrite = () => {
+    assert.equal(windows, 1);
+    assert.ok(!pending);
+    assert.equal(next, lcd.window.y + lcd.window.h);
+    writing = false;
+  };
+  function reference() {
+    original.drawPlayerSurfaceRegion(0, 0, lcd.width, lcd.height);
+    original.drawVuBaselineInLayout(layout, layout.meterX, layout.meterW);
+    for (let i = 0; i < layout.barCount; ++i) original.drawVuBarInLayout(layout, i, p.vuBars[i]);
+    return original.lcd.pixels.map(correct);
+  }
+  return { p, lcd, layout, reference };
+}
+
+test('a stripe survives column updates in the gaps, then disappears in one MSP4031 frame', () => {
+  const { p, lcd, layout, reference } = spectrumPanel();
+  p.vuBars.fill(21);
+  lcd.pixels.set(reference());
+  const row = (layout.axisY - 18) * lcd.width;
+  lcd.pixels.fill(0xfd20, row, row + lcd.width);
+  p.vuBars.fill(4);
+  for (let i = 0; i < layout.barCount; ++i) {
+    p.drawMeterBarBuffered(layout, i, 4, 21);
+    const x = p.vuBarXInLayout(layout, i);
+    assert.notEqual(lcd.pixels[row + x], 0xfd20);
+    assert.equal(lcd.pixels[row + x + layout.barWidth], 0xfd20);
+  }
+  // Only one band moves. All the other bands and gaps must also be correct.
+  p.vuBars[10] = 5;
+  p.frame(layout, false);
+  assert.deepEqual(lcd.window, { x: 0, y: 246, w: 480, h: 65 });
+  assert.deepEqual(lcd.pixels, reference());
+});
+
+test('MSP4031 scanlines preserve every bar height, the axis and gradient, with one color correction', () => {
+  // This mapping is intentionally non-idempotent so a second pass is visible.
+  for (const bg of [0, 0xffff]) {
+    const { p, lcd, layout, reference } = spectrumPanel(bg, c => c ^ 0x3926);
+    lcd.pixels.set(reference());
+    lcd.pixels.fill(0xaaaa, layout.clearY * lcd.width);
+    for (let frame = 0; frame <= layout.maxH; ++frame) {
+      for (let i = 0; i < layout.barCount; ++i) p.vuBars[i] = (frame + 7 * i) % (layout.maxH + 1);
+      p.frame(layout, frame === 0);
+      if (!frame) assert.deepEqual(lcd.window, { x: 0, y: layout.clearY, w: 480, h: layout.clearH });
+      const expected = reference();
+      const at = lcd.pixels.findIndex((v, i) => v !== expected[i]);
+      assert.equal(at, -1, [bg, frame, at % 480, Math.floor(at / 480)].join('/'));
+    }
+  }
+});
+
+test('only ST7796 spectrum uses a fresh window with no intermediate erase or timed sweep', () => {
+  const draw = body(source, 'static void drawVuMeter(');
+  assert.match(draw, /#if DISPLAY_DRIVER == DISPLAY_ST7796\s+if \(spectrum\) \{\s*if \(!forceFull && std::equal[^;]+return;\s*drawSpectrumFrame\(layout, forceFull\);\s*std::copy_n[^]*?rememberVuLayout\(layout\);[^]*?return;\s*\}\s*#endif/);
+  assert.match(source, /panel\.invalidateWindow\(\);\s*setAddrWindow\(0, top, width\(\), height\)/);
+  assert.doesNotMatch(body(source, 'static void drawSpectrumFrame('), /malloc|createSprite|lcd\.fill|millis\(|clearRenderedVuArea/);
 });

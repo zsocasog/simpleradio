@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 
 #include <Arduino.h>
 
@@ -11,6 +12,7 @@ struct AudioMeterSnapshot {
 
 class AudioMeter {
 public:
+  std::atomic<uint32_t> decodedBlocks{0};
   static AudioMeter& instance();
 
   void setEnabled(bool value);

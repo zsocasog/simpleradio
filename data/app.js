@@ -490,18 +490,6 @@ function formatDuration(ms) {
   return t("duration.minutes", "{minutes} perc", { minutes });
 }
 
-async function loadWebUiBranding() {
-  try {
-    const response = await fetch("/build-info.json", { cache: "no-store" });
-    if (!response.ok) return;
-    const buildInfo = await response.json();
-    const version = String(buildInfo.webuiVersion || "").trim();
-    if (version) setText("footerVersion", `v${version}`);
-  } catch (_) {
-    // The footer remains useful without a version while the device is offline.
-  }
-}
-
 function setStatusCard(id, state) {
   const node = $(id);
   if (!node) return;
@@ -589,21 +577,16 @@ function renderSystemStatus(status) {
 
   setText("statusSystem", `${system.chipModel || "ESP32"} · ${system.cpuMhz || 0} MHz`);
   const firmwareVersion = system.version || "-";
-  const webuiVersion = webui.version || "-";
   setText("statusSystemDetail", t("status.technicalDetail", "Futásidő: {uptime} · újraindulás oka: {reset} · flash: {flash} · SDK: {sdk}", { uptime: formatDuration(system.uptimeMs), reset: system.resetReasonText || "-", flash: formatBytes(system.flashSize), sdk: system.sdk || "-" }));
-  setText("statusAboutVersion", t("status.versionPair", "Firmware {firmware} · WebUI {webui}", { firmware: firmwareVersion, webui: webuiVersion }));
-  setText("footerVersion", webuiVersion === "-" ? "v-" : `v${webuiVersion}`);
-  setText("otaVersion", `FW v${firmwareVersion}`);
-  setText("otaWebUiVersion", `WebUI v${webuiVersion}`);
+  setText("statusAboutVersion", `SimpleRadio v${firmwareVersion}`);
+  setText("footerVersion", `v${firmwareVersion}`);
+  setText("otaVersion", `SimpleRadio v${firmwareVersion}`);
   const compatibility = $("otaCompatibility");
   if (compatibility) {
     compatibility.classList.remove("hidden", "warn", "error");
     if (!webui.manifestPresent || !webui.manifestValid || webui.compatible === false) {
       compatibility.classList.add("error");
       compatibility.textContent = t("ota.incompatible", "A firmware és a WebUI/data nem kompatibilis. Telepítsd a megfelelő másik frissítést is.");
-    } else if (firmwareVersion !== webuiVersion) {
-      compatibility.classList.add("warn");
-      compatibility.textContent = t("ota.versionMismatchCompatible", "A firmware és a WebUI verziója eltér, de az API-kompatibilitás rendben van.");
     } else {
       compatibility.classList.add("hidden");
       compatibility.textContent = "";
@@ -2848,10 +2831,10 @@ function streamConnectionMessage(state) {
   if (connectionState === "retry_waiting") {
     const failures = Number(state.streamConnectFailures || 0);
     return failures > 0
-      ? t("stream.retryingCount", "Sikertelen kapcsolódás · újrapróbálkozás ({count})", { count: failures })
+      ? t("stream.retryingCount", "Sikertelen kapcsolódás · újrapróbálkozás ({count}/5)", { count: failures })
       : t("stream.retrying", "A stream megszakadt · újrapróbálkozás...");
   }
-  if (connectionState === "failed") return t("stream.failed", "Az adó nem érhető el, az automatikus újrapróbálkozás ki van kapcsolva.");
+  if (connectionState === "failed") return t("stream.failed", "Az adó nem érhető el. Indítsd újra a lejátszást.");
   return "";
 }
 
@@ -2873,9 +2856,9 @@ function updateUI(state) {
   syncEqLabels(low, mid, high);
   syncBalance(sliderIsProtected("soundBalance") ? numberValue("soundBalance") : state.balance || 0);
 
-  const connectionMessage = playing ? streamConnectionMessage(state) : "";
+  const connectionMessage = streamConnectionMessage(state);
   const meta = playing ? [state.artist, state.title].filter(Boolean).join(" - ") : "";
-  setText("meta", playing ? (connectionMessage || meta || t("state.noMetadata", "Nincs metadata")) : t("state.playbackPaused", "Lejátszás szünetel"));
+  setText("meta", connectionMessage || (playing ? (meta || t("state.noMetadata", "Nincs metadata")) : t("state.playbackPaused", "Lejátszás szünetel")));
   setText("current-station", state.station || t("state.chooseStation", "Állomás kiválasztása"));
   updateCover(state);
   if (stationSelectionChanged) renderStations();
@@ -2892,7 +2875,7 @@ window.SRUI?.prepareEqualizer?.();
 initSliderControls();
 window.addEventListener("resize", () => requestAnimationFrame(drawVolumeCurvePreview));
 applyHardwareCapabilitiesToUI();
-loadWebUiBranding();
+refreshSystemStatus();
 loadStations();
 loadDeviceConfig();
 connectWS();

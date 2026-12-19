@@ -492,6 +492,11 @@ bool PlayerState::loadStation(int id, bool resetMetadata, bool markDirty) {
     station = nextName;
     changed = true;
   }
+  if (resetMetadata && !playing && streamConnectionState == StreamConnectionState::Failed) {
+    streamConnectionState = StreamConnectionState::Idle;
+    streamConnectFailures = 0;
+    changed = true;
+  }
   if (streamChanged) {
     streamUrl = nextStation.url;
     changed = true;
@@ -604,7 +609,7 @@ bool PlayerState::applyCommand(const JsonDocument& cmd) {
   if (cmd["play"].is<bool>()) {
     bool requestedPlaying = cmd["play"];
     bool nextPlaying = requestedPlaying && stationId >= 0 && streamUrl.length();
-    if (nextPlaying != playing) {
+    if (nextPlaying != playing || (!nextPlaying && streamConnectionState == StreamConnectionState::Failed)) {
       playing = nextPlaying;
       streamConnectionState = nextPlaying ? StreamConnectionState::Connecting : StreamConnectionState::Idle;
       streamConnectFailures = 0;
@@ -669,6 +674,17 @@ bool PlayerState::applyCommand(const JsonDocument& cmd) {
 
   if (changed) markPlayerStateDirty();
   return changed;
+}
+
+bool PlayerState::finishFailedStream(const String& url, uint8_t retries) {
+  PlayerStateLock lock;
+  if (!lock.ok() || !playing || streamUrl != url) return false;
+  playing = false;
+  clearPlaybackMetadata(false);
+  streamConnectionState = StreamConnectionState::Failed;
+  streamConnectFailures = retries;
+  markPlayerStateDirty();
+  return true;
 }
 
 void PlayerState::setStreamConnectionState(StreamConnectionState state, uint8_t failures) {

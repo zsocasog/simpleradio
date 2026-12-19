@@ -65,7 +65,6 @@ window.SR_TEXT_KEYS = {
   "FR - Franciaország": "text.37c066572f87",
   "Felhasználónév": "text.521939cc706c",
   "Feltöltött logók": "text.2ee27b7d4ee5",
-  "Firmware - · WebUI -": "text.86de2e63a074",
   "Firmware feltöltése": "text.f44b63930d09",
   "Firmware és LittleFS/data feltöltés WiFi-n keresztül": "text.c04d75ebe56c",
   "Frissítés": "text.6c83021ef028",

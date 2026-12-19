@@ -66,6 +66,7 @@ private:
 
   struct AlbumArtworkFallbacks {
     std::vector<String> singles;
+    std::vector<String> sharedSingles;
     std::vector<String> artistCollections;
     std::vector<String> unverified;
     std::vector<String> compilations;

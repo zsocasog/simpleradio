@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <Audio.h>
 #include "../state/player_state.h"
+#include "stream_retry.h"
 
 class AppConfig;
 
@@ -15,12 +16,11 @@ private:
     void service();
     bool connectToStream(const String& url);
     bool networkStillRequested();
-    uint32_t retryDelayMs(const AppConfig& config) const;
+    void streamFailed();
     void applyVolumeCurve(const String& curve);
     void applyChannels(bool mono, int8_t balance);
     void applyProcessingSettings(const AppConfig& config, const PlaybackControls& state);
     void processAudioEvents(uint8_t maxEvents);
-    void abortStalledPlayback(uint32_t durationUs);
     Audio audio;
     PlaybackControls controls;
     TaskHandle_t taskHandle = nullptr;
@@ -30,7 +30,7 @@ private:
     uint8_t lastVolume = 5;
     String lastStreamUrl;
     char lastCodecName[12] = "";
-    uint8_t connectFailureCount = 0;
+    StreamRetry retry;
     uint8_t audioLoopStallCount = 0;
     int8_t lastEqLow = 127;
     int8_t lastEqMid = 127;

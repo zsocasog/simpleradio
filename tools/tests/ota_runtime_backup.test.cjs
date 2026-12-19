@@ -29,7 +29,7 @@ function harness(){
   return {isDirectory:()=>false,name:()=>p,size:()=>files.get(p).length,close(){},
    read(data,n){if(!readOk)return 0;const part=files.get(p).subarray(offset,offset+n);data.set(part);offset+=part.length;return part.length;}};
  };
- const c=vm.createContext({otaRuntimeBackup:backup,otaRuntimeBackupReady:false,delay(){},Serial:{printf(){}},
+ const c=vm.createContext({otaRuntimeBackup:backup,otaRuntimeBackupReady:false,progress:0,otaStorageProgress(){c.progress++;},Serial:{printf(){}},
   LittleFS:{exists:p=>p==='/logos'?[...files.keys()].some(n=>n.startsWith('/logos/')):files.has(p),mkdir:()=>true,
    open(p,mode='r'){if(mode==='r')return open(p);let bytes=new Uint8Array();
     return {write(data,n){if(!writeOk)return 0;const next=new Uint8Array(bytes.length+n);next.set(bytes);next.set(data.subarray(0,n),bytes.length);bytes=next;files.set(p,bytes);writes.push(p);return n;},
@@ -90,4 +90,58 @@ test('OTA refuses to unmount or erase if the complete settings/logo snapshot can
  const begin=body(web,'static bool beginOtaUpload(').replace(/->/g,'.').replace(/I18n::/g,'I18n.').replace(/const uint32_t /g,'const ').replace('1000U','1000').replace(/String\(\+\+otaUploadGeneration\).c_str\(\)/,'String(++otaUploadGeneration)');
  vm.runInContext('function beginOtaUpload(request,total,command,filesystemTarget)'+begin,c);
  assert.equal(c.beginOtaUpload(request,100,0,true),false);assert.deepEqual(events,['stop']);assert.equal(request.attributes.error,'backup failed');
+});
+
+test('snapshot and restore both share CPU time while copying large logos',()=>{
+ const h=harness();
+ h.files.set('/logos/large.png',Buffer.alloc(8193,7));
+ assert.equal(h.c.backupOtaRuntimeFiles(),true);
+ assert.equal(h.c.progress,3);
+ assert.equal(h.c.restoreOtaRuntimeFiles(),true);
+ assert.equal(h.c.progress,6);
+});
+
+function uploadHarness(){
+ const calls=[],writes=[];
+ const c=vm.createContext({
+  otaUploadActive:true,otaUploadFailed:false,otaUploadLastMs:0,otaUploadGeneration:1,otaUploadedBytes:0,
+  beginOtaUpload:()=>true,failOtaUpload:(_,reason)=>calls.push(reason),finishOtaUpload:()=>calls.push('finish'),
+  request:{getAttribute:()=> '1'},millis:()=>1,String,
+  I18n:{current:()=>({OTA_UPLOAD_INCOMPLETE:'gap',OTA_WRITE_FAILED:'failed'})},
+  Update:{write(data,n){writes.push(data.subarray(0,n));return n;}},
+  nullptr:null,ESP_OK:0,esp_task_wdt_status:()=>0,esp_task_wdt_reset:()=>calls.push('reset'),
+  vTaskDelay:ticks=>calls.push(ticks)
+ });
+ const handle=body(web,'static void handleOtaChunk(')
+  .replaceAll('->','.').replaceAll('I18n::','I18n.').replaceAll('std::min','Math.min')
+  .replace(/const(expr)? size_t /g,'const ').replace('size_t offset','let offset')
+  .replace('data + offset','data.subarray(offset)');
+ vm.runInContext('function otaStorageProgress()'+body(web,'static void otaStorageProgress(')+
+  ' function put(data,index,total,filesystemTarget=true){const len=data.length,command=0;'+handle+'}',c);
+ return {c,calls,writes};
+}
+
+test('OTA yields per sector for both coalesced and fragmented writes without dropping bytes',()=>{
+ const input=Buffer.alloc(4*4096+71);
+ for(let i=0;i<input.length;i++)input[i]=i%251;
+ input[0]=0xe9;
+ for(const chunk of [1,1436,4096,11052,input.length]){
+  const {c,calls,writes}=uploadHarness();
+  for(let offset=0;offset<input.length;offset+=chunk)c.put(input.subarray(offset,offset+chunk),offset,input.length,chunk!==1436);
+  assert.deepEqual(Buffer.concat(writes),input);
+  assert.ok(writes.every(b=>b.length<=4096));
+  assert.deepEqual(calls,['reset',1,'reset',1,'reset',1,'reset',1,'finish']);
+ }
+});
+
+test('OTA does not finalize incomplete or failed writes',()=>{
+ for(const index of [1,3,7]){
+  const {c,calls}=uploadHarness();
+  c.put(Buffer.alloc(2),0,4);c.put(Buffer.alloc(2),index,4);
+  assert.deepEqual(calls,['gap']);
+ }
+ const {c,calls}=uploadHarness();
+ c.Update.write=()=>0;
+ c.put(Buffer.alloc(4),0,4);
+ assert.deepEqual(calls,['failed']);
 });

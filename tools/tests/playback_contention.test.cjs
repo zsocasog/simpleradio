@@ -61,14 +61,17 @@ test('a busy status endpoint preserves its response shape after the first valid 
     .replace('return {};', 'return null;')
     .replace('JsonObject status = doc["status"].to<JsonObject>();', 'const status = {};')
     .replace('streamConnectionStateName(player.streamConnectionState)', 'player.streamConnectionState')
+    .replace('AudioMeter::instance().decodedBlocks.load(std::memory_order_relaxed)', 'decodedBlocks')
     .replace('ws.count()', '1');
-  const c = vm.createContext({ havePlayer:false, sample:() => false, player:{} });
+  const c = vm.createContext({ havePlayer:false, sample:() => false, player:{}, decodedBlocks:42 });
   vm.runInContext('function status() {' + take + 'return status;}', c);
   assert.equal(c.status(), null);
   c.sample = () => { Object.assign(c.player, { playing:true, station:'A', volume:12,
     streamConnectionState:'connected', streamConnectFailures:0 }); return true; };
   const valid = c.status(); c.sample = () => false;
-  assert.deepEqual({...c.status()}, {...valid, playerStateFresh:false});
+  assert.equal(valid.decodedAudioBlocks, 42);
+  c.decodedBlocks++;
+  assert.deepEqual({...c.status()}, {...valid, decodedAudioBlocks:43, playerStateFresh:false});
   assert.match(web, /if \(json\.isEmpty\(\)\) request->send\(503,/);
 });
 

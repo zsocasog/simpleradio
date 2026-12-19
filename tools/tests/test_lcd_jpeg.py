@@ -1,13 +1,32 @@
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
+import tempfile
 import unittest
+from unittest.mock import Mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class LcdJpegTests(unittest.TestCase):
+    def test_jpeg_pool_is_external_and_build_leaves_vendor_files_intact(self):
+        source = ROOT / ".pio/libdeps/esp32-s3-devkitc1-n16r8/LovyanGFX/src/lgfx/v1/LGFXBase.cpp"
+        script = runpy.run_path(str(ROOT / "tools/lcd_jpeg.py"),
+                                init_globals={"Import": lambda *_: None, "env": Mock()})
+        original = source.read_bytes()
+        build, node = Mock(), Mock()
+        node.srcnode.return_value.get_abspath.return_value = str(source)
+        build.get.return_value = []
+        with tempfile.TemporaryDirectory() as folder:
+            build.subst.return_value = folder
+            script["jpeg_workspace"](build, node)
+            generated = Path(build.Object.call_args.args[0]).read_text(encoding="utf-8")
+            self.assertNotIn("malloc(sz_pool)", generated)
+            self.assertEqual(generated.count("heap_caps_malloc(sz_pool, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)"), 1)
+            self.assertEqual(original, source.read_bytes())
+
     def test_jpeg_pattern_by_panel(self):
         compiler = shutil.which("xtensa-esp32s3-elf-gcc")
         if not compiler:

@@ -19,6 +19,7 @@ public:
   void applyConfig();
   uint32_t showStationPicker(int selectedStationId);
   bool stationPickerPresented(uint32_t request, uint32_t& presentedMs) const;
+  bool stationPickerIdle(uint32_t request) const;
   void hideStationPicker();
   void notifyActivity();
   void refreshArtwork();
@@ -58,7 +59,6 @@ private:
   void renderVolumePopupFrame(bool forceFull = false);
   void pollTouch();
   void dismissVolumePopupNow();
-  void resetStationPickerMarqueeNow(int selectedStationId);
   void renderStationPickerMarqueeFrame();
   String artRenderKeyFor(const DisplayModel& model) const;
   void drawArtIfNeeded(const DisplayModel& model, bool force = false);
@@ -96,11 +96,6 @@ private:
   int stationPickerSelectedId = -1;
   int stationPickerWindowStart = -1;
   int stationPickerRenderedSelectedId = -1;
-  int stationPickerMarqueeSelectedId = -1;
-  int stationPickerMarqueeOffset = 0;
-  int stationPickerMarqueeDirection = 1;
-  unsigned long stationPickerMarqueeLastMs = 0;
-  unsigned long stationPickerMarqueeHoldUntil = 0;
   unsigned long lastActivityMs = 0;
   bool idleBlanked = false;
   bool panelSleeping = false;

@@ -105,8 +105,13 @@ select { text-overflow: ellipsis; }
 .network-name { padding: 18px 0; border-bottom: 1px solid var(--line-soft); }
 .network-name-summary, .hostname-controls { display: flex; align-items: center; gap: 12px; }
 .network-name-summary { justify-content: space-between; }
+.network-name-summary > div { min-width: 0; }
+.network-addresses { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
 .network-name h3 { margin: 0 0 4px; font-size: 16px; }
 .network-name a { color: var(--accent); overflow-wrap: anywhere; }
+.network-name a:not([href]) { color: var(--text); }
+#networkNameLink[href] + #networkIpLink { color: var(--muted); font-size: 14px; }
+#networkNameNote:not(:empty) { display: block; margin-top: 5px; color: var(--muted); }
 .network-name button { padding-inline: 14px; }
 #hostnameForm { margin-top: 16px; max-width: 460px; }
 #hostnameForm label { display: block; margin-bottom: 6px; }
@@ -276,7 +281,7 @@ body[data-view=player] .station-playing:not([hidden]) .station-activity-bar { an
 .status-card strong { font-size: 23px; color: var(--text); line-height: 1.5; }
 .meter-mini { max-width: 240px; }
 .meter-mini span { background: var(--accent); }
-.version-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 40px; padding: 18px 0; border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); margin-top: 24px; }
+.version-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 40px; padding: 18px 0; border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); margin-top: 24px; }
 .version-grid > div { display: flex; justify-content: space-between; gap: 20px; padding: 12px 0; }
 .version-grid dt { color: var(--muted); }
 .version-grid dd { margin: 0; }

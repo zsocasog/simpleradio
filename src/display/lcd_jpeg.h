@@ -1,6 +1,6 @@
 #pragma once
 
-// Forced include for LovyanGFX 1.3.0's lgfx_tjpgd.c only. Its guarded header
+// Forced include for LovyanGFX 1.3.1's lgfx_tjpgd.c only. Its guarded header
 // defines JD_BAYER unconditionally, so a compiler -D would be overwritten.
 #include "../config/hardware_config.h"
 #include <lgfx/utility/lgfx_tjpgd.h>

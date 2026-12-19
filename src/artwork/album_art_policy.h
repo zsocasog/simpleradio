@@ -8,7 +8,11 @@ constexpr size_t SLOT_COUNT = 2;
 constexpr size_t MAX_IMAGE_BYTES = 384 * 1024;
 constexpr size_t PSRAM_HEADROOM = 512 * 1024;
 constexpr size_t INTERNAL_HEADROOM = 32 * 1024;
-constexpr size_t JPEG_INTERNAL_HEADROOM = 24 * 1024;
+// tools/lcd_jpeg.py places the decoder pool in PSRAM. Even at this lower
+// admission threshold the internal margin exceeds the old 24 KiB - 3900.
+constexpr size_t JPEG_WORKSPACE = 3900;
+constexpr size_t JPEG_INTERNAL_HEADROOM = 22 * 1024;
+static_assert(JPEG_INTERNAL_HEADROOM > 24 * 1024 - JPEG_WORKSPACE);
 constexpr uint32_t RAM_RETRY_MS = 1500;
 constexpr uint32_t RAM_RETRY_INTERVAL_MS = 25;
 
@@ -22,10 +26,6 @@ constexpr uint32_t ramRetryRemaining(uint32_t started, uint32_t now, uint32_t de
   return budgetLeft <= 0 ? 0 : (static_cast<uint32_t>(budgetLeft) < remaining
                                    ? static_cast<uint32_t>(budgetLeft) : remaining);
 }
-
-// The pinned LovyanGFX JPEG decoder allocates a 3900-byte work pool. Pixels
-// and compressed data are already in PSRAM; preserve 24 KiB before decoding,
-// rather than applying the PNG reserve to every JPEG. Keep a contiguous margin.
 
 // A displayed image is never a scratch buffer. An HTTP/LCD reader retains a
 // shared reference; only the pool's sole reference permits recycling a slot.
