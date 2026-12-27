@@ -91,7 +91,7 @@ test('TLS errors include phase, code and memory; API URLs and audio networking s
   assert.match(http,/String\(phase\).*code=/);assert.match(http,/largest=/);
   assert.match(http,/client.connectionFailure\(\)/);
   assert.match(http,/SecureArtworkClient client\(transfer\)/);
-  assert.match(cache,/https:\/\/ws.audioscrobbler.com/);
+  assert.match(cache,/https:\/\/en.wikipedia.org/);
   assert.match(cache,/https:\/\/itunes.apple.com/);
   assert.doesNotMatch(http,/mbedtls_platform_set_calloc_free|esp_wifi|WiFi.disconnect|setTxTimeout/);
 });

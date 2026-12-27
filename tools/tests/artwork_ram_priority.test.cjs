@@ -50,18 +50,23 @@ const http = read('src/artwork/artwork_http.cpp');
 const request = body(http, 'template<class Client> bool request(');
 const tail = request.slice(request.indexOf('  const int written = http.writeToStream(&sink);'), -1)
   .replace(/const (?:int|bool) /g, 'const ').replace('static_cast<size_t>(length)', 'length').replace('&sink', 'sink');
-const finishRequest = new Function('http', 'sink', 'transfer', 'finish', 'response', 'length', 'limit', tail);
-function response({ bytes = 957, declared = 957, written = bytes, valid = true, overflow = false } = {}) {
+const finishRequest = new Function('http', 'sink', 'transfer', 'finish', 'response', 'length', 'limit', 'expectedStatus', tail);
+function response({ bytes = 957, declared = 957, written = bytes, valid = true, overflow = false, status = 200, expected = 200 } = {}) {
   let now = 100, closes = 0;
-  const sink = { size: bytes, limitExceeded: overflow, release: () => 'payload' }, result = {};
+  const sink = { size: bytes, limitExceeded: overflow, release: () => 'payload' }, result = {status};
   const ok = finishRequest({ writeToStream: () => written }, sink, { service: () => valid && now < 120 },
-    () => { now = 150; ++closes; }, result, declared, 1024);
+    () => { now = 150; ++closes; }, result, declared, 1024, expected);
   return { ok, result, closes };
 }
 test('a complete timely response survives slow cleanup, including chunked framing success', () => {
   for (const declared of [957, -1]) {
     const r = response({ declared }); assert.equal(r.ok, true); assert.equal(r.result.size, 957); assert.equal(r.closes, 1);
   }
+});
+test('range requests keep their expected status before accepting any bytes', () => {
+  assert.match(request, /range.length\(\) \? HTTP_CODE_PARTIAL_CONTENT : HTTP_CODE_OK/);
+  assert.ok(request.indexOf('if (response.status != expectedStatus)') < request.indexOf('http.writeToStream(&sink)'));
+  assert.equal(response({status:206,expected:206}).ok, true);
 });
 test('late, cancelled, oversized, empty and incomplete bodies still fail and close once', () => {
   for (const options of [{valid:false}, {overflow:true}, {bytes:0}, {bytes:956}, {declared:-1,written:-10}]) {

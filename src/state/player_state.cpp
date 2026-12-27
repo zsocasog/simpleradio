@@ -346,7 +346,8 @@ PlayerStateSnapshot PlayerState::snapshot() const {
   out.streamConnectionState = streamConnectionState;
   out.streamConnectFailures = streamConnectFailures;
   out.volume = volume;
-  out.volumeFromPlayerSwipe = volumeFromPlayerSwipe;
+  out.restoreVolume = restoreVolume;
+  out.volumeFromTouch = volumeFromTouch;
   out.stationId = stationId;
   out.eqLow = eqLow;
   out.eqMid = eqMid;
@@ -384,6 +385,7 @@ bool PlayerState::tryReadStatus(PlayerStatus& lastKnown) const {
   if (!lock.ok() || !updateText(lastKnown.station, station)) return false;
   lastKnown.playing = playing;
   lastKnown.volume = volume;
+  lastKnown.restoreVolume = restoreVolume;
   lastKnown.streamConnectionState = streamConnectionState;
   lastKnown.streamConnectFailures = streamConnectFailures;
   return true;
@@ -402,31 +404,31 @@ void PlayerState::refreshPlaybackControls(PlaybackControls& lastKnown) const {
   lastKnown.balance = balance;
 }
 
-bool PlayerState::tryVolume(uint8_t& value) const {
+bool PlayerState::tryVolume(uint8_t& value, uint8_t* restore) const {
   // Volume indicators must never block playback or copy metadata Strings.
   const SemaphoreHandle_t mutex = playerStateMutex;
   if (!mutex || xSemaphoreTakeRecursive(mutex, 0) != pdTRUE) return false;
   value = volume;
+  if (restore) *restore = restoreVolume;
   xSemaphoreGiveRecursive(mutex);
   return true;
 }
 
-bool PlayerState::applyLocalVolume(const VolumeAdjustment& turns, bool& changed, int* muteRestore, bool playerSwipe) {
-  PlayerStateLock lock(muteRestore ? pdMS_TO_TICKS(1000) : 0);
+bool PlayerState::applyLocalVolume(const VolumeAdjustment& turns, bool& changed, bool mute, bool fromTouch) {
+  PlayerStateLock lock(mute ? pdMS_TO_TICKS(1000) : 0);
   if (!lock.ok()) return false;
   int next = turns.apply(volume);
-  if (muteRestore) {
-    if (next > 0) {
-      *muteRestore = next;
-      next = 0;
-    } else {
-      next = *muteRestore > 0 ? *muteRestore : 30;
-    }
-  }
+  // Share one restore level across touch, remote and web. Preserve any
+  // queued turns preceding a mute, even if the display skipped those frames.
+  if (mute && next > 0) {
+    restoreVolume = next;
+    next = 0;
+  } else if (mute) next = restoreVolume;
+  else if (!next && volume) restoreVolume = volume;
   changed = next != volume;
   if (changed) {
     volume = next;
-    volumeFromPlayerSwipe = playerSwipe;
+    volumeFromTouch = fromTouch;
     markPlayerStateDirty();
   }
   return true;
@@ -440,6 +442,7 @@ String PlayerState::toJson() const {
   doc["streamConnectionState"] = streamConnectionStateName(s.streamConnectionState);
   doc["streamConnectFailures"] = s.streamConnectFailures;
   doc["volume"] = s.volume;
+  if (!s.volume) doc["restoreVolume"] = s.restoreVolume;
   doc["stationId"] = s.stationId;
   doc["eqLow"] = s.eqLow;
   doc["eqMid"] = s.eqMid;
@@ -623,8 +626,9 @@ bool PlayerState::applyCommand(const JsonDocument& cmd) {
   if (cmd["volume"].is<int>()) {
     uint8_t nextVolume = constrain(cmd["volume"].as<int>(), 0, 100);
     if (nextVolume != volume) {
+      if (!nextVolume) restoreVolume = volume;
       volume = nextVolume;
-      volumeFromPlayerSwipe = false;
+      volumeFromTouch = false;
       changed = true;
     }
   }

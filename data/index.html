@@ -4,9 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SimpleRadio</title>
-  <link rel="icon" type="image/svg+xml" sizes="any" href="favicon.svg?v=1.4.14&amp;ui=ccdfd3ca51d3">
-  <link rel="stylesheet" href="style.css?v=1.4.14&amp;ui=ccdfd3ca51d3">
-  <link rel="stylesheet" href="ui.css?v=1.4.14&amp;ui=ccdfd3ca51d3">
+  <link rel="icon" type="image/svg+xml" sizes="any" href="favicon.svg?v=1.4.27&amp;ui=23a3df60f9a8">
+  <link rel="stylesheet" href="style.css?v=1.4.27&amp;ui=23a3df60f9a8">
+  <link rel="stylesheet" href="ui.css?v=1.4.27&amp;ui=23a3df60f9a8">
 </head>
 <body>
   <div class="app-shell">
@@ -277,7 +277,7 @@
         </header>
 
         <section id="frontLedPanel" class="settings-page hidden">
-          <section class="settings-section">
+          <section class="settings-section led-master">
             <header class="settings-section-head has-section-enable">
               <div class="led-heading">
                 <h2 data-i18n="ui.frontLight">Előlapi fény</h2>
@@ -286,33 +286,106 @@
               <label class="section-enable"><span class="visually-hidden"><strong>LED használata</strong></span><span class="toggle-switch"><input id="frontLedEnabled" type="checkbox" onchange="syncFrontLedControls(); saveConfigNow()"><span></span></span></label>
             </header>
             <div id="frontLedHardwareNotice" class="hardware-notice hidden"></div>
-            <div class="settings-fields" id="frontLedAppearance">
-              <label class="setting-row setting-toggle"><span class="setting-copy"><strong>Téma színének követése</strong></span><span class="toggle-switch"><input id="frontLedUseTheme" type="checkbox" onchange="syncFrontLedControls(); saveConfigNow()"><span></span></span></label>
-              <label class="setting-row"><span>Egyedi szín</span><span class="color-picker-row"><input id="frontLedColor" type="color" value="#a9f7bf" oninput="syncFrontLedColorFromPicker()"><input id="frontLedColorText" type="text" value="#a9f7bf" maxlength="7" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" oninput="syncFrontLedColorFromText(); queueConfigSave()" onchange="syncFrontLedColorFromText(); saveConfigNow()"></span></label>
-              <label class="setting-row"><span>LED fényerő</span><span class="setting-range"><input id="frontLedBrightness" type="range" min="0" max="255" oninput="setPercentLabel('frontLedBrightness')"><strong id="frontLedBrightnessValue">0%</strong></span></label>
-              <label class="setting-row"><span>LED készenléti fényerő</span><span class="setting-range"><input id="frontLedStandbyBrightness" type="range" min="0" max="255" oninput="setPercentLabel('frontLedStandbyBrightness')"><strong id="frontLedStandbyBrightnessValue">0%</strong></span></label>
+          </section>
+          <div id="frontLedZones" class="led-zones hidden">
+            <div class="led-ring">
+              <section class="settings-section">
+                <header class="settings-section-head led-heading">
+                  <h2 data-i18n="led.ringTitle">Forgatógomb</h2>
+                  <span id="frontLedRingInfo" class="form-note"></span>
+                </header>
+                <div class="settings-fields" id="frontLedAppearance">
+                  <label class="setting-row setting-toggle"><span class="setting-copy"><strong>Téma színének követése</strong></span><span class="toggle-switch"><input id="frontLedUseTheme" type="checkbox" onchange="syncFrontLedControls(); saveConfigNow()"><span></span></span></label>
+                  <label class="setting-row"><span>Egyedi szín</span><span class="color-picker-row"><input id="frontLedColor" type="color" value="#a9f7bf" oninput="syncFrontLedColorFromPicker()"><input id="frontLedColorText" type="text" value="#a9f7bf" maxlength="7" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" oninput="syncFrontLedColorFromText(); queueConfigSave()" onchange="syncFrontLedColorFromText(); saveConfigNow()"></span></label>
+                  <label class="setting-row"><span>LED fényerő</span><span class="setting-range"><input id="frontLedBrightness" type="range" min="0" max="255" oninput="setPercentLabel('frontLedBrightness')"><strong id="frontLedBrightnessValue">0%</strong></span></label>
+                  <label class="setting-row"><span>LED készenléti fényerő</span><span class="setting-range"><input id="frontLedStandbyBrightness" type="range" min="0" max="255" oninput="setPercentLabel('frontLedStandbyBrightness')"><strong id="frontLedStandbyBrightnessValue">0%</strong></span></label>
+                </div>
+              </section>
+              <section id="frontLedVolumeControls" class="settings-section led-volume-controls hidden">
+                <header class="settings-section-head has-section-enable">
+                  <h2 id="ledVolumeTitle" data-i18n="led.volumeEnabled">Hangerőjelzés</h2>
+                  <label class="section-enable"><span class="toggle-switch"><input id="frontLedVolumeEnabled" aria-labelledby="ledVolumeTitle" type="checkbox" onchange="syncFrontLedControls(); saveConfigNow()"><span></span></span></label>
+                </header>
+                  <p id="frontLedVolumeHelp" class="form-note"></p>
+                  <label class="setting-row" data-led-volume-geometry><span data-i18n="led.startPixel">Kezdő LED</span><select id="frontLedStartPixel" onchange="saveConfigNow()"><option value="1">1</option></select></label>
+                  <label class="setting-row" data-led-volume-geometry><span data-i18n="led.direction">Haladási irány</span><select id="frontLedReverse" onchange="saveConfigNow()"><option value="0" data-i18n="led.forward">Előre</option><option value="1" data-i18n="led.reverse">Fordítva</option></select></label>
+                  <div id="frontLedVolumePreview" class="led-volume-preview" aria-hidden="true"></div>
+                  <small id="frontLedVolumePreviewLabel" class="form-note" data-i18n="led.volumePreview">Elrendezési előnézet: 50%-os hangerő. A keretes pont a kezdő LED.</small>
+              </section>
             </div>
-          </section>
-          <section id="frontLedVolumeControls" class="settings-section led-volume-controls hidden">
-            <header class="settings-section-head has-section-enable">
-              <h2 id="ledVolumeTitle" data-i18n="led.volumeEnabled">Hangerőjelzés</h2>
-              <label class="section-enable"><span class="toggle-switch"><input id="frontLedVolumeEnabled" aria-labelledby="ledVolumeTitle" type="checkbox" onchange="syncFrontLedControls(); saveConfigNow()"><span></span></span></label>
-            </header>
-              <p id="frontLedVolumeHelp" class="form-note"></p>
-              <label class="setting-row" data-led-volume-geometry><span data-i18n="led.startPixel">Kezdő LED</span><select id="frontLedStartPixel" onchange="saveConfigNow()"><option value="1">1</option></select></label>
-              <label class="setting-row" data-led-volume-geometry><span data-i18n="led.direction">Haladási irány</span><select id="frontLedReverse" onchange="saveConfigNow()"><option value="0" data-i18n="led.forward">Előre</option><option value="1" data-i18n="led.reverse">Fordítva</option></select></label>
-              <div id="frontLedVolumePreview" class="led-volume-preview" aria-hidden="true"></div>
-              <small id="frontLedVolumePreviewLabel" class="form-note" data-i18n="led.volumePreview">Elrendezési előnézet: 50%-os hangerő. A keretes pont a kezdő LED.</small>
-          </section>
+            <section id="frontLedLogoControls" class="settings-section led-logo-controls hidden">
+              <header class="settings-section-head led-heading">
+                <h2 data-i18n="led.logoTitle">Logó és felirat</h2>
+                <span id="frontLedLogoInfo" class="form-note"></span>
+              </header>
+              <p class="form-note" data-i18n="led.logoHelp">A logó fénye hangerőállítás közben is állandó.</p>
+              <div class="led-logo-grid">
+                <div class="led-logo-state" role="group" aria-labelledby="frontLedLogoLabel">
+                  <div class="led-logo-head">
+                    <label id="frontLedLogoLabel" for="frontLedLogoMode" data-i18n="led.logoActive">Normál üzem</label>
+                    <span id="frontLedLogoPreview" class="led-logo-sample" aria-hidden="true">SimpleRadio</span>
+                  </div>
+                  <select id="frontLedLogoMode" onchange="syncFrontLedControls(); saveConfigNow()">
+                    <option value="sync" data-i18n="led.logoSync">A gyűrűvel együtt</option>
+                    <option value="theme" data-i18n="led.logoTheme">Témaszín</option>
+                    <option value="custom" data-i18n="led.logoCustom">Egyedi szín</option>
+                    <option value="off" data-i18n="led.logoOff">Kikapcsolva</option>
+                  </select>
+                  <div class="led-logo-color color-picker-row" hidden>
+                    <label id="frontLedLogoColorLabel" for="frontLedLogoColor" data-i18n="led.logoCustom">Egyedi szín</label>
+                    <input id="frontLedLogoColor" type="color" value="#dca84f" oninput="syncFrontLedColorFromPicker(this.id)">
+                    <input id="frontLedLogoColorText" type="text" value="#dca84f" aria-labelledby="frontLedLogoLabel frontLedLogoColorLabel" maxlength="7" autocomplete="off" spellcheck="false" oninput="syncFrontLedColorFromText('frontLedLogoColor'); queueConfigSave()" onchange="syncFrontLedColorFromText('frontLedLogoColor'); saveConfigNow()">
+                  </div>
+                  <label class="led-logo-level" hidden>
+                    <span data-i18n="led.logoLevel">Fényerő</span>
+                    <span class="setting-range"><input id="frontLedLogoBrightness" type="range" min="0" max="255" value="128" oninput="setPercentLabel(this.id)"><strong id="frontLedLogoBrightnessValue">50%</strong></span>
+                  </label>
+                </div>
+                <div class="led-logo-state" role="group" aria-labelledby="frontLedLogoStandbyLabel">
+                  <div class="led-logo-head">
+                    <label id="frontLedLogoStandbyLabel" for="frontLedLogoStandbyMode" data-i18n="led.logoIdle">Készenlét</label>
+                    <span id="frontLedLogoStandbyPreview" class="led-logo-sample" aria-hidden="true">SimpleRadio</span>
+                  </div>
+                  <select id="frontLedLogoStandbyMode" onchange="syncFrontLedControls(); saveConfigNow()">
+                    <option value="sync" data-i18n="led.logoSync">A gyűrűvel együtt</option>
+                    <option value="theme" data-i18n="led.logoTheme">Témaszín</option>
+                    <option value="custom" data-i18n="led.logoCustom">Egyedi szín</option>
+                    <option value="off" data-i18n="led.logoOff">Kikapcsolva</option>
+                  </select>
+                  <div class="led-logo-color color-picker-row" hidden>
+                    <label id="frontLedLogoStandbyColorLabel" for="frontLedLogoStandbyColor" data-i18n="led.logoCustom">Egyedi szín</label>
+                    <input id="frontLedLogoStandbyColor" type="color" value="#dca84f" oninput="syncFrontLedColorFromPicker(this.id)">
+                    <input id="frontLedLogoStandbyColorText" type="text" value="#dca84f" aria-labelledby="frontLedLogoStandbyLabel frontLedLogoStandbyColorLabel" maxlength="7" autocomplete="off" spellcheck="false" oninput="syncFrontLedColorFromText('frontLedLogoStandbyColor'); queueConfigSave()" onchange="syncFrontLedColorFromText('frontLedLogoStandbyColor'); saveConfigNow()">
+                  </div>
+                  <label class="led-logo-level" hidden>
+                    <span data-i18n="led.logoLevel">Fényerő</span>
+                    <span class="setting-range"><input id="frontLedLogoStandbyBrightness" type="range" min="0" max="255" value="13" oninput="setPercentLabel(this.id)"><strong id="frontLedLogoStandbyBrightnessValue">5%</strong></span>
+                  </label>
+                </div>
+              </div>
+              <p id="frontLedLogoNote" class="form-note"></p>
+            </section>
+          </div>
           <div id="frontLedSetup" class="led-hardware-setup hidden">
             <details id="ledWiring" class="disclosure">
               <summary><span data-i18n="led.wiring">LED típusa és bekötése</span></summary>
               <p class="form-note" data-i18n="led.setupHelp">A bekötést és a LED típusát itt állíthatod be. A hardverváltozások újraindítás után lépnek életbe.</p>
               <div class="settings-fields">
                 <label class="setting-row"><span data-i18n="led.type">LED típusa</span><select id="frontLedType"><option value="none" data-i18n="led.none">Nincs LED</option><option value="pwm" data-i18n="led.pwm">Hagyományos RGB</option><option value="neopixel" data-i18n="led.neopixel">WS2812 / WS2812B RGB</option></select></label>
-                <label class="setting-row" data-led-type="neopixel"><span data-i18n="led.count">LED-ek száma</span><input id="frontLedCount" type="number" min="1" max="64" step="1" value="1"></label>
-                <label class="setting-row" data-led-type="neopixel"><span data-i18n="led.dataPin">Adat GPIO</span><select id="frontLedDataPin"></select></label>
-                <label class="setting-row" data-led-type="neopixel"><span data-i18n="led.order">Színsorrend</span><select id="frontLedOrder"><option>GRB</option><option>RGB</option><option>RBG</option><option>GBR</option><option>BRG</option><option>BGR</option></select></label>
+                <div class="led-wiring-grid hidden" data-led-type="neopixel">
+                  <div class="led-wiring-group" role="group" aria-labelledby="frontLedRingWiringTitle">
+                    <h3 id="frontLedRingWiringTitle" data-i18n="led.ringTitle">Forgatógomb</h3>
+                    <label class="setting-row"><span data-i18n="led.count">LED-ek száma</span><input id="frontLedRingCount" type="number" min="1" max="64" step="1" value="1"></label>
+                    <label class="setting-row"><span data-i18n="led.dataPin">Adat GPIO</span><select id="frontLedDataPin"></select></label>
+                    <label class="setting-row"><span data-i18n="led.order">Színsorrend</span><select id="frontLedOrder"><option>GRB</option><option>RGB</option><option>RBG</option><option>GBR</option><option>BRG</option><option>BGR</option></select></label>
+                  </div>
+                  <div id="frontLedLogoWiring" class="led-wiring-group hidden" role="group" aria-labelledby="frontLedLogoWiringTitle">
+                    <h3 id="frontLedLogoWiringTitle" data-i18n="led.logoTitle">Logó és felirat</h3>
+                    <label class="setting-row"><span data-i18n="led.count">LED-ek száma</span><input id="frontLedLogoCount" type="number" min="0" max="63" step="1" value="0"></label>
+                    <label id="frontLedLogoRoute" class="setting-row hidden"><span data-i18n="led.logoRoute">Adatjel</span><select id="frontLedLogoDataPin"></select></label>
+                    <p class="form-note" id="frontLedLogoWiringHelp"></p>
+                  </div>
+                </div>
                 <label class="setting-row" data-led-type="pwm"><span data-i18n="led.redPin">Piros GPIO</span><select id="frontLedRedPin"></select></label>
                 <label class="setting-row" data-led-type="pwm"><span data-i18n="led.greenPin">Zöld GPIO</span><select id="frontLedGreenPin"></select></label>
                 <label class="setting-row" data-led-type="pwm"><span data-i18n="led.bluePin">Kék GPIO</span><select id="frontLedBluePin"></select></label>
@@ -670,27 +743,6 @@
           </div>
         </article>
 
-        <article class="panel settings-section lastfm-settings-panel">
-          <header class="settings-section-head">
-            <h2>Last.fm albumborító-keresés</h2>
-            <small>Másodlagos forrásként segíthet olyan számoknál, amelyekhez a többi adatbázis nem ad borítót.</small>
-          </header>
-          <div class="settings-fields">
-            <label class="lastfm-key-field"><span>Last.fm API key</span><input id="lastFmApiKey" name="lastfm-api-key" type="password" autocomplete="new-password" autocapitalize="none" spellcheck="false" data-form-type="other" data-1p-ignore data-lpignore="true" data-bwignore placeholder="API-kulcs beillesztése" oninput="setLastFmKeyPending()"></label>
-          </div>
-          <small id="lastFmApiKeyStatus" class="form-note">A kulcs nincs megadva.</small>
-          <div class="button-row">
-            <button class="primary" type="button" data-config-save onclick="saveConfigNow()">API-kulcs mentése</button>
-            <button id="deleteLastFmApiKey" class="danger" type="button" onclick="deleteSavedLastFmKey()" disabled>Mentett kulcs törlése</button>
-          </div>
-          <small id="lastFmKeyDeleteHelp" class="form-note">A törlés gomb a weben elmentett kulcsot távolítja el. Az előre megadott firmware-kulcs ettől aktív marad.</small>
-          <ol class="lastfm-key-help">
-            <li>Jelentkezz be a Last.fm-fiókodba, majd nyisd meg a <a href="https://www.last.fm/api/account/create" target="_blank" rel="noopener noreferrer">Last.fm API-fiók létrehozása</a> oldalt.</li>
-            <li>Adj nevet az alkalmazásnak (például SimpleRadio), töltsd ki a kért adatokat, majd hozd létre az API-fiókot.</li>
-            <li>Az ott megjelenő <strong>API key</strong> értéket másold a fenti mezőbe, és mentsd a beállításokat. A megosztott titok (shared secret) nem szükséges.</li>
-          </ol>
-        </article>
-
         <article class="panel ota-panel">
           <header class="panel-head">
             <div>
@@ -761,14 +813,14 @@
       <span id="footerVersion">v-</span>
     </footer>
   </div>
-  <script src="theme.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
-  <script src="i18n-catalog.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
-  <script src="i18n.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
-  <script src="ir-profiles.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
-  <script src="ir-editor.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
-  <script src="station-playlist.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
-  <script src="led-settings.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
-  <script src="ui.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
-  <script src="app.js?v=1.4.14&amp;ui=ccdfd3ca51d3"></script>
+  <script src="theme.js?v=1.4.27&amp;ui=23a3df60f9a8"></script>
+  <script src="i18n-catalog.js?v=1.4.27&amp;ui=23a3df60f9a8"></script>
+  <script src="i18n.js?v=1.4.27&amp;ui=23a3df60f9a8"></script>
+  <script src="ir-profiles.js?v=1.4.27&amp;ui=23a3df60f9a8"></script>
+  <script src="ir-editor.js?v=1.4.27&amp;ui=23a3df60f9a8"></script>
+  <script src="station-playlist.js?v=1.4.27&amp;ui=23a3df60f9a8"></script>
+  <script src="led-settings.js?v=1.4.27&amp;ui=23a3df60f9a8"></script>
+  <script src="ui.js?v=1.4.27&amp;ui=23a3df60f9a8"></script>
+  <script src="app.js?v=1.4.27&amp;ui=23a3df60f9a8"></script>
 </body>
 </html>

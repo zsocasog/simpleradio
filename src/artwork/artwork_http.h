@@ -10,6 +10,7 @@ struct Response {
   uint8_t* data = nullptr;
   size_t size = 0;
   int status = 0;
+  uint32_t retryAfterMs = 0;
   String contentType;
   String location;
   String error;

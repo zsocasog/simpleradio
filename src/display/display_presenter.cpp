@@ -81,7 +81,7 @@ DisplayModel DisplayPresenter::build(const PlayerState& s) {
   m.streamConnectionState = state.streamConnectionState;
   m.streamConnectFailures = state.streamConnectFailures;
   m.volume = state.volume;
-  m.volumeFromPlayerSwipe = state.volumeFromPlayerSwipe;
+  m.volumeFromTouch = state.volumeFromTouch;
   m.stationId = state.stationId;
 
   m.station = state.station;

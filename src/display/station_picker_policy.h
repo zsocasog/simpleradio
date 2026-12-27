@@ -1,8 +1,6 @@
 #pragma once
 
 #include <stdint.h>
-#include <stddef.h>
-#include <string.h>
 
 namespace StationPickerPolicy {
 constexpr uint32_t INPUT_SETTLE_MS = 120;
@@ -24,38 +22,30 @@ constexpr int textOffset(uint32_t elapsed, int overflow, bool compact) {
 constexpr uint32_t READY_LOGO_RECHECK_MS = 5000;
 constexpr uint32_t MISSING_LOGO_RECHECK_MS = 1000;
 
-inline int windowStart(int current, int selected, int count, int visible) {
-  if (count <= visible) return 0;
-  const int last = count - visible;
-  int start = current < 0 ? 0 : (current > last ? last : current);
-  if (selected < start) start = selected;
-  if (selected >= start + visible) start = selected - visible + 1;
-  return start < 0 ? 0 : (start > last ? last : start);
+constexpr int ROWS = 3;
+constexpr int FOCUS = 1;
+
+// Match the encoder's circular order. A short list never shows an entry twice.
+constexpr int rowIndex(int focus, int count, int row) {
+  if (focus < 0 || focus >= count || row < 0 || row >= ROWS) return -1;
+  const int index = focus + row - FOCUS;
+  if (index >= 0 && index < count) return index;
+  if (count < ROWS) return -1;
+  return index < 0 ? count - 1 : 0;
 }
 
-struct Rect { int x, y, w, h; };
-
-// Four disjoint areas around the stationary logo tile, in row coordinates.
-inline void rowParts(int x, int width, int height, int logoX, int logoY,
-                     int logoSize, Rect* parts) {
-  parts[0] = {x, 0, width, logoY};
-  parts[1] = {x, logoY, logoX - x, logoSize};
-  parts[2] = {logoX + logoSize, logoY, x + width - logoX - logoSize, logoSize};
-  parts[3] = {x, logoY + logoSize, width, height - logoY - logoSize};
-}
-
-// Keep overlapping rasterized rows in PSRAM; no LCD readback or file IO.
-inline bool shiftRows(uint16_t* pixels, int width, int height, int rows, int delta) {
-  const int moved = delta < 0 ? -delta : delta;
-  if (!pixels || width <= 0 || height <= 0 || moved == 0 || moved >= rows) return false;
-  const size_t stride = static_cast<size_t>(width) * height;
-  const size_t offset = moved * stride;
-  const size_t count = (rows - moved) * stride;
-  const size_t dst = delta < 0 ? offset : 0;
-  const size_t src = delta > 0 ? offset : 0;
-  memmove(pixels + dst, pixels + src, count * sizeof(uint16_t));
-  return true;
-}
+// A single set of boundaries drives both drawing and touch hit testing.
+struct Layout {
+  int height;
+  constexpr int y(int base) const { return (base * height + 160) / 320; }
+  constexpr int top(int row) const { return y(row == 0 ? 54 : row == FOCUS ? 123 : row == 2 ? 245 : 320); }
+  constexpr int bandHeight(int row) const { return top(row + 1) - top(row); }
+  constexpr int center(int row) const { return y(row == 0 ? 87 : row == FOCUS ? 184 : 281); }
+  constexpr int rowAt(int py) const {
+    if (py < top(0) || py >= height) return -1;
+    return py < top(1) ? 0 : py < top(2) ? FOCUS : 2;
+  }
+};
 
 constexpr bool elapsedAtLeast(uint32_t now, uint32_t since, uint32_t delay) {
   return static_cast<uint32_t>(now - since) >= delay;

@@ -4,26 +4,21 @@ const path = require("node:path");
 const test = require("node:test");
 const root = path.resolve(__dirname, "../..");
 const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
-const config = read("src/config/app_config.cpp");
 
-test("local secrets example documents the firmware key without requiring fixed WiFi", () => {
-  assert.match(read("secrets.example.ini"), /;\s+-D SIMPLE_RADIO_LASTFM_API_KEY=\\"YourLastFmApiKey\\"/);
+test("no paid provider, key override or account form remains in the radio or web UI", () => {
+  for (const file of ["src/artwork/artwork_cache.cpp", "src/artwork/artwork_http.cpp",
+    "src/config/app_config.h", "src/config/app_config.cpp", "src/web/web_server.cpp", "secrets.example.ini",
+    "data/index.html", "data/icons.svg", "data/ui.js", "data/app.js", "data/i18n-catalog.js",
+    "data/i18n/hu.js", "data/i18n/en.js", "data/i18n/template.js", "tools/ui_preview.py"]) {
+    assert.doesNotMatch(read(file), /last\.?fm|audioscrobbler|track\.getInfo/i, file);
+  }
   assert.match(read(".gitignore"), /^secrets\.ini$/m);
 });
 
-test("web-saved Last.fm key overrides the trimmed compiled fallback", () => {
-  const getter = config.match(/String AppConfig::effectiveLastFmApiKey\(\) const \{[\s\S]*?\n\}/)[0];
-  assert.match(getter, /String key = lastFmApiKey;\s*key.trim\(\);/);
-  assert.match(getter, /#ifdef SIMPLE_RADIO_LASTFM_API_KEY\s*if \(!key.length\(\)\) \{\s*key = SIMPLE_RADIO_LASTFM_API_KEY;\s*key.trim\(\);/);
-  assert.match(getter, /return key;/);
-});
-
-test("search and web key-status use the same effective value without returning the secret", () => {
-  assert.match(read("src/artwork/artwork_cache.cpp"), /String apiKey = AppConfig::instance\(\).effectiveLastFmApiKey\(\)/);
-  const json = config.match(/String AppConfig::toJson\(\) const \{[\s\S]*?\n\}/)[0];
-  assert.match(json, /doc\["hasLastFmApiKey"\] = effectiveLastFmApiKey\(\).length\(\) > 0/);
-  assert.doesNotMatch(json, /doc\["lastFmApiKey"\]/);
-  const save = config.match(/bool AppConfig::save\(\) \{[\s\S]*?\n\}/)[0];
-  assert.match(save, /doc\["lastFmApiKey"\] = lastFmApiKey;/);
-  assert.doesNotMatch(save, /effectiveLastFmApiKey/);
+test("Integrations lists the four keyless sources and keeps the MQTT editor", () => {
+  for (const lang of ["hu", "en", "template"]) {
+    assert.match(read("data/i18n/"+lang+".js"), /"ui.artworkProviders": "MusicBrainz \/ Cover Art Archive · iTunes · Deezer · Wikip[eé]dia"/);
+  }
+  assert.match(read("data/ui.js"), /serviceButton\("mqtt", tr\("ui.mqttSettings"/);
+  assert.match(read("data/ui.js"), /tr\("ui.artworkProviders"/);
 });

@@ -589,6 +589,7 @@ static String systemStatusJson(bool includeLayoutTiming) {
   status["playing"] = player.playing;
   status["station"] = player.station;
   status["volume"] = player.volume;
+  if (!player.volume) status["restoreVolume"] = player.restoreVolume;
   status["streamConnectionState"] = streamConnectionStateName(player.streamConnectionState);
   status["streamConnectFailures"] = player.streamConnectFailures;
   status["decodedAudioBlocks"] = AudioMeter::instance().decodedBlocks.load(std::memory_order_relaxed);
@@ -744,6 +745,10 @@ static String hardwareCapabilitiesJson() {
   frontLed["runtimeConfig"] = true;
   frontLed["type"] = FrontLedPolicy::name(ledHardware.type);
   frontLed["count"] = ledHardware.count;
+  frontLed["logoCount"] = ledHardware.logoCount;
+  frontLed["logoLight"] = true;
+  frontLed["logoDataPin"] = ledHardware.logoDataPin;
+  frontLed["separateLogoPin"] = true;
   frontLed["dataPin"] = ledHardware.dataPin;
   frontLed["redPin"] = ledHardware.redPin; frontLed["greenPin"] = ledHardware.greenPin; frontLed["bluePin"] = ledHardware.bluePin;
   frontLed["inverted"] = ledHardware.inverted;
@@ -2101,7 +2106,6 @@ static void processSettingsSave() {
     int status = 200;
     SR_PERF_WAIT(SettingsWait, millis() - job->startedMs);
     String response;
-    const String previousLastFmApiKey = AppConfig::instance().lastFmApiKey;
     if (timedOut || otaUploadActive || rebootPending) {
       status = 503;
       response = "Settings save temporarily unavailable";
@@ -2114,9 +2118,6 @@ static void processSettingsSave() {
       status = 500;
       response = "Failed to save config";
     } else {
-      if (previousLastFmApiKey != AppConfig::instance().lastFmApiKey) {
-        ArtworkCache::instance().retryCurrentAlbumLookup();
-      }
       AppConfig::instance().applyTimeZone();
       StatusLed::instance().applyConfig();
       requestDisplayConfigRefresh();
@@ -3002,8 +3003,6 @@ void webServerBegin() {
     setString("displayClockStyle");
     setString("displayFooterMode");
     setString("displayArtworkMode");
-    setString("lastFmApiKey");
-    setBool("clearLastFmApiKey");
     setString("displayVuStyle");
     setString("themeAccent");
     setString("themeCustomColor");
@@ -3088,6 +3087,10 @@ void webServerBegin() {
     setInt("frontLedBrightness");
     setInt("frontLedStandbyBrightness");
     setString("frontLedColor");
+    setString("frontLedLogoMode");
+    setString("frontLedLogoColor");
+    setString("frontLedLogoStandbyMode");
+    setString("frontLedLogoStandbyColor");
     setString("frontLedType");
     // Do not turn malformed hardware values such as "2.5" into a valid GPIO.
     // Leave them as strings so applyJson rejects the whole settings transaction.
@@ -3097,7 +3100,8 @@ void webServerBegin() {
       if (value != String(value.toInt())) doc[name] = value;
       else doc[name] = value.toInt();
     };
-    for (const char* name : {"frontLedCount", "frontLedDataPin", "frontLedRedPin", "frontLedGreenPin", "frontLedBluePin", "frontLedStartPixel"}) setLedInteger(name);
+    for (const char* name : {"frontLedCount", "frontLedDataPin", "frontLedRedPin", "frontLedGreenPin", "frontLedBluePin", "frontLedStartPixel",
+                             "frontLedLogoCount", "frontLedLogoDataPin", "frontLedLogoBrightness", "frontLedLogoStandbyBrightness"}) setLedInteger(name);
     for (const char* name : {"frontLedInverted", "frontLedVolumeEnabled", "frontLedReverse"}) {
       if (!request->hasParam(name, true)) continue;
       const String value = request->getParam(name, true)->value();

@@ -262,8 +262,8 @@ template<class Client> bool request(Client& client, const String& url, size_t li
   http.setTimeout(remaining(transfer.options.deadlineMs, READ_MS));
   http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
   http.setUserAgent("SimpleRadio/" APP_VERSION " (https://github.com/zsocasog/simpleradio)");
-  const char* headers[] = {"Content-Type", "Transfer-Encoding"};
-  http.collectHeaders(headers, 2);
+  const char* headers[] = {"Content-Type", "Transfer-Encoding", "Retry-After"};
+  http.collectHeaders(headers, sizeof(headers) / sizeof(headers[0]));
   auto finish = [&]() {
     // This is a one-shot request. Do not drain/poll a socket that the server
     // may already have closed after a complete response or a rejected status.
@@ -278,6 +278,7 @@ template<class Client> bool request(Client& client, const String& url, size_t li
   response.status = http.GET();
   response.location = http.getLocation();
   response.contentType = http.header("Content-Type");
+  response.retryAfterMs = ArtworkHttpPolicy::retryAfterMs(http.header("Retry-After").c_str());
   if (redirectStatus(response.status)) {
     finish();
     return true;
@@ -353,7 +354,7 @@ String publicImageUrl(const String& url) {
   // Only public artwork hosts verified to serve HTTP. Keep API keys, signed
   // URLs and arbitrary station endpoints on their advertised transport.
   if (url.indexOf('?') >= 0 || url.indexOf('@') >= 0) return url;
-  if (server == "lastfm-img.freetls.fastly.net" || server == "cdn-images.dzcdn.net" ||
+  if (server == "cdn-images.dzcdn.net" ||
       server.endsWith(".mzstatic.com") || server == "i.imgur.com" ||
       server == "coverartarchive.org" || server == "archive.org" ||
       server.endsWith(".archive.org")) return "http://" + url.substring(8);
@@ -429,6 +430,7 @@ bool get(const String& url, size_t limit, Response& response, const Options& sup
     // The next attempt waits for the save response to drain, then resumes the
     // same public GET/range without losing the caller's overall deadline.
     response.status = 0;
+    response.retryAfterMs = 0;
     response.contentType = "";
     response.location = "";
     response.error = "";

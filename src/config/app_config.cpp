@@ -164,31 +164,60 @@ static bool isHexDigit(char c) {
          (c >= 'A' && c <= 'F');
 }
 
+static bool validHexColor(const String& value) {
+  if (value.length() != 7 || value[0] != '#') return false;
+  for (uint8_t i = 1; i < 7; ++i) {
+    if (!isHexDigit(value[i])) return false;
+  }
+  return true;
+}
+
 static String normalizeHexColor(String value) {
   value.trim();
-  if (value.length() != 7 || value[0] != '#') return "#a9f7bf";
-  for (uint8_t i = 1; i < 7; ++i) {
-    if (!isHexDigit(value[i])) return "#a9f7bf";
-  }
+  if (!validHexColor(value)) return "#a9f7bf";
   value.toLowerCase();
   return value;
+}
+
+struct LogoKeys { const char *mode, *color, *brightness; };
+static constexpr LogoKeys logoKeys{"frontLedLogoMode", "frontLedLogoColor", "frontLedLogoBrightness"};
+static constexpr LogoKeys standbyLogoKeys{"frontLedLogoStandbyMode", "frontLedLogoStandbyColor", "frontLedLogoStandbyBrightness"};
+
+static bool readLogoLight(const JsonDocument& doc, const LogoKeys& keys, AppConfig::LogoLight& light) {
+  if (!doc[keys.mode].isUnbound()) {
+    if (!doc[keys.mode].is<const char*>()) return false;
+    light.mode = FrontLedPolicy::parseLogoMode(doc[keys.mode].as<const char*>());
+    if (light.mode == FrontLedPolicy::LogoMode::Invalid) return false;
+  }
+  if (!doc[keys.color].isUnbound()) {
+    if (!doc[keys.color].is<const char*>()) return false;
+    light.color = doc[keys.color].as<String>();
+    light.color.trim();
+    if (!validHexColor(light.color)) return false;
+    light.color.toLowerCase();
+  }
+  if (!doc[keys.brightness].isUnbound()) {
+    if (!doc[keys.brightness].is<uint8_t>()) return false;
+    light.brightness = doc[keys.brightness].as<uint8_t>();
+  }
+  return true;
+}
+
+void AppConfig::writeLogoSettings(JsonDocument& doc) const {
+  doc["frontLedLogoCount"] = frontLedLogoCount;
+  doc["frontLedLogoDataPin"] = frontLedLogoDataPin;
+  auto write = [&](const LogoKeys& keys, const LogoLight& light) {
+    doc[keys.mode] = FrontLedPolicy::name(light.mode);
+    doc[keys.color] = light.color;
+    doc[keys.brightness] = light.brightness;
+  };
+  write(logoKeys, frontLedLogo);
+  write(standbyLogoKeys, frontLedLogoStandby);
 }
 
 AppConfig& AppConfig::instance() {
   static AppConfig config;
   return config;
-}
-
-String AppConfig::effectiveLastFmApiKey() const {
-  String key = lastFmApiKey;
-  key.trim();
-#ifdef SIMPLE_RADIO_LASTFM_API_KEY
-  if (!key.length()) {
-    key = SIMPLE_RADIO_LASTFM_API_KEY;
-    key.trim();
-  }
-#endif
-  return key;
 }
 
 void AppConfig::applyTimeZone() const {
@@ -228,9 +257,36 @@ void AppConfig::load() {
   // applyJson also enforces the compiled hardware profile. Run it for an empty
   // document too, so first boot cannot expose impossible default states.
   FrontLedPolicy::Hardware savedLed;
-  if (!readFrontLedHardware(doc, savedLed)) {
+  // Old profiles used the board LED as the default data or PWM pin. Preserve
+  // the counts and preferences, but never silently move a live output to a new pin.
+  const auto savedType = FrontLedPolicy::parseType(doc["frontLedType"] | frontLedType.c_str());
+  bool needsWiring = false;
+  for (const char* key : {"frontLedDataPin", "frontLedLogoDataPin", "frontLedRedPin", "frontLedGreenPin", "frontLedBluePin"}) {
+    if (!FrontLedPolicy::boardLedPin(doc[key] | -1)) continue;
+    const bool pixelPin = !strcmp(key, "frontLedDataPin") || !strcmp(key, "frontLedLogoDataPin");
+    if (savedType == (pixelPin ? FrontLedPolicy::Type::NeoPixel : FrontLedPolicy::Type::Pwm)) needsWiring = true;
+    doc[key] = -1;
+  }
+  if (needsWiring) {
+    doc["frontLedType"] = "none";
+    doc["frontLedEnabled"] = false;
+    Serial.println("[led] board RGB pin reserved; select external LED wiring");
+  }
+  // Recover a malformed optional zone independently of the existing ring.
+  bool validLed = readFrontLedHardware(doc, savedLed);
+  if (!validLed && !doc["frontLedLogoCount"].isUnbound() && (doc["frontLedLogoDataPin"] | -1) == -1) {
+    doc.remove("frontLedLogoCount");
+    validLed = readFrontLedHardware(doc, savedLed);
+  }
+  for (const auto& keys : {logoKeys, standbyLogoKeys}) {
+    LogoLight light{0};
+    if (!readLogoLight(doc, keys, light)) {
+      doc.remove(keys.mode); doc.remove(keys.color); doc.remove(keys.brightness);
+    }
+  }
+  if (!validLed) {
     // A changed hardware profile must not discard otherwise valid settings.
-    for (const char* key : {"frontLedType", "frontLedCount", "frontLedDataPin", "frontLedRedPin",
+    for (const char* key : {"frontLedType", "frontLedCount", "frontLedLogoCount", "frontLedLogoDataPin", "frontLedDataPin", "frontLedRedPin",
                            "frontLedGreenPin", "frontLedBluePin", "frontLedInverted", "frontLedOrder"}) doc.remove(key);
     frontLedType = "none"; frontLedDataPin = frontLedRedPin = frontLedGreenPin = frontLedBluePin = -1;
     doc["frontLedEnabled"] = false;
@@ -281,7 +337,6 @@ bool AppConfig::save() {
   doc["displayFooterMode"] = displayFooterMode;
   doc["touchGuideSeen"] = touchGuideSeen;
   doc["displayArtworkMode"] = displayArtworkMode;
-  doc["lastFmApiKey"] = lastFmApiKey;
   doc["displayVuStyle"] = displayVuStyle;
   doc["themeAccent"] = themeAccent;
   doc["themeCustomColor"] = themeCustomColor;
@@ -364,6 +419,7 @@ bool AppConfig::save() {
   doc["frontLedVolumeEnabled"] = frontLedVolumeEnabled;
   doc["frontLedStartPixel"] = frontLedStartPixel;
   doc["frontLedReverse"] = frontLedReverse;
+  writeLogoSettings(doc);
 
   if (doc.overflowed()) return false; // Never replace settings with a partial document.
   if (!writeJsonAtomic(CONFIG_FILE, doc, true)) return false;
@@ -410,8 +466,6 @@ String AppConfig::toJson() const {
   doc["displayClockStyle"] = displayClockStyle;
   doc["displayFooterMode"] = displayFooterMode;
   doc["displayArtworkMode"] = displayArtworkMode;
-  doc["hasLastFmApiKey"] = effectiveLastFmApiKey().length() > 0;
-  doc["hasSavedLastFmApiKey"] = lastFmApiKey.length() > 0;
   doc["displayVuStyle"] = displayVuStyle;
   doc["themeAccent"] = themeAccent;
   doc["themeCustomColor"] = themeCustomColor;
@@ -494,6 +548,7 @@ String AppConfig::toJson() const {
   doc["frontLedVolumeEnabled"] = frontLedVolumeEnabled;
   doc["frontLedStartPixel"] = frontLedStartPixel;
   doc["frontLedReverse"] = frontLedReverse;
+  writeLogoSettings(doc);
 
   String out;
   serializeJson(doc, out);
@@ -503,6 +558,8 @@ String AppConfig::toJson() const {
 FrontLedPolicy::Hardware AppConfig::frontLedHardware() const {
   FrontLedPolicy::Hardware hw;
   hw.type = FrontLedPolicy::parseType(frontLedType.c_str()); hw.count = frontLedCount;
+  hw.logoCount = frontLedLogoCount;
+  hw.logoDataPin = frontLedLogoDataPin;
   hw.dataPin = frontLedDataPin; hw.redPin = frontLedRedPin; hw.greenPin = frontLedGreenPin; hw.bluePin = frontLedBluePin;
   hw.inverted = frontLedInverted; hw.order = FrontLedPolicy::parseOrder(frontLedOrder.c_str());
   return hw;
@@ -523,7 +580,8 @@ bool AppConfig::readFrontLedHardware(const JsonDocument& doc, FrontLedPolicy::Ha
     if (!doc[key].is<int>()) return false;
     field = doc[key].as<int>(); return true;
   };
-  if (!integer("frontLedCount", hw.count) || !integer("frontLedDataPin", hw.dataPin) ||
+  if (!integer("frontLedCount", hw.count) || !integer("frontLedLogoCount", hw.logoCount) ||
+      !integer("frontLedDataPin", hw.dataPin) || !integer("frontLedLogoDataPin", hw.logoDataPin) ||
       !integer("frontLedRedPin", hw.redPin) || !integer("frontLedGreenPin", hw.greenPin) ||
       !integer("frontLedBluePin", hw.bluePin)) return false;
   if (!doc["frontLedInverted"].isUnbound()) {
@@ -547,6 +605,8 @@ bool AppConfig::applyJson(const JsonDocument& doc) {
   const I18n::Pack* language = I18n::find(doc["language"].as<const char*>());
   if (!doc["language"].isUnbound() && !language) return false;
   if (!validFrontLedVolume(doc)) return false;
+  LogoLight logo = frontLedLogo, standbyLogo = frontLedLogoStandby;
+  if (!readLogoLight(doc, logoKeys, logo) || !readLogoLight(doc, standbyLogoKeys, standbyLogo)) return false;
   FrontLedPolicy::Hardware ledHardware;
   if (!readFrontLedHardware(doc, ledHardware)) return false;
   IrLayoutAllocator codeAllocator;
@@ -593,13 +653,6 @@ bool AppConfig::applyJson(const JsonDocument& doc) {
   if (doc["displayArtworkMode"].is<const char*>()) {
     displayArtworkMode = doc["displayArtworkMode"].as<String>();
     if (displayArtworkMode != "album") displayArtworkMode = "logo";
-  }
-  if (doc["clearLastFmApiKey"].is<bool>() && doc["clearLastFmApiKey"].as<bool>()) {
-    lastFmApiKey = "";
-  } else if (doc["lastFmApiKey"].is<const char*>()) {
-    String key = doc["lastFmApiKey"].as<String>();
-    key.trim();
-    if (key.length()) lastFmApiKey = key;
   }
   if (doc["displayVuStyle"].is<const char*>()) {
     displayVuStyle = doc["displayVuStyle"].as<String>();
@@ -729,13 +782,17 @@ bool AppConfig::applyJson(const JsonDocument& doc) {
   if (!encoderEnabled) secondEncoderEnabled = false;
   encoderMode = secondEncoderEnabled ? "dual_volume_station" : "single_volume_picker";
   frontLedType = FrontLedPolicy::name(ledHardware.type); frontLedCount = ledHardware.count;
+  frontLedLogoCount = ledHardware.logoCount;
+  frontLedLogoDataPin = ledHardware.logoDataPin;
+  frontLedLogo = logo;
+  frontLedLogoStandby = standbyLogo;
   frontLedDataPin = ledHardware.dataPin; frontLedRedPin = ledHardware.redPin;
   frontLedGreenPin = ledHardware.greenPin; frontLedBluePin = ledHardware.bluePin;
   frontLedInverted = ledHardware.inverted; frontLedOrder = FrontLedPolicy::name(ledHardware.order);
   if (doc["frontLedVolumeEnabled"].is<bool>()) frontLedVolumeEnabled = doc["frontLedVolumeEnabled"];
   if (doc["frontLedReverse"].is<bool>()) frontLedReverse = doc["frontLedReverse"];
   if (doc["frontLedStartPixel"].is<int>()) frontLedStartPixel = doc["frontLedStartPixel"].as<int>();
-  if (ledHardware.type == FrontLedPolicy::Type::NeoPixel) frontLedStartPixel = min(int(frontLedStartPixel), ledHardware.count);
+  if (ledHardware.type == FrontLedPolicy::Type::NeoPixel) frontLedStartPixel = min(int(frontLedStartPixel), ledHardware.ringCount());
 
   return true;
 }

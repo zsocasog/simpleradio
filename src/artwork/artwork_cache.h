@@ -48,7 +48,6 @@ public:
   void cancelIdlePrewarm();
   void notifyAudioConnectStarting();
   void notifyAudioConnectResult(bool connected);
-  void retryCurrentAlbumLookup();
   String lastDownloadStatus();
   unsigned long lastDownloadStatusAgeMs();
   bool audioReady() const { return audioConnectionReady; }
@@ -59,9 +58,10 @@ private:
 
   enum class AlbumArtworkProvider : uint8_t {
     MusicBrainz,
-    LastFm,
+    Wikipedia,
     Deezer,
-    ITunes
+    ITunes,
+    ITunesAlternate
   };
 
   struct AlbumArtworkFallbacks {
@@ -70,26 +70,29 @@ private:
     std::vector<String> artistCollections;
     std::vector<String> unverified;
     std::vector<String> compilations;
+    std::vector<String> subtitleSingles;
+
+    bool empty() const {
+      return singles.empty() && sharedSingles.empty() && artistCollections.empty() &&
+             unverified.empty() && compilations.empty() && subtitleSingles.empty();
+    }
   };
 
   struct AlbumArtworkSearch {
     AlbumSearchPolicy::MusicBrainzRound musicBrainz;
     bool retryReleaseGroup = false;
+    bool itunesMiss = false;
+    // Keep new credit recoveries out of empty() so they can never suppress
+    // existing providers, storefronts, or a previously successful fallback.
+    std::vector<String> creditCovers;
     // Per-song identity proof, never a guessed acronym or a global alias map.
     String artistMbid;
     std::vector<String> artistAliases;
     bool artistIdentityAmbiguous = false;
     bool artistAliasLookupAttempted = false;
-    // Exact track.getInfo credit, scoped to THIS search/track, never a global
+    // Exact MusicBrainz credit, scoped to THIS search/track, never a global
     // artist alias or permission to ignore an unconfirmed guest.
-    bool lastFmConfirmedRecordingCredits = false;
-    struct DeferredAlbum {
-      String mbid;
-      String artist;
-      String title;
-      String cover;
-      int quality = 0;
-    } lastFmAlbum;
+    bool confirmedRecordingCredits = false;
   };
 
   bool download(const String& url, String& outPath, uint32_t budgetMs = 0, bool allowSecureFallback = true, const String& cacheKey = "",
@@ -210,7 +213,6 @@ private:
   // again by the time a cancelled network request returns to the worker.
   std::atomic<uint32_t> albumSearchGeneration{0};
   volatile unsigned long lastServiceMs = 0;
-  volatile bool albumLookupRetryRequested = false;
   String deferredArtworkUrl;
   int deferredArtworkStationId = -1;
   int pendingPlaybackStationId = -1;

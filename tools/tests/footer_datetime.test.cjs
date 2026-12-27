@@ -8,17 +8,21 @@ function metrics(name) {
  const lineHeight=+fonts.match(new RegExp('kLcdFont'+name+' PROGMEM = \\{[^}]+, \\d+, (\\d+), \\d+\\}'))[1];
  return {glyphs,lineHeight};
 }
-test('all volume and brightness values fit the numeric transfer and leave the speaker and percent untouched',()=>{
+test('the volume percent follows all 101 values, with room to clear the previous unit on both LCD sizes',()=>{
  const draw=source.match(/static void paintPlayerLevel\([^]*?\n\}/)[0];
- const geometry=draw.slice(draw.indexOf('const int labelH'),draw.indexOf('LayoutRect region'))
+ const geometry=draw.slice(draw.indexOf('const int mid'),draw.indexOf('LayoutRect region'))
    .replaceAll('const int ','const ').replace('TouchIcons::Size','28')
    .replace('const start = INFO_X + growth;', '').replace('const width = INFO_W - growth;', '')
-   .replace('top + INFO_REGION_H / 2 + labelH / 2','sy(36) + Math.floor(sy(198)/2) + Math.floor(labelH/2)')
+   .replace('top + INFO_REGION_H / 2','sy(36) + Math.floor(sy(198)/2)')
    .replace(/(const iconLeft = ).*?\+ (\(.+\) \/ 2);/,'$1start + Math.floor($2);');
  const layout=new Function('ss','sy','start','width','uiTextWidth','digits','unit','fontLineHeight','light',
-   geometry+'return {iconLeft,iconW,digitLeft,digitW,digitRight,bandH,labelH,mid};');
+   geometry+'return {iconLeft,iconW,digitLeft,digitW,digitRight,bandH,mid,valueBandW,unitW};');
+ const percent=new Function('light','digitLeft','digitW','uiTextWidth','number','digits','ss',
+   'return '+draw.match(/const int percentX = ([^;]+);/)[1].replace('(uiTextWidth(number, digits) + 1) / 2','Math.ceil(uiTextWidth(number, digits)/2)')+';');
  const uiTextWidth=(s,f)=>[...s].reduce((w,ch)=>w+f.glyphs.get(ch).advance,0);
- assert.match(draw,/if \(!digitsOnly\)[^]*?if \(light\) drawTouchSun[^]*?else \{\s+drawUiText\(fitTextForFont\(I18n::current\(\).VOLUME_TITLE/);
+ assert.match(draw,/if \(!digitsOnly\)[^]*?if \(light\) drawTouchSun[^]*?drawVolumeControls\(out, ox, oy, muted, alpha\)/);
+ assert.match(draw,/muted \? t.VOLUME_MUTED : t.VOLUME_TITLE/);
+ assert.match(draw,/muted \? volumeRestoreLevel : value/);
  assert.match(draw,/COMPACT_LCD \? kLcdFontTitle : kLcdFontLevel/);
  for(const [w,h] of [[480,320],[320,240]]) for(const light of [false,true]){
   const sx=n=>Math.round(n*w/480),sy=n=>Math.round(n*h/320),ss=n=>Math.min(sx(n),sy(n));
@@ -27,18 +31,26 @@ test('all volume and brightness values fit the numeric transfer and leave the sp
    const start=sx(214)+growth,width=w-start-sx(22);
    const box=layout(ss,sy,start,width,uiTextWidth,digits,unit,f=>f.lineHeight,light);
    const top=box.mid-Math.floor(box.bandH/2);
-   if(light) assert.equal(box.labelH,0);
-   else {
-    assert.ok(top-box.labelH>=sy(82) && top+box.bandH<=sy(188));
-    assert.ok(box.labelH>=unit.lineHeight && uiTextWidth('Hangerő',unit)<=width);
+   if(!light) {
+    assert.ok(top>=sy(62)+unit.lineHeight/2 && top+box.bandH<=sy(163));
+    assert.ok(sy(62)-unit.lineHeight/2 >=sy(36) && sy(226)<=sy(36)+sy(198));
+    assert.ok(uiTextWidth('Hangerő',unit)<=width && uiTextWidth('Némítva',unit)<=width);
     assert.ok(digits.glyphs.get('8').height>metrics(w===480?'Large':'Artist').glyphs.get('8').height);
    }
-   assert.ok(box.iconLeft>=start && box.iconLeft+box.iconW<box.digitLeft);
+   assert.ok(box.iconLeft>=start && box.iconLeft+box.iconW<=box.digitLeft);
    assert.ok(box.digitLeft+box.digitW+uiTextWidth('%',unit)<=start+width);
-   assert.equal(box.digitW%4,0);
+   assert.equal(box.valueBandW%4,0);
+   assert.ok(box.digitLeft+box.valueBandW<=start+width);
+   assert.equal(box.unitW,uiTextWidth('%',unit));
    for(let v=0;v<=100;v++){
     const textW=uiTextWidth(String(v),digits);
+    const pct=percent(light,box.digitLeft,box.digitW,uiTextWidth,String(v),digits,ss);
     let pen=light?box.digitRight-textW:box.digitLeft+box.digitW/2-Math.floor(textW/2);
+    assert.equal(pct-pen-textW,ss(4));
+    if(!light) {
+     assert.ok(pct+box.unitW<=box.digitLeft+box.valueBandW);
+     assert.ok(Math.abs((pen+pct+box.unitW)/2-(start+width/2))<=2);
+    } else assert.equal(pct,box.digitLeft+box.valueBandW);
     for(const ch of String(v)){
      const g=digits.glyphs.get(ch);
      assert.ok(pen+g.x>=box.digitLeft && pen+g.x+g.width<=box.digitLeft+box.digitW);
@@ -73,7 +85,7 @@ test('short station names stay centered, long ones scroll within a buffered stri
  assert.match(body,/middle_center/);
  assert.match(source,/drawUiTextOnSprite\(line, text, -offset, 0, font/);
  const frame=source.match(/void Display::renderTextFooterFrame\(\) \{[^]*?\n\}/)[0];
- for(const guard of ['footerVolume.active','stationPickerActive','playerSlide.running','isVolumeScreenActive()','idleClockActive','DisplayFooterMode::Station']) assert.ok(frame.includes(guard));
+ for(const guard of ['levelFeedbackActive()','stationPickerActive','playerSlide.running','idleClockActive','DisplayFooterMode::Station']) assert.ok(frame.includes(guard));
 });
 
 test('station strip waits at each end, reverses and never scrolls if the name fits',()=>{

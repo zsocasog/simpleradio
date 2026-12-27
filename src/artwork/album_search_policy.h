@@ -7,6 +7,41 @@ constexpr uint32_t LOOKUP_BUDGET_MS = 35000;
 constexpr uint32_t IMAGE_BUDGET_MS = 12000;
 constexpr uint32_t PROVIDER_BUDGET_MS = 12000;
 constexpr uint32_t MIN_PROVIDER_BUDGET_MS = 3000;
+
+// Owned by the single artwork worker. A pause only skips requests, it never
+// sleeps the worker or consumes another provider's search time.
+struct ProviderPause {
+  uint32_t startedMs = 0;
+  uint32_t durationMs = 0;
+
+  constexpr uint32_t remaining(uint32_t now) const {
+    const uint32_t elapsed = now - startedMs;
+    return elapsed < durationMs ? durationMs - elapsed : 0;
+  }
+  constexpr void start(uint32_t now, uint32_t delayMs, uint32_t retryAfterMs) {
+    startedMs = now;
+    durationMs = delayMs > retryAfterMs ? delayMs : retryAfterMs;
+  }
+};
+
+struct MusicBrainzPause : ProviderPause {
+  uint8_t failures = 0;
+
+  constexpr void response(uint32_t now, int status, uint32_t retryAfterMs) {
+    if (status == 200) {
+      failures = 0;
+      durationMs = 0;
+    } else if (status == 503 || status == 429) {
+      // Allow the existing deferred retry on the first transient 503. If
+      // overload persists, probe again after 5, 10, 20, then 30 minutes.
+      if (failures < 5) ++failures;
+      if (status == 429 && failures == 1) failures = 2;
+      constexpr uint32_t delays[] = {1000, 300000, 600000, 1200000, 1800000};
+      start(now, delays[failures - 1], retryAfterMs);
+    }
+  }
+};
+
 // Mirror discovery is optional: preserve the advertised file's download window.
 constexpr uint32_t ARCHIVE_METADATA_MS = 2000;
 constexpr uint32_t ARCHIVE_FILE_RESERVE_MS = 6000;

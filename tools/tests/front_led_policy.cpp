@@ -5,17 +5,21 @@ static_assert(parseType("rgbw") == Type::Invalid);
 static_assert(parseOrder("GRB") == Order::GRB && parseOrder("grb") == Order::Invalid);
 static_assert(!allowedPin(TFT_BL_PIN) && !allowedPin(I2S_DOUT_PIN) && !allowedPin(IR_PIN_HW));
 static_assert(!allowedPin(0) && !allowedPin(3) && !allowedPin(19) && !allowedPin(20) && !allowedPin(35) && !allowedPin(46));
-static_assert(allowedPin(38) && allowedPin(39) && allowedPin(40) && allowedPin(48));
+static_assert(!allowedPin(38) && !allowedPin(48) && allowedPin(39) && allowedPin(40));
+static_assert(defaultHardware().dataPin == -1);
 constexpr bool validation() {
   Hardware h = defaultHardware();
   if (!valid(h) || h.type != Type::None) return false;
-  h.type = Type::NeoPixel; h.count = 64; h.dataPin = 48;
+  h.type = Type::NeoPixel; h.count = 64;
+  for (int blocked : {-1, 38, 48, TFT_BL_PIN}) { h.dataPin = blocked; if (valid(h)) return false; }
+  h.dataPin = 47;
   if (!valid(h)) return false;
   h.count = 65; if (valid(h)) return false;
   h.count = 0; if (valid(h)) return false;
   h.count = 16; h.dataPin = TFT_BL_PIN; if (valid(h)) return false;
-  h.type = Type::Pwm; h.redPin = 40; h.greenPin = 39; h.bluePin = 38;
+  h.type = Type::Pwm; h.redPin = 40; h.greenPin = 39; h.bluePin = 41;
   if (!valid(h)) return false;
+  for (int blocked : {38, 48}) { h.bluePin = blocked; if (valid(h)) return false; }
   h.bluePin = 39; if (valid(h)) return false;
   h.bluePin = I2S_DOUT_PIN; if (valid(h)) return false;
   return true;
@@ -87,3 +91,38 @@ constexpr bool pixelMapping() {
   return !sameFrame(f, same);
 }
 static_assert(pixelMapping());
+constexpr bool logoZones() {
+  Hardware hw = defaultHardware();
+  hw.type = Type::NeoPixel; hw.dataPin = 47; hw.count = 15;
+  if (!valid(hw) || hw.logoCount != 0 || hw.ringCount() != 15) return false;
+  Hardware original = hw;
+  for (int bad : {-1, 15, 16, 255}) { hw.logoCount = bad; if (valid(hw)) return false; }
+  hw.logoCount = 3;
+  if (!valid(hw) || same(hw, original) || hw.ringCount() != 12) return false;
+  if (hw.separateLogo()) return false;
+  const Hardware shared = hw;
+  for (int bad : {-2, 38, 48, 47, TFT_BL_PIN, 49}) { hw.logoDataPin = bad; if (valid(hw)) return false; }
+  hw.logoDataPin = 42;
+  if (!valid(hw) || !hw.separateLogo() || same(hw, shared) || hw.ringCount() != 12) return false;
+  if (symbols(hw.ringCount()) + symbols(hw.logoCount) != symbols(hw.count) + 1) return false;
+  hw.logoCount = 0;
+  if (valid(hw)) return false;
+  for (auto mode : {LogoMode::Sync, LogoMode::Off, LogoMode::Theme, LogoMode::Custom}) {
+    if (parseLogoMode(name(mode)) != mode) return false;
+    if (logoLight(false, mode, {255,255,255}, {255,255,255}, {255,255,255}, 255)[0]) return false;
+  }
+  if (parseLogoMode("blink") != LogoMode::Invalid) return false;
+  const Color ring = {35,45,55}, theme = {255,0,0}, custom = {0,255,0};
+  if (logoLight(true, LogoMode::Sync, ring, theme, custom, 0)[2] != 55 ||
+      logoLight(true, LogoMode::Theme, ring, theme, custom, 77)[0] != 77 ||
+      logoLight(true, LogoMode::Off, ring, theme, custom, 128)[1] != 0) return false;
+  // Blank panel, independently lit logo. The ring must remain black.
+  Frame f{}; f.logoCount = 3;
+  f.logoColor = logoLight(true, LogoMode::Custom, {}, theme, custom, 13);
+  if (pixel(f, 11, 15)[1] || pixel(f, 12, 15)[1] != 13 || pixel(f, 14, 15)[1] != 13) return false;
+  Frame prior = f; f.logoColor = {};
+  if (sameFrame(f, prior)) return false;
+  f.color = ring; f.volume = 50; f.weight = 255;
+  return pixel(f, 0, 4)[0] == 17 && pixel(f, 1, 4)[0] == 0;
+}
+static_assert(logoZones());

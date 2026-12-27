@@ -6,7 +6,7 @@
 
 using namespace TouchControls;
 constexpr Target player{View::Player, Action::Reveal};
-constexpr Target meter{View::Volume, Action::VolumeDrag};
+constexpr Target meter{View::InlineVolume, target(View::InlineVolume, 400, 280)};
 constexpr Target volumeButton{View::Toolbar, target(View::Toolbar, 354, 282)};
 constexpr Target station{View::Stations, Action::StationRow, 22, 7, 4};
 
@@ -19,13 +19,13 @@ constexpr bool volumeTakeover() {
   g.update(Contact::Single, volumeButton, 0, 354, 282);
   if (g.update(Contact::Released, volumeButton, 0, 0, 0).action != Action::Volume) return false;
   // Touching the right edge at low volume must not send an absolute volume.
-  if (g.update(Contact::Single, meter, 0, 400, 165).action != Action::None) return false;
-  auto move = g.update(Contact::Single, meter, 0, 416, 165);
+  if (g.update(Contact::Single, meter, 0, 400, 280).action != Action::None) return false;
+  auto move = g.update(Contact::Single, meter, 0, 416, 280);
   if (move.action != Action::VolumeDrag || move.value != 4) return false;
   g.sentSteps += move.value;
-  if (g.update(Contact::Single, meter, 0, 416, 165).action != Action::None) return false;
+  if (g.update(Contact::Single, meter, 0, 416, 280).action != Action::None) return false;
   // A concurrent encoder turn is retained: only the new finger movement is sent.
-  if (g.update(Contact::Single, meter, 0, 408, 165).value != -2) return false;
+  if (g.update(Contact::Single, meter, 0, 408, 280).value != -2) return false;
   return g.update(Contact::Released, meter, 0, 0, 0).action == Action::None;
 }
 
@@ -40,7 +40,7 @@ constexpr bool wakeAndCancel() {
   g.update(Contact::Cancel, player, 0, 0, 0);
   if (g.update(Contact::Released, player, 0, 0, 0).action != Action::None) return false;
   g.update(Contact::Single, volumeButton, 0, 200, 190);
-  Target remoteFeedback{View::VolumeFeedback, Action::Volume};
+  Target remoteFeedback{View::InlineVolume, Action::Mute};
   return g.update(Contact::Released, remoteFeedback, 0, 0, 0).action == Action::None;
 }
 
@@ -259,8 +259,65 @@ constexpr bool liftOff() {
   return true;
 }
 static_assert(liftOff());
-static_assert(playerLevelValue.contains(336, 135) && !playerLevelValue.contains(466, 278));
-static_assert(target(View::InlineVolume, 200, 282) == Action::None);
+static_assert(target(View::InlineVolume, 200, 282) == Action::VolumeDrag);
+static_assert(target(View::InlineVolume, 264, 196) == Action::Quieter);
+static_assert(target(View::InlineVolume, 336, 196) == Action::Mute);
+static_assert(target(View::InlineVolume, 408, 196) == Action::Louder);
+static_assert(target(View::InlineVolume, 336, 112) == Action::Dismiss);
+
+constexpr bool volumeStepsAndRelease(uint32_t now) {
+  constexpr Target plus{View::InlineVolume, Action::Louder};
+  constexpr Target mute{View::InlineVolume, Action::Mute};
+  Gesture g;
+  auto sample = [&](Contact c, Target t, int x, int y, uint32_t dt) {
+    return g.update(c,t,0,x,y,now+dt).action;
+  };
+  sample(Contact::Released,plus,0,0,0);
+  sample(Contact::Single,plus,408,196,10);
+  if (sample(Contact::Released,plus,408,196,80) != Action::Louder) return false;
+  sample(Contact::Single,plus,408,196,100);
+  if (sample(Contact::Single,plus,408,196,529) != Action::None ||
+      sample(Contact::Single,plus,408,196,530) != Action::Louder ||
+      sample(Contact::Single,plus,408,196,600) != Action::None ||
+      sample(Contact::Single,plus,408,196,635) != Action::Louder ||
+      sample(Contact::Released,plus,408,196,640) != Action::None) return false;
+  sample(Contact::Single,plus,408,196,710);
+  if (sample(Contact::Single,mute,336,196,740) != Action::None ||
+      sample(Contact::Released,mute,336,196,760) != Action::None) return false;
+  sample(Contact::Single,mute,336,196,800);
+  if (sample(Contact::Single,mute,336,196,1400) != Action::None ||
+      sample(Contact::Released,mute,336,196,1410) != Action::Mute) return false;
+  // A metadata swipe ending on the newly visible mute button stays a swipe.
+  constexpr Target info{View::InlineVolume, Action::Dismiss};
+  sample(Contact::Single,info,336,90,1500);
+  return sample(Contact::Single,mute,336,196,1600) == Action::PlayerVolume &&
+         sample(Contact::Released,mute,336,196,1650) == Action::None;
+}
+static_assert(volumeStepsAndRelease(1000) && volumeStepsAndRelease(UINT32_MAX-400));
+
+constexpr bool unifiedVolumeTiming(uint32_t now) {
+  using namespace FooterVolume;
+  for (auto hold : {2000u, 3000u, 5000u}) {
+    Feedback f;
+    f.show(now, 45, hold != 2000, hold == 5000);
+    if (f.frame(now + 600) != 0 || f.frame(now + 800) != 255) return false;
+    f.show(now + 900, 50, hold != 2000);
+    if (f.frame(now + 900 + hold) != 255 ||
+        f.frame(now + 900 + hold + 90) < 120 || f.frame(now + 900 + hold + 180) || f.active || f.fromToolbar) return false;
+  }
+  Glint g;
+  g.update(now, 35, 40, false);
+  if (g.highlight(now,128,2048) < 100 || g.highlight(now,1920,2048)) return false;
+  g.update(now+50,40,38,true);
+  if (!g.highlight(now+900,1920,2048) || g.highlight(now+900,128,2048)) return false;
+  g.update(now+980,38,38,false);
+  if (!g.falling || !g.highlight(now+980,1920,2048) || g.highlight(now+1500,128,2048)) return false;
+  g.update(now+1700,38,0,false);
+  if (g.visibleUnits(now+1800,0,24) <= 0 || g.visibleUnits(now+2000,0,24) != 0) return false;
+  g.update(now+2100,0,38,false);
+  return g.visibleUnits(now+2100,2048,24) == 0 && g.visibleUnits(now+2360,2048,24) == 2048;
+}
+static_assert(unifiedVolumeTiming(0) && unifiedVolumeTiming(UINT32_MAX - 100));
 
 constexpr bool footerVolumeReturn(uint32_t start) {
   using namespace FooterVolume;
@@ -351,9 +408,6 @@ constexpr bool brightnessGestures() {
   return g.update(Contact::Released, night, 0, 0, 0).action == Action::None;
 }
 static_assert(brightnessGestures());
-static_assert(target(View::VolumeFeedback, 20, 20) == Action::Volume);
-static_assert(target(View::Volume, 20, 240) == Action::Quieter);
-static_assert(target(View::Volume, 480, 240) == Action::None);
 static_assert(sizeof(TouchPanel::Frame) == 11);
 constexpr TouchPanel::Frame origin = {1, 0, 0, 0, 0};
 constexpr TouchPanel::Frame opposite = {1, 0x81, 0x3f, 0x21, 0xdf}; // (319,479), finger 2
@@ -420,7 +474,7 @@ static_assert(pairStroke(player,2,-80).action == Action::CommitBrightness && pai
 static_assert(pairStroke(player,2,80,2100).action == Action::CommitBrightness);
 static_assert(pairStroke({View::Toolbar,Action::Dismiss},0,0).action == Action::PlayerMute);
 static_assert(pairStroke({View::InlineVolume,Action::Volume},0,0).action == Action::PlayerMute);
-static_assert(pairStroke(station,0,0).action == Action::None && pairStroke(meter,0,0).action == Action::None);
+static_assert(pairStroke(station,0,0).action == Action::None && pairStroke(meter,0,0).action == Action::PlayerMute);
 static_assert(pairStroke({View::Settings,Action::ToggleLed},0,0).action == Action::None);
 static_assert(dragBrightness(230,-130)==255 && dragBrightness(55,75)==brightnessMin && dragBrightness(150,0)==150);
 
@@ -575,6 +629,16 @@ constexpr bool singleFingerFooter() {
       return g.poll(s.contact,{view,target(view,s.x,s.y)},s.id,s.x,s.y,now,true,240,s.second);
     };
     poll(up,0);
+    if (view == View::InlineVolume) {
+      // The visible level captures a horizontal adjustment, even if the
+      // finger finishes over the buttons. Never switch footer or station.
+      if (poll(start,15).action != Action::None) return false;
+      auto quieter = poll(mid,65);
+      if (quieter.action != Action::VolumeDrag || quieter.value >= 0) return false;
+      g.sentSteps += quieter.value;
+      if (poll(end,155).action != Action::VolumeDrag || poll(up,181).action != Action::None) return false;
+      continue;
+    }
     if(poll(start,15).action!=Action::None || poll(mid,65).action!=Action::None ||
        poll(end,155).action!=Action::None || g.stationSwipe || g.playerVolume) return false;
     const auto left=poll(up,181);

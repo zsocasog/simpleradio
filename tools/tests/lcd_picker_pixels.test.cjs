@@ -52,6 +52,8 @@ test('picker averages RGB565 channels without inventing colors at logo edges', (
 });
 
 test('the display consumes averaged picker pixels as native RGB565', () => {
-  const row = source.slice(source.indexOf('static void drawPickerLogoTile('), source.indexOf('static void drawStationPickerPagedRow('));
+  const row = source.slice(source.indexOf('static void drawPickerLogoTile('), source.indexOf('static void drawPickerSignal('));
   assert.match(row, /canvas\.writePixels\(pickerLogos\[row\]\.pixels, PICKER_LOGO_SIZE \* PICKER_LOGO_SIZE, true\)/);
+  assert.match(row, /PickerLogoMath::neighbourRow<PICKER_LOGO_SIZE, PICKER_SMALL_LOGO>/);
+  assert.match(row, /canvas\.writePixels\(line, size, true\)/);
 });

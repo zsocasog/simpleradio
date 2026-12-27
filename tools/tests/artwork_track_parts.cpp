@@ -52,6 +52,28 @@ static_assert(cleanTitle("Song [Remix]").main == "Song [Remix]");
 
 #include "../../src/artwork/artwork_title_cleanup.h"
 using ArtworkTitleCleanup::normalize;
+using ArtworkTitleCleanup::withoutBroadcastFilmNote;
+using ArtworkTitleCleanup::filmSearchWord;
+constexpr auto filmTitle = "All I Want For Christmas Is You (Igazából Szerelem c. filmbol) [2003]";
+constexpr auto filmSong = withoutBroadcastFilmNote(ArtworkTitleMatch::withoutBroadcastYear(filmTitle));
+static_assert(filmSong == "All I Want For Christmas Is You");
+static_assert(filmSearchWord(filmSong) == "Christmas");
+static_assert(normalize(filmTitle, false).view() == filmTitle);
+static_assert(withoutBroadcastFilmNote("Song [Igazából szerelem c. filmből]") == "Song");
+static_assert(withoutBroadcastFilmNote("Song (Live) (Valami című filmből)") == "Song (Live)");
+static_assert(withoutBroadcastFilmNote("Song (feat. Guest) (Film cimu filmbol)") == "Song (feat. Guest)");
+static_assert(withoutBroadcastFilmNote("Song (Live c. filmbol)") == "Song (Live c. filmbol)");
+static_assert(withoutBroadcastFilmNote("Song (A Remix c. filmből)") == "Song (A Remix c. filmből)");
+static_assert(withoutBroadcastFilmNote("Song (feat. Guest c. filmbol)") == "Song (feat. Guest c. filmbol)");
+static_assert(withoutBroadcastFilmNote("Song (Movie c. filmbol]") == "Song (Movie c. filmbol]");
+static_assert(withoutBroadcastFilmNote("Song (Movie c. filmbol) Remix") == "Song (Movie c. filmbol) Remix");
+static_assert(withoutBroadcastFilmNote("Song (Fast & Furious 8)") == "Song (Fast & Furious 8)");
+static_assert(withoutBroadcastFilmNote("Song (Movie (Live) c. filmbol)") == "Song (Movie (Live) c. filmbol)");
+static_assert(filmSearchWord("Dear Santa").empty());
+static_assert(filmSearchWord("One Two Three Four (Extended Remix)") == "Three");
+static_assert(filmSearchWord("One Two Three Four feat. Someone") == "Three");
+static_assert(ArtworkTitleMatch::withoutBroadcastYear("Dear Santa [2000]") == "Dear Santa");
+static_assert(ArtworkTitleMatch::withoutBroadcastYear("You've Got The Love [2025]") == "You've Got The Love");
 static_assert(normalize("The Door (Cyril remix) (Cyril remix)").view() == "The Door (Cyril remix)");
 static_assert(normalize("The Door (Cyril remix) (CYRIL  Remix) [2024]", false).view() == "The Door (Cyril remix) [2024]");
 static_assert(normalize("The Door (CYRIL Remix) [cyril remix] (CYRIL Remix)").view() == "The Door (CYRIL Remix)");

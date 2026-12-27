@@ -10,7 +10,7 @@ test('real Apple Moby recording and its own album stay linked to the confirmed c
   assert.equal(fixture.album.collectionName,'18 & 18 B-Sides');
   assert.equal(m.artistsMatch(fixture.track.artistName,fixture.album.artistName),true);
 });
-test('the logged exact Last.fm credit proves the requested guest, without relaxing global artist matching',()=>{
+test('the logged exact recording credit proves the requested guest, without relaxing global artist matching',()=>{
   assert.equal(m.exact('Moby feat. Jennifer Price','In This World',artist,title),true);
   assert.equal(m.exact('Moby','In This World',artist,title),false);
   assert.equal(m.contextual('Moby','In This World',artist,title),false);
@@ -40,14 +40,14 @@ test('production quality selection consumes proof before alias requests, retains
   const branch=source.slice(0,source.indexOf('// Test the title independently'))+'return 0;}';
   const code=branch.replace('const int strictQuality','const strictQuality');
   const run=new Function('titleQuality','search','confirmedGuestTrackMatch','foundArtist','foundTitle','artist','lookupTitle',code);
-  assert.equal(run(()=>0,{lastFmConfirmedRecordingCredits:true},m.confirmedGuest,'Moby','In This World',artist,title),-1);
-  assert.equal(run(()=>0,{lastFmConfirmedRecordingCredits:false},()=>{throw Error('unconfirmed proof used');},'Moby','In This World',artist,title),0);
-  assert.equal(run(()=>4,{lastFmConfirmedRecordingCredits:true},()=>{throw Error('normal success did extra work');},'Moby','In This World','Moby',title),4);
+  assert.equal(run(()=>0,{confirmedRecordingCredits:true},m.confirmedGuest,'Moby','In This World',artist,title),-1);
+  assert.equal(run(()=>0,{confirmedRecordingCredits:false},()=>{throw Error('unconfirmed proof used');},'Moby','In This World',artist,title),0);
+  assert.equal(run(()=>4,{confirmedRecordingCredits:true},()=>{throw Error('normal success did extra work');},'Moby','In This World','Moby',title),4);
   assert.ok(source.indexOf('confirmedGuestTrackMatch')<source.indexOf('loadArtistAliases()'));
-  const lastfm=cpp.slice(cpp.indexOf('if (provider == AlbumArtworkProvider::LastFm &&'),cpp.indexOf('if (provider == AlbumArtworkProvider::Deezer)'));
-  assert.match(lastfm,/quality == 4 && confirmedPrimaryArtist\(artist, true\) != artist &&\s*exactTrackMatch\(foundArtist, foundTitle, artist, lookupTitle\)/);
-  assert.match(cpp,/artistQuery = encodeArtworkQuery\(confirmedPrimaryArtist\(artist, search.lastFmConfirmedRecordingCredits\)\)/);
+  const mb=cpp.slice(cpp.indexOf('if (provider == AlbumArtworkProvider::MusicBrainz)'),cpp.indexOf('if (provider == AlbumArtworkProvider::Wikipedia)'));
+  assert.match(mb,/quality == 4 && confirmedPrimaryArtist\(artist, true\) != artist &&\s*exactTrackMatch\(foundArtist, foundTitle, artist, lookupTitle\)/);
+  assert.match(cpp,/artistQuery = encodeArtworkQuery\(confirmedPrimaryArtist\(artist, search.confirmedRecordingCredits\)\)/);
   const header=fs.readFileSync(path.resolve(__dirname,'../../src/artwork/artwork_cache.h'),'utf8');
-  assert.match(header,/bool lastFmConfirmedRecordingCredits = false;/);
-  assert.equal((cpp.match(/lastFmConfirmedRecordingCredits = true/g)||[]).length,1);
+  assert.match(header,/bool confirmedRecordingCredits = false;/);
+  assert.equal((cpp.match(/confirmedRecordingCredits = true/g)||[]).length,1);
 });

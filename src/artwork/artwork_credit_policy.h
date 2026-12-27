@@ -11,6 +11,25 @@ using std::string_view;
 constexpr size_t MAX_CREDITS = 12;
 constexpr size_t MAX_CREDIT_BYTES = 384;
 
+// Compare the entire credit, never split a compact band name into people.
+// One letter-to-letter '+' may spell '&' if there is another complete word
+// to disambiguate it. Bare initials (R+R), leading signs (+44), digits and
+// repeated punctuation are not evidence of a collaboration.
+constexpr bool creditLetter(char c) { return c >= 'a' && c <= 'z'; }
+constexpr bool compactPlusMatch(string_view left, string_view right) {
+  if (left.size() != right.size() || left.size() > MAX_CREDIT_BYTES) return false;
+  bool changed = false, hasWord = false;
+  for (size_t i = 0; i < left.size(); ++i) {
+    if (i && creditLetter(left[i - 1]) && creditLetter(left[i])) hasWord = true;
+    if (left[i] == right[i]) continue;
+    if (changed || !i || i + 1 == left.size() ||
+        !creditLetter(left[i - 1]) || !creditLetter(left[i + 1])) return false;
+    if (!((left[i] == '+' && right[i] == '&') || (left[i] == '&' && right[i] == '+'))) return false;
+    changed = true;
+  }
+  return changed && hasWord;
+}
+
 struct Credits {
   string_view names[MAX_CREDITS] = {};
   size_t size = 0;
@@ -46,10 +65,11 @@ constexpr Credits split(string_view text) {
   return result;
 }
 
-enum class Reason { Match, Bounds, Primary, Guest, ExtraPrimary, ShortNameEvidence };
+enum class Reason { Match, Bounds, Primary, Guest, ExtraPrimary, ShortNameEvidence, DifferentLead };
 struct Verdict {
   Reason reason = Reason::Primary;
   bool shortened = false;
+  bool swapped = false;
   constexpr bool matched() const { return reason == Reason::Match; }
 };
 
@@ -61,6 +81,7 @@ constexpr const char* label(Reason reason) {
     case Reason::Guest: return "requested guest missing";
     case Reason::ExtraPrimary: return "different main artist credit";
     case Reason::ShortNameEvidence: return "short artist name lacks independent credit evidence";
+    case Reason::DifferentLead: return "different lead artist without identical recording credits";
   }
   return "artist mismatch";
 }
@@ -82,6 +103,69 @@ constexpr bool shortenedName(string_view left, string_view right) {
   return right.substr(0, 4) != "the " &&
          !(right.size() == left.size() * 2 + 1 && right.substr(0, left.size()) == left &&
            right.substr(left.size() + 1) == left);
+}
+
+// Only after checking the title and version. Require a reciprocal swap of
+// two single leads plus an independent common guest. Compare normalized
+// names directly, never aliases, partial matches or shortened names.
+constexpr bool swappedLeads(const Credits& foundMain, const Credits& foundGuests,
+                            const Credits& wantedMain, const Credits& wantedGuests) {
+  if (foundMain.size != 1 || wantedMain.size != 1 || foundGuests.size < 2 ||
+      foundGuests.size != wantedGuests.size) return false;
+  const auto found = foundMain.names[0], wanted = wantedMain.names[0];
+  if (found == wanted) return false;
+  auto contains = [&](const Credits& list, string_view name) {
+    for (size_t i = 0; i < list.size; ++i) if (list.names[i] == name) return true;
+    return false;
+  };
+  if (!contains(foundGuests, wanted) || !contains(wantedGuests, found) ||
+      contains(foundGuests, found) || contains(wantedGuests, wanted)) return false;
+  // split() removes duplicates, so equal counts and inclusion prove equality.
+  for (size_t i = 0; i < wantedGuests.size; ++i) {
+    const auto name = wantedGuests.names[i];
+    if (name != found && !contains(foundGuests, name)) return false;
+  }
+  return true;
+}
+
+// One literal slash inside a single artist token, e.g. Au/Ra vs AuRa.
+// Neither plain spaces nor a delimiter between two separate artists qualifies.
+constexpr bool slashSpelling(string_view a, string_view b) {
+  if (a.size() < b.size()) return slashSpelling(b, a);
+  if (a.size() != b.size() + 1) return false;
+  const auto pos = a.find('/');
+  if (pos == string_view::npos || pos < 2 || pos + 2 >= a.size()) return false;
+  for (size_t i = 0; i < b.size(); ++i)
+    if (!creditLetter(b[i]) || b[i] != a[i < pos ? i : i + 1]) return false;
+  return true;
+}
+
+// The unchanged lead and another unchanged guest must independently identify
+// this exact recording. Never learn a general artist alias from a slash.
+constexpr bool slashGuest(const Credits& fm, const Credits& fg, const Credits& wm, const Credits& wg) {
+  if (!fm.valid || !fg.valid || !wm.valid || !wg.valid || wm.size != 1 || wg.size < 2 ||
+      wg.size + 1 > MAX_CREDITS || fm.size + fg.size != wg.size + 1) return false;
+  const auto lead = wm.names[0];
+  bool leadFound = false, changed = false;
+  bool used[MAX_CREDITS] = {};
+  for (size_t i = 0; i < fm.size + fg.size; ++i) {
+    const auto name = i < fm.size ? fm.names[i] : fg.names[i - fm.size];
+    if (name == lead) {
+      if (leadFound || i >= fm.size) return false;
+      leadFound = true;
+      continue;
+    }
+    size_t match = wg.size;
+    for (size_t j = 0; j < wg.size; ++j) {
+      if (wg.names[j] == lead) return false;
+      if (name == wg.names[j]) { match = j; break; }
+      if (!changed && slashSpelling(name, wg.names[j])) match = j;
+    }
+    if (match == wg.size || used[match]) return false;
+    used[match] = true;
+    if (name != wg.names[match]) changed = true;
+  }
+  return leadFound && changed;
 }
 
 template <class SameName>
@@ -135,7 +219,11 @@ constexpr Verdict compare(const Credits& foundMain, const Credits& foundGuests,
         if (sameName(foundGuests.names[i], wantedGuests.names[j])) sharedFeature = true;
     if (!sharedFeature) return {Reason::Guest, false};
   }
-  if (!exactMain || (shortened && (shortened > 1 || exactMain < 1 || exactGuest < 1)))
+  if (!exactMain && !shortened) {
+    if (swappedLeads(foundMain, foundGuests, wantedMain, wantedGuests)) return {Reason::Match, false, true};
+    return {Reason::DifferentLead, false};
+  }
+  if (shortened && (shortened > 1 || exactMain < 1 || exactGuest < 1))
     return {Reason::ShortNameEvidence, false};
   // Extra names are allowed only in an explicit FEATURED field, while every
   // requested participant is present. Primary credits never gain a wildcard.

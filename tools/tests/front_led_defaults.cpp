@@ -6,7 +6,7 @@
 #define FRONT_RGB_DATA_PIN -1
 #else
 #define FRONT_RGB_LED_TYPE RGB_LED_NEOPIXEL
-#define FRONT_RGB_DATA_PIN 48
+#define FRONT_RGB_DATA_PIN 47
 #endif
 #include "../../src/led/front_led_policy.h"
 static_assert(FrontLedPolicy::valid(FrontLedPolicy::defaultHardware()));
@@ -17,5 +17,5 @@ static_assert(FrontLedPolicy::defaultHardware().redPin == FRONT_RGB_R_PIN);
 static_assert(FrontLedPolicy::defaultHardware().inverted == bool(FRONT_RGB_INVERTED));
 #else
 static_assert(FrontLedPolicy::defaultHardware().type == FrontLedPolicy::Type::NeoPixel);
-static_assert(FrontLedPolicy::defaultHardware().dataPin == 48);
+static_assert(FrontLedPolicy::defaultHardware().dataPin == 47);
 #endif

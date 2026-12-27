@@ -1,6 +1,24 @@
 #include "../../src/artwork/artwork_shared_single.h"
 
 using namespace ArtworkSharedSingle;
+constexpr auto star = "STAR WALKIN' (League of Legends Worlds Anthem)";
+constexpr auto starSingle = "STAR WALKIN' (League of Legends Worlds Anthem) - Single";
+constexpr auto starMb = "STAR WALKIN\xe2\x80\x99 (League of Legends Worlds Anthem)";
+static_assert(subtitleEvidence("Lil Nas X", "Star Walkin'", "Lil Nas X", star, starSingle));
+static_assert(subtitleEvidence("Lil Nas X", "Star Walkin'", "Lil Nas X", star, star));
+static_assert(subtitleEvidence("Lil Nas X", "Star Walkin'", "Lil Nas X", starMb, star));
+static_assert(confirmsSingle("Lil Nas X", starSingle, "Lil Nas X", starSingle, ""));
+static_assert(confirmsSingle("Lil Nas X", star, "Lil Nas X", star, "single"));
+static_assert(!confirmsSingle("Lil Nas X", star, "Lil Nas X", star, ""));
+static_assert(!confirmsSingle("Lil Nas X", star, "Lil Nas X", star, "ep"));
+static_assert(!confirmsSingle("Lil Nas X", star, "Various Artists", starSingle, ""));
+static_assert(!confirmsSingle("Lil Nas X", star, "Lil Nas X", "Star Walkin' - Single", ""));
+static_assert(!confirmsSingle("Lil Nas X", star, "Lil Nas X", "", "single"));
+static_assert(!subtitleEvidence("Lil Nas X", "Star Walkin'", "Other Artist", star, star));
+static_assert(!subtitleEvidence("Lil Nas X", "Star Walkim'", "Lil Nas X", star, star));
+static_assert(!subtitleEvidence("Lil Nas X", "Star Walkin'", "Lil Nas X", star, "Another Single"));
+static_assert(!subtitleEvidence("Lil Nas X", "Star Walkin'", "Lil Nas X", "Star Walkin' (Remix)", "Star Walkin' (Remix)"));
+static_assert(!subtitleEvidence("Lil Nas X", "Star Walkin'", "Lil Nas X", "Star Walkin' (Live)", "Star Walkin' (Live)"));
 constexpr auto title = "Don't Be Afraid (To Let Yourself Go)";
 constexpr auto ep = "Don't Be Afraid (To Let Yourself Go) - EP";
 constexpr auto appleEdit = "Don't Be Afraid (To Let Yourself Go) [Straight Disco Edit]";

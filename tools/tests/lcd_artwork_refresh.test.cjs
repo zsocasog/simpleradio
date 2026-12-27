@@ -32,7 +32,7 @@ function js(source) {
 function model(fields = {}) {
   return { station: 'Retro Rádió', stationId: 2, artist: '', title: '', playing: true,
     logoPath: '/logos/station-2-retro-radio.png', isAlbumArtwork: false,
-    albumArtworkMode: true, apMode: false, networkConnected: true, volume: 50, volumeFromPlayerSwipe:false,
+    albumArtworkMode: true, apMode: false, networkConnected: true, volume: 50, volumeFromTouch:false,
     hasStreamImage: false, ...fields,
     equals(other) { return Object.keys(this).filter(k => k !== 'equals').every(k => this[k] === other[k]); }
   };
@@ -50,8 +50,9 @@ function harness() {
     bootActive: false, hasDeferredBootModel: false, hasRenderedModel: true,
     idleBlanked: false, idleClockActive: false, idleGuardBlanked: false,
     stationPickerActive: false, settings: false, touchSettingsOpen: () => c.settings, closeTouchSettings() { c.settings = false; },
-    touchVolumeOpen: false, volumePopupUntil: 0, lastFooterMode: 3,
-    isVolumeScreenActive: () => c.volumePopupUntil > c.now,
+    lastFooterMode:3, events:[],
+    levelFeedbackActive:()=>c.footerVolume.active || c.playerLight.motion.active,
+    showVolumeFeedback(now,previous,touch){c.footerVolume.active=true;c.events.push([now,previous,touch]);},
     playerVolumeDragging: () => false,
     footerVolume:{active:false}, playerLight:{motion:{active:false}}, gesture:{down:false},
     clearPlayerFeedback(){c.footerVolume.active=false;c.playerLight.motion.active=false;},
@@ -115,25 +116,18 @@ test('a volume-only player swipe leaves the current artwork and filesystem alone
   const { c, draws } = harness();
   c.artRenderKeyFor = () => assert.fail('no thumbnail lookup during a volume swipe');
   c.ArtworkCache.instance = () => assert.fail('no filesystem access during a volume swipe');
-  c.lastModel = model({volume:51, volumeFromPlayerSwipe:true});
+  c.lastModel = model({volume:51, volumeFromTouch:true});
   c.renderPartial(model({volume:50}), false);
   assert.deepEqual(draws, []);
 });
 
 test('a volume change takes over settings and updates an open touch meter in place', () => {
   const { c } = harness();
-  const frames = [];
-  Object.assign(c, { settings:true, popupVolume:50, volumeMeterSweepDirection:0, volumePopupDirty:false,
-    VOLUME_SCREEN_MS:5000, TOUCH_TIMEOUT_MS:8500, renderVolumePopupFrame:full => frames.push(full) });
+  c.settings = true;
   c.renderNow(model({volume:51}));
-  assert.equal(c.settings, false);
-  assert.equal(c.touchVolumeOpen, false);
-  assert.equal(c.volumePopupUntil, c.now + 5000);
-  c.touchVolumeOpen = true;
-  c.renderNow(model({volume:49}));
-  assert.equal(c.popupVolume, 49);
-  assert.equal(c.volumePopupUntil, c.now + 8500);
-  assert.deepEqual(frames, [true, false]);
+  assert.equal(c.settings, false); assert.equal(c.footerVolume.active,true);
+  c.renderNow(model({volume:49,volumeFromTouch:true}));
+  assert.deepEqual(c.events,[[1000,50,false],[1000,51,true]]);
 });
 
 test('a station change immediately replaces a temporary level and consumes the unfinished gesture',()=>{
@@ -147,16 +141,21 @@ test('a station change immediately replaces a temporary level and consumes the u
   }
 });
 test('a direct gesture stays on the player through delayed model delivery and concurrent encoder turns', () => {
-  const {c}=harness(), frames=[];
-  Object.assign(c,{VOLUME_SCREEN_MS:5000, popupVolume:50, volumeMeterSweepDirection:0, volumePopupDirty:false,
-    renderVolumePopupFrame:full=>frames.push(full), playerVolumeDragging:()=>true});
-  c.renderNow(model({volume:55,volumeFromPlayerSwipe:true}));
+  const {c,draws}=harness();
+  c.playerVolumeDragging=()=>true;
+  c.renderNow(model({volume:55,volumeFromTouch:true}));
   c.renderNow(model({volume:57})); // Encoder during the drag.
   c.playerVolumeDragging=()=>false;
-  c.renderNow(model({volume:58,volumeFromPlayerSwipe:true})); // Final touch delta arrives after release.
-  assert.equal(c.volumePopupUntil,0); assert.deepEqual(frames,[]);
+  c.renderNow(model({volume:58,volumeFromTouch:true})); // Final touch delta arrives after release.
   c.renderNow(model({volume:60})); // First independent encoder/IR adjustment.
-  assert.equal(c.volumePopupUntil,c.now+5000); assert.deepEqual(frames,[false]);
+  assert.deepEqual(c.events,[[1000,50,true],[1000,55,true],[1000,57,true],[1000,58,false]]);
+  assert.equal(draws.length,0);
+});
+
+test('the artwork can refresh in place alongside the new volume buttons',()=>{
+  const h=harness(); h.c.footerVolume.active=true;
+  h.prepare(); h.complete(); h.service();
+  assert.equal(h.draws.length,1); assert.equal(h.c.footerVolume.active,true);
 });
 
 test('RAM-only station pixels refresh without a disk thumbnail and same-path replacement changes the render key',()=>{
@@ -237,12 +236,12 @@ test('a remote cached logo has the same completion behavior as a local upload', 
   assert.equal(h.draws.length, 1); assert.equal(h.draws[0].key, `thumb:${h.thumb(source)}`);
 });
 
-for (const overlay of ['stationPickerActive', 'idleBlanked', 'volumePopupUntil', 'settings']) {
+for (const overlay of ['stationPickerActive', 'idleBlanked', 'settings']) {
   test(`an image ready behind ${overlay} waits safely until the player is visible`, () => {
-    const h = harness(); h.c[overlay] = overlay === 'volumePopupUntil' ? 2000 : true;
+    const h = harness(); h.c[overlay] = true;
     h.prepare(); h.complete(); h.service();
     assert.equal(h.draws.length, 0); assert.equal(h.c.deferredArtworkRefresh, true);
-    h.c[overlay] = overlay === 'volumePopupUntil' ? 0 : false; h.c.renderCurrent();
+    h.c[overlay] = false; h.c.renderCurrent();
     assert.equal(h.draws.length, 1); assert.equal(h.c.deferredArtworkRefresh, false);
   });
 }

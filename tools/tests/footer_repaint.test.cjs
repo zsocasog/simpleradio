@@ -24,8 +24,7 @@ function harness() {
     hasRenderedModel: true, lastFooterMode: 0, desired: 4, now: 1000,
     bootActive: false, idleBlanked: false, idleClockActive: false, idleGuardBlanked: false,
     deferredArtworkRefresh: false, drawArtIfNeeded() { c.deferredArtworkRefresh = false; requests.push('art'); },
-    lastModel: { apMode: false }, stationPickerActive: false, volumePopupUntil: 0,
-    isVolumeScreenActive: () => c.volumePopupUntil > c.now,
+    lastModel: { apMode: false }, stationPickerActive: false,
     millis: () => c.now, footerRenderKey: () => c.desired,
     footerVolume: {active:false}, playerLight:{motion:{active:false}}, ART_GROWTH:28, DisplayFooterMode:{Off:2},
     playerLayout: { position: 0, target: 0,
@@ -64,8 +63,8 @@ test('a hidden footer is not acknowledged; the latest selection paints when visi
     assert.deepEqual(draws, [3], key); assert.equal(c.lastFooterMode, 3);
   }
 });
-test('AP mode, startup without a model, and volume popup defer footer painting', () => {
-  for (const setup of [c => c.lastModel.apMode = true, c => c.hasRenderedModel = false, c => c.volumePopupUntil = 1200]) {
+test('AP mode and startup without a model defer footer painting', () => {
+  for (const setup of [c => c.lastModel.apMode = true, c => c.hasRenderedModel = false]) {
     const { c, draws } = harness(); setup(c); c.renderFooterConfigFrame();
     assert.equal(c.lastFooterMode, 0); assert.deepEqual(draws, []);
     c.lastModel.apMode = false; c.hasRenderedModel = true; c.now = 1201;

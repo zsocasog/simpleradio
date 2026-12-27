@@ -51,7 +51,13 @@ struct ImageInfo {
   Format format = Format::Invalid;
   uint16_t width = 0;
   uint16_t height = 0;
+  uint8_t jpegSof = 0;
   constexpr bool valid() const { return format != Format::Invalid && width && height; }
+  constexpr bool progressiveJpeg() const {
+    // Progressive DCT frames, including differential and arithmetic coding.
+    return format == Format::Jpeg &&
+           (jpegSof == 0xC2 || jpegSof == 0xC6 || jpegSof == 0xCA || jpegSof == 0xCE);
+  }
 };
 
 constexpr uint16_t be16(const uint8_t* p) {
@@ -90,8 +96,10 @@ constexpr ImageInfo inspect(const uint8_t* data, size_t size) {
     if (length < 2 || length > size - at) return {};
     const bool sof = marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
     if (sof) {
-      if (length < 8) return {};
-      return dimensions(Format::Jpeg, be16(data + at + 5), be16(data + at + 3));
+      if (length < 8 || !data[at + 7] || length != 8u + 3u * data[at + 7]) return {};
+      auto info = dimensions(Format::Jpeg, be16(data + at + 5), be16(data + at + 3));
+      info.jpegSof = marker;
+      return info;
     }
     at += length;
   }

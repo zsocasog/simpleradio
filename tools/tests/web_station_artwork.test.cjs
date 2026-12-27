@@ -184,7 +184,7 @@ function playerBrowser() {
   Object.assign(h.c, {
     window: { SRUI: ui }, currentConfig: {}, irPollTimer: null, clearInterval: noop,
     $: id => nodes[id] || fakeControl, t: (_, v) => v, stationInitial: () => 'SR',
-    setConfigValue: noop, setPercentLabel: noop, setText: noop, updateLastFmDeleteButton: noop,
+    setConfigValue: noop, setPercentLabel: noop, setText: noop,
     normalizeHexColor: v => v, syncThemeAccent: noop, syncDisplayFooterMode: noop,
     syncDisplayIdleMode: noop, minutesToTime: noop, syncIrSensitivity: noop, updateIrPanel: noop,
     syncEncoderSensitivity: noop, syncTouchTiming: noop, syncEncoderControls: noop,

@@ -51,65 +51,33 @@ test("omitting build flags preserves the existing MQTT configuration", () => {
   const doc = { mqttHost: "", mqttPort: 1883, mqttUser: "", mqttPassword: "" };
   assert.deepEqual(mqttDefaults({ ...doc }, {}), doc);
 });
-function frontend(savedKey = true) {
-  const requests = [], labels = new Map();
-  const node = { disabled: false, setAttribute() {} };
-  const context = { currentConfig: { hasSavedLastFmApiKey: savedKey }, configSaving: false, window: {},
-    deferredConfigAction: {},
-    configSaveDeferred: false, sliderGestures: new Map(), sliderDirty: new Map(),
-    acknowledgeConfigSliders() {},
-    configSavePending: false, configSaveTimer: 0, URLSearchParams, console, clearTimeout() {},
-    t: (_key, fallback) => fallback,
-    $: () => ({ ...node, classList: { add() {}, remove() {}, toggle() {} } }),
-    collectConfig: () => ({ lastFmApiKey: "unsaved-typed-key" }),
-    setConfigSaveState() {}, setText: (id, value) => labels.set(id, value),
+function frontend() {
+  const requests = [];
+  const context = { currentConfig: {}, configSaving: false, window: {},
+    deferredConfigAction: {}, configSaveDeferred: false, sliderGestures: new Map(), sliderDirty: new Map(),
+    acknowledgeConfigSliders() {}, configSavePending: false, configSaveTimer: 0,
+    URLSearchParams, console, clearTimeout() {}, collectConfig: () => ({}), setConfigSaveState() {},
     fetch: async (url, options) => {
       requests.push({ url, params: new URLSearchParams(options.body) });
-      return { ok: true, json: async () => ({ hasLastFmApiKey: true, hasSavedLastFmApiKey: false }) };
+      return { ok: true, json: async () => ({}) };
     },
     applyConfigToUI: value => { context.currentConfig = value; }
   };
   vm.createContext(context);
-  vm.runInContext([
-    "async function postConfig(action = {}) " + body(js, "async function postConfig("),
-    "function deleteSavedLastFmKey() " + body(js, "function deleteSavedLastFmKey(")
-  ].join("\n"), context);
-  return { context, requests, labels };
+  vm.runInContext("async function postConfig(action = {}) " + body(js, "async function postConfig("), context);
+  return { context, requests };
 }
-test("delete is a one-shot action that cannot accidentally save a newly typed key", async () => {
-  const app = frontend();
-  await app.context.deleteSavedLastFmKey();
-  assert.equal(app.requests.length, 1);
-  assert.equal(app.requests[0].params.get("clearLastFmApiKey"), "1");
-  assert.equal(app.requests[0].params.has("lastFmApiKey"), false);
-  assert.match(app.labels.get("lastFmApiKeyStatus"), /firmware-kulcs aktív/);
-  await app.context.postConfig();
-  assert.equal(app.requests[1].params.has("clearLastFmApiKey"), false);
-  assert.equal(app.requests[1].params.get("lastFmApiKey"), "unsaved-typed-key");
-});
-test("a compiled-only key has no saved web key to delete", async () => {
-  const app = frontend(false);
-  await app.context.deleteSavedLastFmKey();
-  assert.equal(app.requests.length, 0);
-  const html = read("data/index.html");
-  assert.match(html, /id="deleteLastFmApiKey"[^>]*type="button"/);
-  assert.doesNotMatch(html, /id="clearLastFmApiKey"/);
-  assert.match(config, /doc\["hasSavedLastFmApiKey"\] = lastFmApiKey\.length\(\) > 0/);
-  const publicJson = config.slice(config.indexOf("String AppConfig::toJson()"),
-    config.indexOf("bool AppConfig::applyJson("));
-  assert.doesNotMatch(publicJson, /doc\["lastFmApiKey"\]/);
-});
-
-test("a deliberate key deletion waits for an active slider gesture instead of being lost", async () => {
+test("a deliberate mode change waits for a slider gesture and is submitted only once", async () => {
   const app = frontend();
   app.context.sliderGestures.set("brightness", {});
-  await app.context.deleteSavedLastFmKey();
+  await app.context.postConfig({monoOutput:"1"});
   assert.equal(app.requests.length, 0);
   app.context.sliderGestures.clear();
   await app.context.postConfig();
   assert.equal(app.requests.length, 1);
-  assert.equal(app.requests[0].params.get("clearLastFmApiKey"), "1");
-  assert.equal(app.requests[0].params.has("lastFmApiKey"), false);
+  assert.equal(app.requests[0].params.get("monoOutput"), "1");
+  await app.context.postConfig();
+  assert.equal(app.requests[1].params.has("monoOutput"), false);
 });
 
 test('an old tab saving brightness cannot switch artwork mode or undo newer device settings', async () => {

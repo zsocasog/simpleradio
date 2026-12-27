@@ -184,6 +184,29 @@ test('actual repeated band names and non-standalone plus signs are not rewritten
   assert.equal(artistsMatch('+44', '+44'), true);
 });
 
+test('compact plus is an alternative spelling only with the complete matching artist name', () => {
+  const song = 'Gonna Make You Sweat (Everybody Dance Now)';
+  const artist = 'C+C Music Factory';
+  for (const other of ['C & C Music Factory', 'C&C Music Factory', 'C + C Music Factory', 'c and c music factory']) {
+    assert.equal(artistsMatch(artist, other), true, other);
+    assert.equal(artistsMatch(other, artist), true, other);
+    assert.equal(joinedExact(artist, song, other, song), true, other);
+    assert.equal(joinedExact(artist, song + ' [feat. Freedom Williams]', other, song), true, other);
+    assert.equal(joinedExact(artist, song + ' [Radio Mix]', other, song), false);
+    assert.equal(joinedExact(artist, song + ' (Live)', other, song), false);
+    assert.equal(joinedExact(artist, song + ' [feat. Another Singer]', other, song + ' feat. Freedom Williams'), false);
+  }
+  for (const other of ['C', 'C Music Factory', 'C & C Tribute', 'C & C Music Factory Tribute',
+      'C & D Music Factory', 'C & C Music Factory & Guest', 'D & C Music Factory']) {
+    assert.equal(artistsMatch(artist, other), false, other);
+    assert.equal(artistsMatch(other, artist), false, other);
+  }
+  assert.equal(artistsMatch('Simon+Garfunkel', 'Simon & Garfunkel'), true);
+  assert.equal(artistsMatch('C++ Orchestra', 'C & Orchestra'), false);
+  assert.equal(artistsMatch('Band+44', 'Band & 44'), false);
+  assert.equal(joinedExact('+44', 'When Your Heart Stops Beating', '+44', 'When Your Heart Stops Beating'), true);
+});
+
 test('same-ID aliases remain available when the canonical name itself has a plus credit', () => {
   const aliases = ['abc', 'a b'];
   assert.equal(artistsMatch('A + B', 'ABC', aliases), true);

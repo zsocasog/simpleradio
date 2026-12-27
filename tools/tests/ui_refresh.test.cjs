@@ -6,6 +6,19 @@ const test = require('node:test');
 const root = path.resolve(__dirname, '../..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 
+test('both browser tabs use the six-bar front-panel wave in a standalone square favicon', () => {
+  const icon = read('data/favicon.svg');
+  const symbol = read('data/icons.svg').match(/<symbol id="radio-wave"[^>]*>([\s\S]+?)<\/symbol>/)[1];
+  const bars = svg => svg.match(/<rect [^>]*\/>/g);
+  assert.equal(bars(icon).length, 6);
+  assert.deepEqual(bars(icon), bars(symbol));
+  assert.match(icon, /viewBox="\.5 -1 12 12"/);
+  assert.match(icon, /fill="currentColor"/);
+  assert.doesNotMatch(icon, /<use|<mask|<image/);
+  for (const file of ['data/index.html', 'data/wifi.html'])
+    assert.match(read(file), /<link rel="icon"[^>]*href="favicon\.svg\?/);
+});
+
 test('favicon preserves legible accent colors and adapts extreme custom colors to the tab', () => {
   const theme = vm.createContext({});
   vm.runInContext(read('data/theme.js'), theme);
@@ -69,7 +82,7 @@ test('Hungarian, English and the translation template cover the same complete UI
 
 test('Hungarian uses localized ordinary controls and English retains its own terms', () => {
   const hu = language('hu').window, en = language('en').window;
-  for (const [source, expected] of [['Reset','Alaphelyzet'],['Bass','Mély'],['Treble','Magas'],['Host','Kiszolgáló címe'],['Root topic','Alaptéma'],['Last.fm API key','Last.fm API-kulcs']]) {
+  for (const [source, expected] of [['Reset','Alaphelyzet'],['Bass','Mély'],['Treble','Magas'],['Host','Kiszolgáló címe'],['Root topic','Alaptéma']]) {
     assert.equal(hu.srT(hu.SR_TEXT_KEYS[source]), expected);
     assert.notEqual(en.srT(en.SR_TEXT_KEYS[source]), expected);
   }
@@ -137,26 +150,24 @@ test('unsaved slider changes are distinct from an actual network save', () => {
   assert.doesNotMatch(read('data/ui.css'), /\.config-save-status\.is-pending \.ui-icon \{ animation:/);
 });
 
-test('unrelated autosaves cannot persist uncommitted connection or API key drafts', () => {
+test('unrelated autosaves cannot persist uncommitted MQTT drafts', () => {
   const { U } = ui();
   U.connectionKind = 'mqtt'; U.draft = { mqttHost: 'unsaved.example' };
-  const request = U.configData({ themeAccent: 'blue', mqttHost: 'unsaved.example', mqttEnabled: '0', lastFmApiKey: 'unsaved-key' });
+  const request = U.configData({ themeAccent: 'blue', mqttHost: 'unsaved.example', mqttEnabled: '0' });
   assert.equal(request.themeAccent, 'blue');
   assert.equal(request.mqttHost, 'saved.example');
   assert.equal(request.mqttEnabled, '1');
   assert.equal(request.mqttUser, ''); // Intentional anonymous login must stay anonymous.
   assert.equal(request.mqttPassword, '');
-  assert.ok(!('lastFmApiKey' in request));
   assert.equal(U.protectsConfig('mqttHost'), true);
   assert.equal(U.protectsConfig('brightness'), false);
 });
-test('each explicit connection save includes only its own draft', () => {
+test('the MQTT editor sends its draft only on an explicit save', () => {
   const { U } = ui(); U.committing = 'mqtt';
-  let request = U.configData({ mqttHost: 'new.example', mqttEnabled: '1', lastFmApiKey: 'not-yet-saved' });
-  assert.equal(request.mqttHost, 'new.example'); assert.ok(!('lastFmApiKey' in request));
-  U.committing = 'lastfm';
-  request = U.configData({ mqttHost: 'unsaved.example', lastFmApiKey: 'new-key' });
-  assert.equal(request.mqttHost, 'saved.example'); assert.equal(request.lastFmApiKey, 'new-key');
+  const request = U.configData({ mqttHost: 'new.example', mqttEnabled: '1' });
+  assert.equal(request.mqttHost, 'new.example');
+  U.committing = '';
+  assert.equal(U.configData({ mqttHost: 'unsaved.example' }).mqttHost, 'saved.example');
 });
 test('failed connection saves retain the draft; a successful retry closes the editor', async () => {
   const { context, U } = ui(); let closed = 0, request;

@@ -23,7 +23,7 @@ public:
   void hideStationPicker();
   void notifyActivity();
   void refreshArtwork();
-  bool isVolumeScreenActive() const;
+  bool isVolumeFeedbackActive() const;
   static bool touchAvailable();
   static bool requestTouchGuide();
   void taskLoop();
@@ -56,10 +56,9 @@ private:
   void renderTextFooterFrame();
   void renderFooterConfigFrame();
   bool renderPlayerLayout(uint8_t footerKey);
-  void renderVolumePopupFrame(bool forceFull = false);
   void pollTouch();
-  void dismissVolumePopupNow();
   void renderStationPickerMarqueeFrame();
+  void drawStationPicker(bool full);
   String artRenderKeyFor(const DisplayModel& model) const;
   void drawArtIfNeeded(const DisplayModel& model, bool force = false);
 
@@ -94,7 +93,6 @@ private:
   String lastThemeCustomColor;
   bool stationPickerActive = false;
   int stationPickerSelectedId = -1;
-  int stationPickerWindowStart = -1;
   int stationPickerRenderedSelectedId = -1;
   unsigned long lastActivityMs = 0;
   bool idleBlanked = false;
@@ -105,14 +103,7 @@ private:
   bool hasRenderedModel = false;
   String lastRenderedArtKey;
   uint8_t lastFooterMode = 255;
-  std::atomic<unsigned long> volumePopupUntil{0};
-  bool touchVolumeOpen = false;
   bool touchStandby = false;
-  uint8_t popupVolume = 0;
-  uint8_t renderedPopupVolume = 255;
-  bool volumePopupDrawn = false;
-  bool volumePopupDirty = false;
-  unsigned long lastVolumePopupDrawMs = 0;
   bool idleClockActive = false;
   unsigned long lastMeterRenderMs = 0;
   int lastClockStamp = -1;

@@ -1,6 +1,14 @@
 #include "../../src/artwork/artwork_credit_policy.h"
 
 using namespace ArtworkCreditPolicy;
+static_assert(compactPlusMatch("c+c music factory", "c&c music factory"));
+static_assert(compactPlusMatch("simon&garfunkel", "simon+garfunkel"));
+static_assert(!compactPlusMatch("r+r", "r&r"));
+static_assert(!compactPlusMatch("+44", "&44"));
+static_assert(!compactPlusMatch("band+44", "band&44"));
+static_assert(!compactPlusMatch("c++ orchestra", "c&& orchestra"));
+static_assert(!compactPlusMatch("c+c music factory", "c&d music factory"));
+static_assert(!compactPlusMatch("c+c music factory tribute", "c&c music factory"));
 constexpr auto sameName = [](string_view left, string_view right) { return left == right; };
 constexpr Verdict match(string_view fm, string_view fg, string_view wm, string_view wg) {
   return compare(split(fm), split(fg), split(wm), split(wg), sameName);
@@ -37,6 +45,40 @@ static_assert(match("main & first guest", "second guest", "main", "first guest &
 static_assert(match("main", "first guest & extra guest", "main", "first guest").matched());
 static_assert(!match("main & extra artist", "first guest", "main", "first guest").matched());
 static_assert(!match("ofenbach & nick waterhouse", "another guest", "ofenbach", "nick waterhouse").matched());
+// Only a reciprocal lead swap can extend ownership to the broadcaster's lead.
+static_assert(match("jax jones", "demi lovato & stefflon don", "demi lovato", "jax jones, stefflon don").swapped);
+static_assert(!match("jax jones", "demi lovato & stefflon don", "jax jones", "demi lovato, stefflon don").swapped);
+static_assert(!match("jax jones", "demi lovato & stefflon don", "demi lovato", "jax jones, another").swapped);
+constexpr bool darkside(string_view fm, string_view fg, string_view wg = "aura, tomine harket") {
+  return slashGuest(split(fm), split(fg), split("alan walker"), split(wg));
+}
+static_assert(darkside("alan walker", "au/ra & tomine harket"));
+static_assert(darkside("alan walker, au/ra & tomine harket", ""));
+static_assert(darkside("alan walker & tomine harket", "aura", "au/ra, tomine harket"));
+static_assert(!darkside("alan walker", "au/ra", "aura"));
+static_assert(!darkside("other", "au/ra & tomine harket"));
+static_assert(!darkside("alan walker", "au ra & tomine harket"));
+static_assert(!darkside("alan walker", "au / ra & tomine harket"));
+static_assert(!darkside("alan walker", "au/ra & other"));
+static_assert(!darkside("alan walker", "au/ra & tomine harket & extra"));
+static_assert(!darkside("alan walker", "au/ra & to/mine", "aura & tomine"));
+static_assert(!darkside("alan walker", "a/u/ra & tomine harket"));
+static_assert(!darkside("alan walker", "au/ra & alan walker", "aura, alan walker"));
+static_assert(!darkside("alan walker", "au/ra & tomine harket", "aura, aura"));
+static_assert(!darkside("alan walker", "a/ura & tomine harket"));
+static_assert(!darkside("alan walker", "au/ra & tomine harket", "aura, other"));
+static_assert(!darkside("alan walker", "au/ra & tomine harket", "aura, tomine harket, extra"));
+
+// A change of lead needs the identical full line-up, including a third artist
+// in common. This evidence must not rely on an alias or a shortened credit.
+static_assert(match("timbaland", "nelly furtado & soshy", "nelly furtado", "timbaland, soshy").matched());
+static_assert(match("a", "b & c & d", "b", "d, a, c").matched());
+static_assert(!match("a", "b", "b", "a").matched());
+static_assert(!match("a", "b & c", "b", "a & d").matched());
+static_assert(!match("a", "b & c & extra", "b", "a & c").matched());
+static_assert(!match("a", "a & b", "b", "a & b").matched());
+static_assert(!match("a", "b & c", "b", "a & b & c").matched());
+static_assert(!match("a & c", "b & d", "b", "a & c & d").matched());
 static_assert(match("main", "first guest", "main", "first guest & first guest").matched());
 static_assert(split("first guest & first guest").size == 1);
 static_assert(!split("a,b,c,d,e,f,g,h,i,j,k,l,m").valid);
@@ -52,3 +94,4 @@ constexpr auto alias = [](string_view a, string_view b) {
   return a == b || (a == "a touch of class" && b == "atc");
 };
 static_assert(compare(split("a touch of class"), split("guest"), split("atc"), split("guest"), alias).matched());
+static_assert(!compare(split("one"), split("a touch of class & guest"), split("atc"), split("one & guest"), alias).matched());

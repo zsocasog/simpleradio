@@ -8,6 +8,7 @@
 #include "../artwork/album_art_store.h"
 #include "../artwork/lcd_thumbnail_ram.h"
 #include "../artwork/picker_logo_loader.h"
+#include "../artwork/picker_logo_math.h"
 #include "../config/app_config.h"
 #include "solar_brightness.h"
 #include "vu_dynamics.h"
@@ -17,11 +18,12 @@
 #include "../config/pins.h"
 #include "../input/input_controller.h"
 #include "../input/touch_panel.h"
-#if HAS_TOUCH
+#include "touch_icon_data.h"
 #include "footer_volume_motion.h"
+#include "../input/touch_controls.h"
+#if HAS_TOUCH
 #include "../input/touch_gesture.h"
 #include "../input/touch_settings.h"
-#include "touch_icon_data.h"
 #endif
 #include "../led/status_led.h"
 #include "../state/player_state.h"
@@ -30,6 +32,7 @@
 #include "lcd_font_data.h"
 #include "lcd_clock_font_data.h"
 #include "station_picker_policy.h"
+#include "player_caption.h"
 #include "player_layout_motion.h"
 #include <algorithm>
 #include <atomic>
@@ -126,6 +129,13 @@ bool Display::requestTouchGuide() {
   touchGuideRequested.store(true);
   return true;
 }
+static FooterVolume::Feedback footerVolume;
+static FooterVolume::Glint volumeGlint;
+static std::atomic<bool> volumeFeedbackVisible{false};
+static int paintedVolumeMix = -1, paintedVolumeLevel = -1;
+static int paintedLightMix = -1, paintedLightLevel = -1;
+static uint8_t volumeRestoreLevel = 30;
+static void clearPlayerFeedback();
 #if HAS_TOUCH
 using TouchControls::Action;
 using TouchControls::View;
@@ -145,8 +155,6 @@ static uint8_t toolbarBaseKey = 0;
 static View submittedPage = View::Player;
 static uint32_t touchActivityMs = 0, settingsRevision = 0;
 static bool settingsSaveError = false;
-static FooterVolume::Motion footerVolume;
-static int paintedVolumeMix = -1, paintedVolumeLevel = -1;
 static struct PlayerLight {
   FooterVolume::Motion motion;
   TouchSettings::Field field = TouchSettings::Field::Brightness;
@@ -154,17 +162,46 @@ static struct PlayerLight {
   uint32_t revision = 0;
   bool held = false, saving = false;
 } playerLight;
-static int paintedLightMix = -1, paintedLightLevel = -1;
-static void clearPlayerFeedback();
 #endif
 static constexpr uint32_t TOUCH_TIMEOUT_MS = 8500;
 static bool playerVolumeDragging() {
 #if HAS_TOUCH
-  return gesture.down && !gesture.consumed && gesture.playerVolume;
+  return gesture.down && !gesture.consumed && !gesture.pair.active &&
+         (gesture.playerVolume || (gesture.start.action == Action::VolumeDrag && gesture.travelled));
 #else
   return false;
 #endif
 }
+static bool levelFeedbackActive() {
+#if HAS_TOUCH
+  return footerVolume.active || playerLight.motion.active;
+#else
+  return footerVolume.active;
+#endif
+}
+
+static void clearPlayerFeedback() {
+#if HAS_TOUCH
+  playerLight = {};
+#endif
+  footerVolume = {};
+  volumeGlint = {};
+  paintedVolumeMix = paintedLightMix = -1;
+  volumeFeedbackVisible.store(false);
+}
+
+static void showVolumeFeedback(uint32_t now, int previous, bool fromTouch, bool toolbar = false) {
+#if HAS_TOUCH
+  if (playerLight.motion.active) {
+    playerLight = {};
+    paintedLightMix = -1;
+  }
+#endif
+  if (!footerVolume.active) volumeGlint = {};
+  footerVolume.show(now, previous, fromTouch, toolbar);
+  volumeFeedbackVisible.store(true);
+}
+
 static bool touchSettingsOpen() {
 #if HAS_TOUCH
   return touchPage != View::Player;
@@ -253,46 +290,26 @@ static constexpr int VU_SYMMETRIC_MAX_H = (PLAYER_METER_BOTTOM - PLAYER_METER_TO
 static_assert(FOOTER_REGION_Y >= PLAYER_CONTENT_BOTTOM, "Player meter must not erase artwork or text");
 static_assert(VU_SYMMETRIC_MAX_H > 0 && VU_MAX_H < 256, "Player meter height must fit its buffers");
 static constexpr int VU_MIN_H = sy(2) > 1 ? sy(2) : 1;
-static constexpr unsigned long VOLUME_SCREEN_MS = 5000;
-static constexpr int VOLUME_DIAL_CX = SCREEN_W / 2;
-static constexpr int VOLUME_DIAL_CY = sy(186);
-static constexpr int VOLUME_DIAL_R = ss(112);
-static constexpr int VOLUME_KNOB_R = ss(68);
-static constexpr int VOLUME_TICK_COUNT = 20;
-static constexpr float VOLUME_ARC_START_DEG = 165.0f;
-static constexpr float VOLUME_ARC_SPAN_DEG = 210.0f;
-static constexpr int VOLUME_POPUP_X = INFO_X + sx(2);
-static constexpr int VOLUME_POPUP_Y = sy(126);
-static constexpr int VOLUME_POPUP_W = SCREEN_W - VOLUME_POPUP_X - sx(20);
-static constexpr int VOLUME_POPUP_H = sy(112);
 static constexpr int VOLUME_METER_AXIS_Y = SCREEN_H / 2 + sy(4);
 // Full-screen volume, boot and clock graphics keep their existing geometry.
 static constexpr int VOLUME_METER_MAX_H = sy(25);
-static constexpr int VOLUME_TITLE_Y = VOLUME_METER_AXIS_Y - VOLUME_METER_MAX_H - sy(78);
-static constexpr int VOLUME_VALUE_Y = VOLUME_METER_AXIS_Y + VOLUME_METER_MAX_H + sy(58);
 static constexpr unsigned long IDLE_LCD_GUARD_MS = 10UL * 60UL * 1000UL;
 static constexpr unsigned long IDLE_LCD_GUARD_BLACK_MS = 450;
-static constexpr int PICKER_BOX_X = 0;
-static constexpr int PICKER_BOX_Y = 0;
-static constexpr int PICKER_BOX_W = SCREEN_W;
-static constexpr int PICKER_BOX_H = SCREEN_H;
-static constexpr int PICKER_ROW_H = sy(48);
-static constexpr int PICKER_VISIBLE_ROWS = 5;
+static constexpr StationPickerPolicy::Layout pickerLayout{SCREEN_H};
+static constexpr int PICKER_VISIBLE_ROWS = StationPickerPolicy::ROWS;
 static constexpr int PICKER_LOGO_CACHE_SIZE = PICKER_VISIBLE_ROWS * 2;
-static constexpr int PICKER_VIEWPORT_H = PICKER_VISIBLE_ROWS * PICKER_ROW_H;
-static constexpr int PICKER_ROW_X = sx(26);
-static constexpr int PICKER_ROW_W = SCREEN_W - sx(52);
-static constexpr int PICKER_ROW_Y = sy(54);
-static constexpr int PICKER_LOGO_SIZE = ss(38);
-static_assert(PICKER_LOGO_SIZE <= PICKER_ROW_H - sy(6), "Station logo must fit its row");
-static constexpr int PICKER_LOGO_X = PICKER_ROW_X + sx(8);
-static constexpr int PICKER_TEXT_X = PICKER_LOGO_X + PICKER_LOGO_SIZE + sx(10);
-static constexpr int PICKER_TEXT_W = PICKER_ROW_X + PICKER_ROW_W - PICKER_TEXT_X - sx(76);
-// Key by absolute index modulo the page height so retained rows keep the
-// correct text and position when the viewport shifts by one or more rows.
+// The canvas is shared by the header, the three rows and partial repaints.
+static constexpr int PICKER_VIEWPORT_H = pickerLayout.bandHeight(StationPickerPolicy::FOCUS);
+static constexpr int PICKER_LOGO_SIZE = ss(76);
+static constexpr int PICKER_SMALL_LOGO = ss(44);
+static_assert(PICKER_LOGO_SIZE <= PICKER_VIEWPORT_H && PICKER_SMALL_LOGO <= pickerLayout.bandHeight(0));
+
 struct PickerLabel {
   String text;
   int index = -1;
+  int stationId = -1;
+  int width = 0;
+  uint16_t color = 0;
   uint16_t background = 0;
   int overflow = 0;
   int offset = 0;
@@ -349,11 +366,6 @@ static uint8_t lastVuLevelR = 0;
 static uint8_t vuMotionL = 0;
 static uint8_t vuMotionR = 0;
 static unsigned long lastVuEnvelopeMs = 0;
-static uint8_t volumeMeterBars[VU_BAR_COUNT] = {0};
-static bool volumeRestoreInProgress = false;
-static int32_t volumeMeterSweepUnits = 0;
-static int8_t volumeMeterSweepDirection = 1;
-static bool volumeMeterSweepActive = false;
 static int32_t dateTimeFooterMinuteStamp = -1;
 static unsigned long dateTimeFooterLastCheckMs = 0;
 static bool dateTimeFooterRendered = false;
@@ -488,15 +500,21 @@ static bool findGlyph(const LcdFont& font, uint32_t code, GlyphInfo& out) {
   return code != '?' && findGlyph(font, '?', out);
 }
 
-static int32_t uiTextWidth(const String& text, const LcdFont& font) {
+static int32_t uiTextSpanWidth(std::string_view text, const LcdFont& font) {
+  if (text.empty()) return 0;
   int32_t width = 0;
-  const char* cursor = text.c_str();
-  while (*cursor) {
+  const char* cursor = text.data();
+  const char* end = cursor + text.size();
+  while (cursor < end) {
     uint32_t code = nextUtf8Codepoint(cursor);
     GlyphInfo glyph;
     if (findGlyph(font, code, glyph)) width += glyph.xAdvance;
   }
   return width;
+}
+
+static int32_t uiTextWidth(const String& text, const LcdFont& font) {
+  return uiTextSpanWidth({text.c_str(), text.length()}, font);
 }
 
 static int32_t uiTextWidth(const String& text) {
@@ -576,14 +594,18 @@ static void drawUiTextClipped(const String& text,
                               int32_t clipX,
                               int32_t clipY,
                               int32_t clipW,
-                              int32_t clipH) {
+                              int32_t clipH,
+                              lgfx::LovyanGFX& out = lcd,
+                              int fadeLeft = 0, int fadeRight = 0) {
   int32_t penX = x;
   const char* cursor = text.c_str();
   const uint8_t* bitmap = fontBitmap(font);
   const int32_t clipRight = clipX + clipW;
   const int32_t clipBottom = clipY + clipH;
 
-  lcd.startWrite();
+  uint16_t palette[16];
+  for (int i = 0; i < 16; ++i) palette[i] = blend565(color, bg, i * 17);
+  out.startWrite();
   while (*cursor) {
     uint32_t code = nextUtf8Codepoint(cursor);
     GlyphInfo glyph;
@@ -604,14 +626,15 @@ static void drawUiTextClipped(const String& text,
           uint8_t packed = pgm_read_byte(&bitmap[glyph.offset + pixelIndex / 2]);
           uint8_t alpha4 = (pixelIndex & 1) ? (packed & 0x0F) : (packed >> 4);
           if (!alpha4) continue;
-          uint16_t blended = blend565(color, bg, alpha4 * 17);
-          lcd.writePixel(px, py, blended);
+          if (px - clipX < fadeLeft) alpha4 = alpha4 * (px - clipX) / fadeLeft;
+          if (clipRight - 1 - px < fadeRight) alpha4 = alpha4 * (clipRight - 1 - px) / fadeRight;
+          out.writePixel(px, py, palette[alpha4]);
         }
       }
     }
     penX += glyph.xAdvance;
   }
-  lcd.endWrite();
+  out.endWrite();
 }
 
 static void drawUiTextOnSprite(lgfx::LGFX_Sprite& sprite,
@@ -623,39 +646,7 @@ static void drawUiTextOnSprite(lgfx::LGFX_Sprite& sprite,
                                uint16_t bg,
                                int32_t clipW,
                                int32_t clipH) {
-  int32_t penX = x;
-  const char* cursor = text.c_str();
-  const uint8_t* bitmap = fontBitmap(font);
-
-  sprite.startWrite();
-  while (*cursor) {
-    uint32_t code = nextUtf8Codepoint(cursor);
-    GlyphInfo glyph;
-    if (!findGlyph(font, code, glyph)) continue;
-
-    int32_t glyphLeft = penX + glyph.xOffset;
-    int32_t glyphRight = glyphLeft + glyph.width;
-    if (glyphRight > 0 && glyphLeft < clipW) {
-      for (uint8_t row = 0; row < glyph.height; ++row) {
-        int32_t py = y + glyph.yOffset + row;
-        if (py < 0 || py >= clipH) continue;
-
-        for (uint8_t col = 0; col < glyph.width; ++col) {
-          int32_t px = glyphLeft + col;
-          if (px < 0 || px >= clipW) continue;
-
-          uint32_t pixelIndex = static_cast<uint32_t>(row) * glyph.width + col;
-          uint8_t packed = pgm_read_byte(&bitmap[glyph.offset + pixelIndex / 2]);
-          uint8_t alpha4 = (pixelIndex & 1) ? (packed & 0x0F) : (packed >> 4);
-          if (!alpha4) continue;
-          uint16_t blended = blend565(color, bg, alpha4 * 17);
-          sprite.writePixel(px, py, blended);
-        }
-      }
-    }
-    penX += glyph.xAdvance;
-  }
-  sprite.endWrite();
+  drawUiTextClipped(text, x, y, font, color, bg, 0, 0, clipW, clipH, sprite);
 }
 
 static void setBaseFont(uint8_t size = 1) {
@@ -1130,9 +1121,7 @@ static void drawPlayerSurfaceRegion(int32_t x, int32_t y, int32_t w, int32_t h) 
 }
 
 static void drawPlayerSurface() {
-#if HAS_TOUCH
   paintedVolumeMix = paintedLightMix = -1;
-#endif
   drawPlayerSurfaceRegion(0, 0, SCREEN_W, SCREEN_H);
 }
 
@@ -1814,9 +1803,7 @@ uint32_t Display::meterFrames(bool spectrum) {
 }
 
 static void drawVuMeter(const DisplayModel& m, bool forceFull = false) {
-#if HAS_TOUCH
   if (footerVolume.active) return;
-#endif
   VuLayout layout = currentVuLayout();
   if (vuRendered && vuRenderedStyleKey != layout.styleKey) clearVuBars();
   const bool spectrum = layout.styleKey == VuLayout::SpectrumKey;
@@ -1874,7 +1861,25 @@ static void drawVuMeter(const DisplayModel& m, bool forceFull = false) {
     (spectrum ? spectrumFrames : vuFrames).fetch_add(1, std::memory_order_relaxed);
 }
 
-static void displayTitleArtist(const DisplayModel& m, String& title, String& artist) {
+static String separatePlayerCredit(String& text) {
+  const auto parts = PlayerCaption::credit(text.c_str());
+  if (!parts.explicitCredit) return {};
+  String credit = "feat. ";
+  credit.concat(parts.guest.data(), parts.guest.size());
+  String main(parts.main.data(), parts.main.size());
+  if (!parts.version.empty()) {
+    main += (parts.version.front() == '(' || parts.version.front() == '[') ? " " : " - ";
+    main.concat(parts.version.data(), parts.version.size());
+  }
+  if (!parts.tail.empty()) {
+    main += ' ';
+    main.concat(parts.tail.data(), parts.tail.size());
+  }
+  text = std::move(main);
+  return credit;
+}
+
+static void displayTitleArtist(const DisplayModel& m, String& title, String& artist, String& guest) {
   if (m.streamConnectionState == StreamConnectionState::Failed) {
     title = m.station.length() ? m.station : I18n::current().SIMPLE_RADIO;
     artist = I18n::current().STREAM_FAILED;
@@ -1896,6 +1901,8 @@ static void displayTitleArtist(const DisplayModel& m, String& title, String& art
     } else if (m.title.length() || m.artist.length()) {
       title = m.title.length() ? m.title : (m.station.length() ? m.station : I18n::current().SIMPLE_RADIO);
       artist = m.artist;
+      if (m.title.length()) guest = separatePlayerCredit(title);
+      if (!guest.length() && artist.length()) guest = separatePlayerCredit(artist);
     } else {
       title = m.station.length() ? m.station : I18n::current().SIMPLE_RADIO;
       artist = "";
@@ -1916,76 +1923,80 @@ static LayoutRect captionRect(int growth, const TextBand& band, int availableWid
           min(availableWidth, band.width) + 2 * CAPTION_PAD, band.height};
 }
 
-static TextBand drawInfoContents(const DisplayModel& m, lgfx::LovyanGFX& surface, int x, int top, int width,
-                                 uint8_t opacity = 255) {
-  String title;
-  String artist;
-  displayTitleArtist(m, title, artist);
+// The normal and expanded artwork each have a separate, pre-rendered
+// caption. Preparing the hidden one must never move the visible text.
+struct CaptionScroll {
+  struct Strip {
+    String text;
+    const LcdFont* font;
+    int y, travel, offset;
+    uint16_t color;
+  } strips[3]; // At most the last line of each field can overflow.
+  int count = 0;
+  uint32_t started = 0;
 
-  const LcdFont* heading = &titleFont();
-  const LcdFont* byline = &artistFont();
-  String titleLines[3], artistLines[2];
-  auto wrap = [width](String text, const LcdFont& font, String* lines, int limit) {
-    text = lcdSafeText(text); text.trim();
-    int count = 0;
-    while (text.length() && count < limit) {
-      String line, rest = text;
-      while (rest.length()) {
-        int space = rest.indexOf(' ');
-        String word = space < 0 ? rest : rest.substring(0, space);
-        String next = line.length() ? line + " " + word : word;
-        if (uiTextWidth(next, font) > width) break;
-        line = next;
-        rest = space < 0 ? "" : rest.substring(space + 1);
-        rest.trim();
-      }
-      if (!line.length() || (count == limit - 1 && rest.length())) {
-        line = fitTextForFont(text, width, font); rest = "";
-      }
-      lines[count++] = line; text = rest;
-    }
-    return count;
-  };
-  int titleCount = 0, artistCount = 0, blockHeight = 0;
-  for (int pass = 0; pass < 3; ++pass) {
-    titleCount = wrap(title, *heading, titleLines, COMPACT_LCD ? 2 : 3);
-    artistCount = wrap(artist, *byline, artistLines, 2);
-    blockHeight = titleCount * (fontLineHeight(*heading) + sy(3)) - sy(3);
-    if (artistCount) blockHeight += sy(8) + artistCount * (fontLineHeight(*byline) + sy(3)) - sy(3);
-    if (blockHeight <= INFO_REGION_H - sy(8)) break;
-    heading = COMPACT_LCD ? &kLcdFontMedium : &kLcdFontArtist;
-    byline = pass == 0 && !COMPACT_LCD ? &kLcdFontMedium : &kLcdFontSmall;
+  void restart(uint32_t now) {
+    started = now;
+    for (int i = 0; i < count; ++i) strips[i].offset = 0;
   }
-  const int firstLine = max(0, (INFO_REGION_H - blockHeight) / 2);
-  int y = top + firstLine;
+};
+static CaptionScroll captionScroll[2];
+
+static const LcdFont& captionFont(PlayerCaption::Face face) {
+  switch (face) {
+    case PlayerCaption::Face::Heading: return kLcdFontTitle;
+    case PlayerCaption::Face::Artist: return kLcdFontArtist;
+    case PlayerCaption::Face::Medium: return kLcdFontMedium;
+    default: return kLcdFontSmall;
+  }
+}
+
+static TextBand drawInfoContents(const DisplayModel& m, lgfx::LovyanGFX& surface, int x, int top, int width,
+                                 uint8_t opacity = 255, CaptionScroll* scroll = nullptr) {
+  using namespace PlayerCaption;
+  String title, artist, guest;
+  displayTitleArtist(m, title, artist, guest);
+  title = lcdSafeText(std::move(title));
+  artist = lcdSafeText(std::move(artist));
+  guest = lcdSafeText(std::move(guest));
+  const auto plan = layout(title.c_str(), artist.c_str(), guest.c_str(), width, INFO_REGION_H - sy(8), COMPACT_LCD,
+      [](std::string_view text, Face face) { return uiTextSpanWidth(text, captionFont(face)); },
+      [](Face face) { return fontLineHeight(captionFont(face)); });
+  const int firstLine = max(0, (INFO_REGION_H - plan.height) / 2);
+  if (scroll) scroll->count = 0;
   int widest = 0;
-  for (int i = 0; i < titleCount; ++i) {
-    const int lineWidth = drawUiText(titleLines[i], x, y, *heading, blend565(cText, cBg, opacity), cBg, top_left, surface);
-    widest = max(widest, lineWidth);
-    y += fontLineHeight(*heading) + sy(3);
+  for (int i = 0; i < plan.count; ++i) {
+    const auto& row = plan.rows[i];
+    const auto& font = captionFont(row.face);
+    const int y = firstLine + row.y;
+    const uint16_t ink = row.field == Field::Title ? cText :
+                         row.field == Field::Artist ? cAccent : blend565(cText, cMuted, 100);
+    const uint16_t color = blend565(ink, cBg, opacity);
+    String text(row.text.data(), row.text.size());
+    if (row.width <= width) {
+      drawUiText(text, x, top + y, font, color, cBg, top_left, surface);
+    } else {
+      drawUiTextClipped(text, x, top + y, font, color, cBg, x, top + y, width, fontLineHeight(font), surface);
+      if (scroll) scroll->strips[scroll->count++] = {std::move(text), &font, y, row.width - width, 0, ink};
+    }
+    widest = max(widest, min(width, row.width));
   }
-  if (artistCount) y += sy(5);
-  for (int i = 0; i < artistCount; ++i) {
-    const int lineWidth = drawUiText(artistLines[i], x, y, *byline, blend565(cAccent, cBg, opacity), cBg, top_left, surface);
-    widest = max(widest, lineWidth);
-    y += fontLineHeight(*byline) + sy(3);
-  }
+  if (scroll) scroll->restart(millis());
   const int bandTop = max(0, firstLine - sy(4));
-  return {bandTop, min(INFO_REGION_H, firstLine + blockHeight + sy(4)) - bandTop, widest};
+  return {bandTop, min(INFO_REGION_H, firstLine + plan.height + sy(4)) - bandTop, widest};
 }
 
 static void invalidateSlideCaptions();
 
 static void drawInfoRegion(const DisplayModel& m) {
   invalidateSlideCaptions();
-#if HAS_TOUCH
-  // Keep the new model but leave the temporary level in place until it fades.
-  if (footerVolume.active || playerLight.motion.active) return;
-#endif
+  // Keep new metadata for the return transition without overwriting the level.
+  if (levelFeedbackActive()) return;
   const int growth = playerLayout.position;
   const int top = INFO_REGION_Y + infoShiftY(growth);
   drawPlayerSurfaceRegion(INFO_REGION_X + growth, top, INFO_REGION_W - growth, INFO_REGION_H);
-  const auto band = drawInfoContents(m, lcd, INFO_X + growth, top, INFO_W - growth);
+  const auto band = drawInfoContents(m, lcd, INFO_X + growth, top, INFO_W - growth, 255,
+                                     &captionScroll[growth != 0]);
   paintedCaption = captionRect(growth, band, INFO_W - growth);
 }
 
@@ -2113,6 +2124,7 @@ struct PlayerSlide {
 
   void invalidateCaptions() {
     for (auto& caption : captions) caption.ready = false;
+    for (auto& scroll : captionScroll) scroll.count = 0;
     scratchCaption = nullptr;
   }
 
@@ -2176,7 +2188,8 @@ struct PlayerSlide {
     canvas.setColorDepth(SlidePixel::depth);
     canvas.setBuffer(caption.pixels, TextStride, TextHeight);
     canvas.fillSprite(cBg);
-    caption.band = drawInfoContents(m, canvas, CAPTION_PAD + PadX, PadY, INFO_W - target);
+    caption.band = drawInfoContents(m, canvas, CAPTION_PAD + PadX, PadY, INFO_W - target, 255,
+                                    &captionScroll[target != 0]);
     caption.pitch = captionRect(target, caption.band, INFO_W - target).w + 2 * PadX;
     // Pack the ink band once so ordinary captions can go straight to SPI.
     for (int y = 0; y < caption.band.height + 2 * PadY; ++y) {
@@ -2205,9 +2218,7 @@ struct PlayerSlide {
 
   void warm(const DisplayModel& m) {
     if (!storage) return;
-#if HAS_TOUCH
-    if (footerVolume.active || playerLight.motion.active) return;
-#endif
+    if (levelFeedbackActive()) return;
     const bool expanded = playerLayout.position != 0;
     const int target = expanded ? 0 : ART_GROWTH;
     if (!captions[target != 0].ready) { captureText(m, target); return; }
@@ -2316,6 +2327,7 @@ struct PlayerSlide {
     timing.maxDrawMs = max(timing.maxDrawMs, now - drawStart);
     lastPaintMs = now;
     if (!playerLayout.active()) {
+      captionScroll[growth != 0].restart(now);
       timing.motionMs = now - playerLayout.started;
       portENTER_CRITICAL(&layoutTimingMux);
       timing.sequence = completedLayout.sequence + 1;
@@ -2352,8 +2364,8 @@ static void drawArt(const DisplayModel& m) {
 }
 
 static int growthForFooter(uint8_t key) {
-#if HAS_TOUCH
   if (footerVolume.active) return 0;
+#if HAS_TOUCH
   if (playerLight.motion.active && !playerLayout.active()) return playerLayout.position;
 #endif
   return key == static_cast<uint8_t>(DisplayFooterMode::Off) ? ART_GROWTH : 0;
@@ -2374,23 +2386,13 @@ void Display::drawArtIfNeeded(const DisplayModel& m, bool force) {
   lastRenderedArtKey = artRenderKeyFor(m);
 }
 
-namespace StationFooter {
-constexpr int width = SCREEN_W - sx(44);
-constexpr int pitch = (width + 3) & ~3;
-constexpr int left = (SCREEN_W - width) / 2;
-constexpr uint32_t holdMs = 1400;
-constexpr uint32_t stepMs = COMPACT_LCD ? 54 : 36;
-String text;
-int travel = 0, offset = 0, direction = 1;
-uint32_t due = 0;
-
-static void paint() {
-  const LcdFont& font = *uiFontForSize(3);
+static void paintPlayerStrip(const String& text, int offset, const LcdFont& font, uint16_t color,
+                             int left, int top, int width) {
+  const int pitch = (width + 3) & ~3;
   const int height = fontLineHeight(font);
-  const int top = FOOTER_TEXT_CENTER_Y - height / 2;
   if (!playerSlide.storage) {
     drawPlayerSurfaceRegion(left, top, width, height);
-    drawUiTextClipped(text, left - offset, top, font, cAccent, cBg, left, top, width, height);
+    drawUiTextClipped(text, left - offset, top, font, color, cBg, left, top, width, height);
     return;
   }
   // Reuse the idle transition plane. Composite only the text strip so the
@@ -2402,11 +2404,38 @@ static void paint() {
   line.setBuffer(playerSlide.scratch, pitch, height);
   for (int row = 0; row < height; ++row)
     std::fill_n(playerSlide.scratch + row * pitch, pitch, slidePixel(playerSurfaceColorAtY(top + row)));
-  drawUiTextOnSprite(line, text, -offset, 0, font, cAccent, cBg, width, height);
+  drawUiTextOnSprite(line, text, -offset, 0, font, color, cBg, width, height);
   lcd.startWrite();
   PlayerSlide::send({left, top, pitch, height}, playerSlide.scratch);
   lcd.waitDMA();
   lcd.endWrite();
+}
+
+static void tickPlayerCaption(uint32_t now) {
+  const int growth = playerLayout.position;
+  auto& scroll = captionScroll[growth != 0];
+  for (int i = 0; i < scroll.count; ++i) {
+    auto& strip = scroll.strips[i];
+    const int offset = StationPickerPolicy::textOffset(now - scroll.started, strip.travel, COMPACT_LCD);
+    if (offset == strip.offset) continue;
+    strip.offset = offset;
+    paintPlayerStrip(strip.text, offset, *strip.font, strip.color, INFO_X + growth,
+                     INFO_REGION_Y + infoShiftY(growth) + strip.y, INFO_W - growth);
+  }
+}
+
+namespace StationFooter {
+constexpr int width = SCREEN_W - sx(44);
+constexpr int left = (SCREEN_W - width) / 2;
+constexpr uint32_t holdMs = 1400;
+constexpr uint32_t stepMs = COMPACT_LCD ? 54 : 36;
+String text;
+int travel = 0, offset = 0, direction = 1;
+uint32_t due = 0;
+
+static void paint() {
+  const LcdFont& font = *uiFontForSize(3);
+  paintPlayerStrip(text, offset, font, cAccent, left, FOOTER_TEXT_CENTER_Y - fontLineHeight(font) / 2, width);
 }
 
 static void tick(uint32_t now) {
@@ -2494,14 +2523,17 @@ static void drawDateTimeFooter(bool force = false) {
 #if HAS_TOUCH
 static void drawToolbar(bool playing);
 static void drawTouchGuide();
+#endif
+static int luma(uint16_t c) {
+  return (((c >> 11) * 54 * 255 / 31) + (((c >> 5) & 63) * 183 * 255 / 63) +
+          ((c & 31) * 19 * 255 / 31)) / 256;
+}
 static uint16_t touchAccentInk(uint16_t paper, int minContrast = 75) {
   // Keep selection marks readable with a near-black/white custom theme.
-  auto luma = [](uint16_t c) { return (((c >> 11) * 54 * 255 / 31) +
-      (((c >> 5) & 63) * 183 * 255 / 63) + ((c & 31) * 19 * 255 / 31)) / 256; };
   return abs(luma(cAccent) - luma(paper)) < minContrast ? cText : cAccent;
 }
 static void drawTouchIcon(lgfx::LGFXBase& out, TouchIcons::Icon icon, int cx, int cy,
-                          uint16_t ink, uint16_t paper, bool mirror = false) {
+                          uint16_t ink, uint16_t paper, bool mirror = false, bool vertical = false) {
   constexpr int size = ss(TouchIcons::Size);
   // pushImage consumes these pixels before returning. Use the existing LCD
   // task stack so the icon does not reserve internal RAM throughout playback.
@@ -2510,25 +2542,25 @@ static void drawTouchIcon(lgfx::LGFXBase& out, TouchIcons::Icon icon, int cx, in
   uint16_t palette[16];
   for (int i = 0; i < 16; ++i) palette[i] = blend565(ink, paper, i * 17);
   for (int y = 0; y < size; ++y) {
-    const int row = ((2 * y + 1) * TouchIcons::Size / (2 * size)) * TouchIcons::Size;
+    const int row = (2 * y + 1) * TouchIcons::Size / (2 * size);
     for (int x = 0; x < size; ++x) {
       const int col = (2 * x + 1) * TouchIcons::Size / (2 * size);
-      const int index = row + (mirror ? TouchIcons::Size - 1 - col : col);
+      const int u = vertical ? row : col;
+      const int index = (vertical ? col : row) * TouchIcons::Size + (mirror ? TouchIcons::Size - 1 - u : u);
       const uint8_t pair = TouchIcons::masks[icon][index / 2];
       pixels[y * size + x] = palette[index & 1 ? pair & 15 : pair >> 4];
     }
   }
   out.pushImage(cx - size / 2, cy - size / 2, size, size, pixels);
 }
-#endif
 static void drawFooterRegion(const DisplayModel& m) {
   DisplayFooterMode mode = footerMode();
-#if HAS_TOUCH
   if (footerVolume.active) {
     paintedVolumeMix = -1;
     resetDateTimeFooter();
     return;
   }
+#if HAS_TOUCH
   if (mode == DisplayFooterMode::Controls) {
     resetDateTimeFooter();
     resetRenderedVuMeter();
@@ -2544,12 +2576,7 @@ static void drawFooterRegion(const DisplayModel& m) {
     drawVolumeFooter(m);
   } else if (mode == DisplayFooterMode::Vu || mode == DisplayFooterMode::Spectrum) {
     resetDateTimeFooter();
-    if (volumeRestoreInProgress) {
-      drawPlayerSurfaceRegion(FOOTER_REGION_X, FOOTER_REGION_Y, FOOTER_REGION_W, FOOTER_REGION_H);
-      resetRenderedVuMeter();
-    } else {
-      drawVuMeter(m, true);
-    }
+    drawVuMeter(m, true);
   } else if (mode == DisplayFooterMode::Station) {
     resetDateTimeFooter();
     drawStationFooter(m);
@@ -2572,69 +2599,10 @@ static void drawApMode(const DisplayModel& m) {
   drawUiText("http://" + m.ip, SCREEN_W / 2, sy(248), *currentUiFont, cText, cBg, middle_center);
 }
 
-static void drawStationPicker(int selectedId) {
-  StationManager& manager = StationManager::instance();
-  size_t stationCount = manager.count();
-  if (!stationCount) return;
-
-  int selectedIndex = manager.indexOfStation(selectedId);
-  if (selectedIndex < 0) selectedIndex = 0;
-
-  const int boxX = sx(42);
-  const int boxY = sy(32);
-  const int boxW = SCREEN_W - sx(84);
-  const int rowH = PICKER_ROW_H;
-  const int visibleRows = PICKER_VISIBLE_ROWS;
-  const int boxH = sy(58) + visibleRows * rowH;
-
-  int start = selectedIndex - visibleRows / 2;
-  if (start < 0) start = 0;
-  if (start + visibleRows > static_cast<int>(stationCount)) {
-    start = max(0, static_cast<int>(stationCount) - visibleRows);
-  }
-
-  lcd.fillRoundRect(boxX, boxY, boxW, boxH, ss(5), cPanel);
-  lcd.drawRoundRect(boxX, boxY, boxW, boxH, ss(5), cAccent);
-
-  setUiFont(2);
-  drawUiText(I18n::current().STATIONS_TITLE, boxX + sx(16), boxY + sy(14), *currentUiFont, cAccent, cPanel);
-
-  setUiFont(1);
-  String hint = I18n::current().STATION_PICKER_HINT_SHORT;
-  drawUiText(hint, boxX + boxW - sx(16), boxY + sy(20), *currentUiFont, cMuted, cPanel, top_right);
-
-  for (int row = 0; row < visibleRows; ++row) {
-    int index = start + row;
-    if (index >= static_cast<int>(stationCount)) break;
-
-    Station station;
-    if (!manager.stationAtIndex(index, station)) continue;
-
-    int y = boxY + sy(50) + row * rowH;
-    bool selected = station.id == selectedId || (selectedId < 0 && index == selectedIndex);
-    if (selected) {
-      lcd.fillRect(boxX + sx(10), y, boxW - sx(20), rowH - sy(6), cAccent);
-      setUiFont(3);
-      drawUiText(fitText(station.name, boxW - sx(44)), boxX + sx(20), y + sy(3), *currentUiFont, cOnAccent, cAccent);
-    } else {
-      setUiFont(3);
-      drawUiText(fitText(station.name, boxW - sx(44)), boxX + sx(20), y + sy(3), *currentUiFont, cText, cPanel);
-    }
-  }
-}
-
-static int clampPickerWindowStart(int start, int stationCount) {
-  if (stationCount <= PICKER_VISIBLE_ROWS) return 0;
-  if (start < 0) return 0;
-  int maxStart = stationCount - PICKER_VISIBLE_ROWS;
-  return start > maxStart ? maxStart : start;
-}
-
-static int pickerPageStartForIndex(int selectedIndex, int stationCount) {
-  if (selectedIndex < 0) selectedIndex = 0;
-  int start = (selectedIndex / PICKER_VISIBLE_ROWS) * PICKER_VISIBLE_ROWS;
-  return clampPickerWindowStart(start, stationCount);
-}
+static int pickerPlayingId = -1;
+static int pickerFocusIndex = -1;
+static int pickerStationCount = 0;
+static unsigned pickerLogoCursor = 0;
 
 struct PickerLogo {
   uint16_t* pixels = nullptr;
@@ -2647,7 +2615,6 @@ struct PickerLogo {
   unsigned long checkedMs = 0;
 };
 static PickerLogo pickerLogos[PICKER_LOGO_CACHE_SIZE];
-static bool pickerViewportValid = false;
 static uint32_t pickerRenderedRevision = 0;
 
 struct PickerLogoJob {
@@ -2769,7 +2736,6 @@ static lgfx::LGFX_Sprite* pickerCanvas() {
         if (!ready) heap_caps_free(buffer);
       }
     }
-    if (ready) pickerViewportValid = false;
   }
   return ready ? &frame : nullptr;
 }
@@ -2790,374 +2756,263 @@ static void presentPickerRect(lgfx::LGFX_Sprite& frame, int x, int sourceY,
   lcd.endWrite();
 }
 
-static void presentPickerCanvas(lgfx::LGFX_Sprite& frame, int y, int height, int sourceY = 0) {
-  presentPickerRect(frame, 0, sourceY, SCREEN_W, height, y);
-}
-
 static void pickerText(lgfx::LGFX_Sprite* frame, const String& text, int x, int y,
                        const LcdFont& font, uint16_t color, uint16_t bg,
                        textdatum_t datum = top_left) {
   if (!frame) { drawUiText(text, x, y, font, color, bg, datum); return; }
   if (datum == top_center || datum == middle_center) x -= uiTextWidth(text, font) / 2;
   if (datum == top_right || datum == middle_right) x -= uiTextWidth(text, font);
-  if (datum == middle_center || datum == middle_right) y -= fontLineHeight(font) / 2;
+  if (datum == middle_center || datum == middle_right || datum == middle_left) y -= fontLineHeight(font) / 2;
   drawUiTextOnSprite(*frame, text, x, y, font, color, bg, SCREEN_W, PICKER_VIEWPORT_H);
 }
 
-static void drawPickerLogoTile(int row, int stationIndex, const Station& station, bool present) {
-  lgfx::LGFX_Sprite* frame = pickerCanvas();
-  lgfx::LovyanGFX& canvas = frame ? static_cast<lgfx::LovyanGFX&>(*frame) : static_cast<lgfx::LovyanGFX&>(lcd);
-  const int rowH = PICKER_ROW_H - sy(6);
-  const int localY = (frame ? 0 : PICKER_ROW_Y) + row * PICKER_ROW_H + (rowH - PICKER_LOGO_SIZE) / 2;
+// The same PSRAM buffer can hold any one band. A missing buffer falls back to
+// direct LCD writes, with exactly the same geometry and hit targets.
+struct PickerBand {
+  const int top;
+  lgfx::LGFX_Sprite* frame;
+  lgfx::LovyanGFX& out;
+
+  explicit PickerBand(int screenTop) : top(screenTop), frame(pickerCanvas()),
+      out(frame ? static_cast<lgfx::LovyanGFX&>(*frame) : static_cast<lgfx::LovyanGFX&>(lcd)) {}
+
+  int local(int screenY) const { return screenY - (frame ? top : 0); }
+
+  void present(int x, int screenY, int w, int h) const {
+    if (frame) presentPickerRect(*frame, x, screenY - top, w, h, screenY);
+  }
+};
+
+static String pickerNumber(int number) {
+  return number < 10 ? String("0") + number : String(number);
+}
+
+static void drawPickerLogoTile(PickerBand& band, int row, const Station& station, bool present) {
+  const PickerLabel& label = pickerLabels[row];
+  if (label.stationId != station.id) return;
+  const bool focus = row == StationPickerPolicy::FOCUS;
+  const int x = focus ? sx(36) : sx(52);
+  const int size = focus ? PICKER_LOGO_SIZE : PICKER_SMALL_LOGO;
+  const int y = pickerLayout.center(row) - size / 2;
+  const int localY = band.local(y);
+  auto& canvas = band.out;
   canvas.startWrite();
-  canvas.fillRect(PICKER_LOGO_X, localY, PICKER_LOGO_SIZE, PICKER_LOGO_SIZE, cBg);
+  canvas.fillRect(x, localY, size, size, label.background);
   if (pickerLogoReady(row, station)) {
-    canvas.setAddrWindow(PICKER_LOGO_X, localY, PICKER_LOGO_SIZE, PICKER_LOGO_SIZE);
-    // Averaged pixels are native RGB565; SR56 and sprite storage are wire-order.
-    canvas.writePixels(pickerLogos[row].pixels, PICKER_LOGO_SIZE * PICKER_LOGO_SIZE, true);
+    // The background worker publishes one native RGB565 thumbnail per station.
+    canvas.setAddrWindow(x, localY, size, size);
+    if (focus) {
+      canvas.writePixels(pickerLogos[row].pixels, PICKER_LOGO_SIZE * PICKER_LOGO_SIZE, true);
+    } else {
+      uint16_t line[PICKER_SMALL_LOGO];
+      for (int j = 0; j < size; ++j) {
+        PickerLogoMath::neighbourRow<PICKER_LOGO_SIZE, PICKER_SMALL_LOGO>(pickerLogos[row].pixels, j, line);
+        canvas.writePixels(line, size, true);
+      }
+    }
+    for (int j = 0; j < ART_CORNER_RADIUS; ++j) {
+      const int inset = artRowInset(j, size);
+      if (!inset) break;
+      for (int yy : {localY + j, localY + size - 1 - j}) {
+        canvas.drawFastHLine(x, yy, inset, label.background);
+        canvas.drawFastHLine(x + size - inset, yy, inset, label.background);
+      }
+    }
   } else {
-    const uint16_t mat = blend565(cAccent, cBg, 35);
-    canvas.fillRoundRect(PICKER_LOGO_X, localY, PICKER_LOGO_SIZE, PICKER_LOGO_SIZE, ss(4), mat);
-    pickerText(frame, String(stationIndex + 1), PICKER_LOGO_X + PICKER_LOGO_SIZE / 2,
-               localY + PICKER_LOGO_SIZE / 2, COMPACT_LCD ? kLcdFontSmall : kLcdFontMedium,
-               cAccent, mat, middle_center);
+    const uint16_t mat = blend565(cText, cBg, 36);
+    canvas.fillRoundRect(x, localY, size, size, ss(6), mat);
+    const String number = pickerNumber(label.index + 1);
+    const LcdFont& font = focus ? titleFont() : kLcdFontMedium;
+    pickerText(band.frame, number, x + size / 2, localY + size / 2,
+               uiTextWidth(number, font) <= size - 2 ? font : kLcdFontSmall, cText, mat, middle_center);
   }
   canvas.endWrite();
-  if (frame && present)
-    presentPickerRect(*frame, PICKER_LOGO_X, localY, PICKER_LOGO_SIZE, PICKER_LOGO_SIZE, PICKER_ROW_Y + localY);
+  if (present) band.present(x, y, size, size);
 }
 
-static const LcdFont& pickerNameFont() {
-  if (!COMPACT_LCD) return kLcdFontArtist;
-  return PICKER_ROW_H - sy(6) >= fontLineHeight(kLcdFontMedium) ? kLcdFontMedium : kLcdFontSmall;
+static void drawPickerSignal(lgfx::LovyanGFX& out, int cx, int cy, uint16_t ink) {
+  constexpr int heights[] = {10, 20, 14, 26, 18, 8};
+  for (int j = 0; j < 6; ++j) {
+    const int h = sy(heights[j]);
+    out.fillRoundRect(cx - sx(17) + sx(j * 6), cy - h / 2, sx(4), h, ss(2), ink);
+  }
 }
 
-static void drawPickerName(lgfx::LGFX_Sprite* frame, int row, const String& name, int offset,
-                           uint16_t bg, bool refresh) {
-  const LcdFont& font = pickerNameFont();
+// Measure once, keeping the complete name. Split only at a space where both
+// lines fit. A long word or longer name uses the full-size scrolling line.
+static int pickerLineBreak(const String& name, const LcdFont& font, int width) {
+  const int total = uiTextWidth(name, font);
+  if (total > width * 2 + uiTextWidth(" ", font)) return -1;
+  int best = -1, spread = total, left = 0;
+  const char* cursor = name.c_str();
+  while (*cursor && left <= width) {
+    const int pos = cursor - name.c_str();
+    const uint32_t code = nextUtf8Codepoint(cursor);
+    GlyphInfo glyph;
+    if (!findGlyph(font, code, glyph)) continue;
+    if (code == ' ' && left > 0) {
+      const int right = total - left - glyph.xAdvance;
+      if (right > 0 && right <= width && abs(left - right) < spread) {
+        best = pos;
+        spread = abs(left - right);
+      }
+    }
+    left += glyph.xAdvance;
+  }
+  return best;
+}
+
+static const LcdFont& pickerNameFont(int row) {
+  return row == StationPickerPolicy::FOCUS ? (COMPACT_LCD ? kLcdFontTitle : kLcdFontLarge) : artistFont();
+}
+
+static void drawPickerName(PickerBand& band, int row, const String& name, int offset, bool refresh) {
+  const PickerLabel& label = pickerLabels[row];
+  const auto& font = pickerNameFont(row);
   const int height = fontLineHeight(font);
-  const int localY = row * PICKER_ROW_H + (PICKER_ROW_H - sy(6) - height) / 2;
-  const int screenY = PICKER_ROW_Y + localY;
-  if (!frame) {
-    if (refresh) lcd.fillRect(PICKER_TEXT_X, screenY, PICKER_TEXT_W, height, bg);
-    drawUiTextClipped(name, PICKER_TEXT_X - offset, screenY, font, cText, bg,
-                      PICKER_TEXT_X, screenY, PICKER_TEXT_W, height);
+  const bool focus = row == StationPickerPolicy::FOCUS;
+  const int x = focus ? sx(134) : sx(116);
+  const int screenY = (focus ? sy(166) : pickerLayout.center(row)) - height / 2;
+  const int y = band.local(screenY);
+  if (refresh) band.out.fillRect(x, y, label.width, height, label.background);
+  // Fade a clipped edge only while there are more letters beyond it.
+  const int left = min(sx(14), offset);
+  const int right = min(sx(14), label.overflow - offset);
+  drawUiTextClipped(name, x - offset, y, font, label.color, label.background,
+                    x, y, label.width, height, band.out, left, right);
+  if (refresh) band.present(x, screenY, label.width, height);
+}
+
+static void drawPickerRow(int row, int index, const Station* station, bool full) {
+  const bool focus = row == StationPickerPolicy::FOCUS;
+  const int top = pickerLayout.top(row);
+  const int h = pickerLayout.bandHeight(row);
+  PickerBand band(top);
+  auto& label = pickerLabels[row];
+  const bool wasVisible = label.stationId >= 0;
+  label = PickerLabel{};
+  if (!station && !wasVisible && !full) return;
+  band.out.fillRect(0, band.local(top), SCREEN_W, h, cBg);
+  if (!station) {
+    band.present(0, top, SCREEN_W, h);
     return;
   }
-  if (refresh) frame->fillRect(PICKER_TEXT_X, localY, PICKER_TEXT_W, height, bg);
-  frame->setClipRect(PICKER_TEXT_X, localY, PICKER_TEXT_W, height);
-  drawUiTextOnSprite(*frame, name, PICKER_TEXT_X - offset, localY, font, cText, bg,
-                     PICKER_TEXT_X + PICKER_TEXT_W, localY + height);
-  frame->clearClipRect();
-  if (refresh) presentPickerRect(*frame, PICKER_TEXT_X, localY, PICKER_TEXT_W, height, screenY);
-}
-
-static void drawStationPickerPagedRow(int row, int stationIndex, int selectedId,
-                                      int scrollOffset = 0, bool drawLogo = true, bool present = true) {
-  StationManager& manager = StationManager::instance();
-  int y = PICKER_ROW_Y + row * PICKER_ROW_H;
-
-  Station station;
-  if (!manager.stationAtIndex(stationIndex, station)) return;
-
-  bool selected = station.id == selectedId;
-  String stationName = lcdSafeText(station.name);
-  const int rowH = PICKER_ROW_H - sy(6);
-  const uint16_t rowBg = selected ? blend565(cAccent, cBg, 28) : cBg;
-  lgfx::LGFX_Sprite* frame = pickerCanvas();
-  lgfx::LovyanGFX& canvas = frame ? static_cast<lgfx::LovyanGFX&>(*frame) : static_cast<lgfx::LovyanGFX&>(lcd);
-  const int localY = frame ? row * PICKER_ROW_H : y;
-  StationPickerPolicy::Rect parts[4];
-  StationPickerPolicy::rowParts(PICKER_ROW_X, PICKER_ROW_W, rowH,
-      PICKER_LOGO_X, (rowH - PICKER_LOGO_SIZE) / 2, PICKER_LOGO_SIZE, parts);
-  canvas.startWrite();
-  if (drawLogo) canvas.fillRect(0, localY, SCREEN_W, PICKER_ROW_H, cBg);
-  for (const auto& part : parts)
-    canvas.fillRect(part.x, localY + part.y, part.w, part.h, rowBg);
-  if (selected) canvas.fillRoundRect(PICKER_ROW_X, localY, max(2, ss(3)), rowH, ss(1), cAccent);
-  canvas.drawFastHLine(PICKER_ROW_X + sx(8), localY + rowH, PICKER_ROW_W - sx(16), blend565(cLine, cBg, 150));
-  const LcdFont& numberFont = COMPACT_LCD ? kLcdFontSmall : kLcdFontMedium;
-  if (drawLogo) drawPickerLogoTile(row, stationIndex, station, false);
-  pickerText(frame, String(stationIndex + 1), PICKER_ROW_X + PICKER_ROW_W - sx(5),
-             localY + rowH / 2, numberFont, cMuted, rowBg, middle_right);
-  const auto playback = PlayerState::instance().snapshot();
-  if (playback.playing && playback.stationId == station.id) {
-    const int playingX = PICKER_ROW_X + PICKER_ROW_W - sx(66);
-    const int playingY = localY + rowH / 2;
-    canvas.fillTriangle(playingX, playingY - sy(9), playingX, playingY + sy(9),
-                     playingX + sx(14), playingY, cAccent);
+  const bool live = station->id == pickerPlayingId;
+  const int cy = band.local(pickerLayout.center(row));
+  label.index = index;
+  label.stationId = station->id;
+  label.background = focus ? blend565(cAccent, cBg, 32) : cBg;
+  label.color = focus ? cText : blend565(cText, cMuted, 188);
+  label.width = sx(focus ? 310 : (live ? 250 : 290));
+  const uint16_t ink = touchAccentInk(label.background);
+  if (focus) {
+    band.out.fillRoundRect(sx(16), band.local(top), SCREEN_W - sx(32), h, ss(10), label.background);
+  } else {
+    drawTouchIcon(band.out, TouchIcons::Chevron, sx(435), cy, blend565(cText, cMuted, 110), cBg, row == 0, true);
+    if (live) drawPickerSignal(band.out, sx(390), cy, ink);
   }
-  drawPickerName(frame, row, stationName, scrollOffset, rowBg, false);
-  auto& label = pickerLabels[stationIndex % PICKER_VISIBLE_ROWS];
-  label.index = stationIndex;
-  label.background = rowBg;
-  label.overflow = uiTextWidth(stationName, pickerNameFont()) - PICKER_TEXT_W;
-  label.offset = scrollOffset;
-  label.started = millis();
-  if (label.overflow > 0) label.text = std::move(stationName);
-  else label.text = String();
-  canvas.endWrite();
-  if (frame && present) {
-    if (drawLogo) presentPickerCanvas(*frame, y, PICKER_ROW_H, localY);
-    else for (const auto& part : parts)
-      presentPickerRect(*frame, part.x, localY + part.y, part.w, part.h, y + part.y);
+  drawPickerLogoTile(band, row, *station, false);
+
+  String name = lcdSafeText(station->name);
+  name.trim();
+  const auto& font = pickerNameFont(row);
+  const int overflow = uiTextWidth(name, font) - label.width;
+  const int split = focus && overflow > 0 ? pickerLineBreak(name, titleFont(), label.width) : -1;
+  if (split > 0) {
+    pickerText(band.frame, name.substring(0, split), sx(134), band.local(sy(145)), titleFont(),
+               cText, label.background, middle_left);
+    pickerText(band.frame, name.substring(split + 1), sx(134), band.local(sy(180)), titleFont(),
+               cText, label.background, middle_left);
+  } else {
+    label.overflow = max(0, overflow);
+    drawPickerName(band, row, name, 0, false);
+    if (overflow > 0) {
+      label.text = std::move(name);
+      label.started = millis();
+    }
+  }
+  if (focus) {
+    const int actionY = band.local(sy(split > 0 ? 218 : 207));
+    if (live) drawPickerSignal(band.out, sx(151), actionY, ink);
+    else drawTouchIcon(band.out, TouchIcons::Play, sx(145), actionY, ink, label.background);
+    const int x = sx(live ? 181 : 170);
+    const auto& lang = I18n::current();
+    const auto& actionFont = kLcdFontMedium;
+    const String action = fitTextForFont(live ? lang.TOUCH_PICKER_PLAYING : lang.TOUCH_PICKER_PLAY,
+                                         sx(444) - x, actionFont);
+    pickerText(band.frame, action, x, actionY, actionFont, ink, label.background, middle_left);
+  }
+  if (full || !wasVisible) {
+    band.present(0, top, SCREEN_W, h);
+  } else if (focus) {
+    // The rounded frame stays put. Cover both the one- and two-line layouts.
+    band.present(sx(32), top + sy(4), sx(418), h - sy(8));
+  } else {
+    // Neighbour arrows never move. Transfer just the logo, label and signal.
+    const int half = max(PICKER_SMALL_LOGO, static_cast<int>(fontLineHeight(font))) / 2 + 1;
+    band.present(sx(48), pickerLayout.center(row) - half, sx(364), 2 * half);
   }
 }
 
-static void drawStationPickerViewport(int selectedId, int start, int previousStart, int previousSelected) {
-  StationManager& manager = StationManager::instance();
-  const int stationCount = static_cast<int>(manager.count());
-  lgfx::LGFX_Sprite* frame = pickerCanvas();
-  const int delta = start - previousStart;
-  // Remove the old highlight/marquee before moving already rasterized rows.
-  if (frame && pickerViewportValid && delta != 0) {
-    const int oldIndex = manager.indexOfStation(previousSelected);
-    if (oldIndex >= previousStart && oldIndex < previousStart + PICKER_VISIBLE_ROWS)
-      drawStationPickerPagedRow(oldIndex - previousStart, oldIndex, -1, 0, false, false);
+static void drawPickerHeader(int index, int count, bool full) {
+  PickerBand band(0);
+  const int h = pickerLayout.top(0);
+  const auto& font = artistFont();
+  const int cy = sy(28);
+  const String tail = " / " + pickerNumber(count);
+  const String number = pickerNumber(index + 1);
+  const int end = SCREEN_W - sx(24);
+  const int split = end - uiTextWidth(tail, font);
+  const int width = uiTextWidth(number, font);
+  // Only the current number changes while turning. A digit-count change
+  // also needs a fresh title, since it shares the available header width.
+  if (!full && band.frame && width == uiTextWidth(pickerNumber(pickerFocusIndex + 1), font)) {
+    const int height = fontLineHeight(font);
+    band.out.fillRect(split - width, cy - height / 2, width, height, cBg);
+    pickerText(band.frame, number, split, cy, font, touchAccentInk(cBg), cBg, middle_right);
+    band.present(split - width, cy - height / 2, width, height);
+    return;
   }
-  const bool shifted = frame && pickerViewportValid && StationPickerPolicy::shiftRows(
-      static_cast<uint16_t*>(frame->getBuffer()), SCREEN_W, PICKER_ROW_H, PICKER_VISIBLE_ROWS, delta);
-  if (frame && !shifted) frame->fillSprite(cBg);
-  // Bind by station identity, retaining recent and adjacent images in spare slots.
+  const int x = touchReady ? sx(66) : sx(24);
+  band.out.fillRect(0, 0, SCREEN_W, h, cBg);
+  if (touchReady) drawTouchIcon(band.out, TouchIcons::Chevron, sx(34), cy, cAccent, cBg, true);
+  pickerText(band.frame, fitTextForFont(I18n::current().STATIONS_TITLE,
+             split - width - x - sx(12), font), x, cy, font, cText, cBg, middle_left);
+  pickerText(band.frame, number, split, cy, font, touchAccentInk(cBg), cBg, middle_right);
+  pickerText(band.frame, tail, end, cy, font, blend565(cText, cMuted, 110), cBg, middle_right);
+  band.present(0, 0, SCREEN_W, h);
+}
+
+void Display::drawStationPicker(bool full) {
+  auto& manager = StationManager::instance();
+  const uint32_t revision = manager.revision();
+  const int count = static_cast<int>(manager.count());
+  const int focus = manager.indexOfStation(stationPickerSelectedId);
+  if (!revision || focus < 0 || focus >= count) return;
+  const int playing = lastModel.playing ? lastModel.stationId : -1;
+  full = full || pickerRenderedRevision != revision || stationPickerRenderedSelectedId < 0;
+  const bool moved = stationPickerRenderedSelectedId != stationPickerSelectedId;
+  const int previousPlaying = pickerPlayingId;
+  pickerPlayingId = playing;
+  if (full || moved) {
+    pickerLogoCursor = 0;
+    drawPickerHeader(focus, count, full);
+  }
   for (int row = 0; row < PICKER_VISIBLE_ROWS; ++row) {
+    const int id = pickerLabels[row].stationId;
+    if (!full && !moved && (previousPlaying == playing || (id != previousPlaying && id != playing))) continue;
+    const int index = StationPickerPolicy::rowIndex(focus, count, row);
     Station station;
-    if (manager.stationAtIndex(start + row, station)) pickerLogoReady(row, station);
-  }
-  for (int row = 0; row < PICKER_VISIBLE_ROWS; ++row) {
-    const int index = start + row;
-    if (index >= stationCount) break;
-    const bool exposed = !shifted || row + delta < 0 || row + delta >= PICKER_VISIBLE_ROWS;
-    if (exposed) drawStationPickerPagedRow(row, index, selectedId, 0, true, false);
-    else {
-      int stationId = -1;
-      if (manager.stationIdAtIndex(index, stationId) && stationId == selectedId)
-        drawStationPickerPagedRow(row, index, selectedId, 0, false, false);
+    if (index >= 0 && !manager.stationAtIndex(index, station)) {
+      pickerRenderedRevision = 0;
+      return;
     }
+    drawPickerRow(row, index, index < 0 ? nullptr : &station, full);
   }
-  if (frame) presentPickerCanvas(*frame, PICKER_ROW_Y, PICKER_VIEWPORT_H);
-  pickerViewportValid = frame != nullptr;
-}
-
-static void drawStationPickerPagedPage(int selectedId, int windowStart) {
-  for (auto& label : pickerLabels) label = PickerLabel{};
-  StationManager& manager = StationManager::instance();
-  int stationCount = static_cast<int>(manager.count());
-  if (!stationCount) return;
-
-  int start = clampPickerWindowStart(windowStart, stationCount);
-
-  pickerViewportValid = false;
-  pickerRenderedRevision = manager.revision();
-  lcd.fillScreen(cBg);
-  lgfx::LGFX_Sprite* frame = pickerCanvas();
-  if (frame) frame->fillSprite(cBg);
-  const auto& titleFont = *uiFontForSize(2);
-  const auto& detailFont = *uiFontForSize(1);
-  const int titleX = touchReady ? sx(80) : sx(28);
-  const int headerWidth = SCREEN_W - titleX - sx(28);
-  const String saved = fitTextForFont(String(stationCount) + I18n::current().STATIONS_SAVED_SUFFIX, headerWidth / 2, detailFont);
-  const int titleWidth = headerWidth - uiTextWidth(saved, detailFont) - sx(12);
-#if HAS_TOUCH
-  if (touchReady) drawTouchIcon(frame ? static_cast<lgfx::LGFXBase&>(*frame) : lcd,
-                               TouchIcons::Chevron, sx(36), sy(29), cAccent, cBg, true);
-#endif
-  pickerText(frame, fitTextForFont(I18n::current().STATIONS_TITLE, titleWidth, titleFont), titleX, sy(18), titleFont, cText, cBg);
-  pickerText(frame, saved, SCREEN_W - sx(28), sy(24), detailFont, blend565(cMuted, cBg, 180), cBg, top_right);
-  if (frame) presentPickerCanvas(*frame, 0, PICKER_ROW_Y);
-  const int hintY = SCREEN_H - sy(32);
-  if (frame) frame->fillSprite(cBg);
-  const char* hint = touchReady ? I18n::current().TOUCH_PICKER_HINT : I18n::current().STATION_PICKER_HINT_FULL;
-  pickerText(frame, fitTextForFont(hint, SCREEN_W - sx(24), detailFont), SCREEN_W / 2,
-             SCREEN_H - sy(20) - (frame ? hintY : 0), detailFont, cMuted, cBg, top_center);
-  if (frame) presentPickerCanvas(*frame, hintY, SCREEN_H - hintY);
-
-  drawStationPickerViewport(selectedId, start, start, -1);
-}
-
-static void drawStationPickerPaged(int selectedId, int& windowStart, int& renderedSelectedId, bool forceFull) {
-  StationManager& manager = StationManager::instance();
-  int stationCount = static_cast<int>(manager.count());
-  if (!stationCount) return;
-
-  int selectedIndex = manager.indexOfStation(selectedId);
-  if (selectedIndex < 0) selectedIndex = 0;
-
-  if (forceFull || windowStart < 0 || renderedSelectedId < 0) {
-    windowStart = pickerPageStartForIndex(selectedIndex, stationCount);
-    drawStationPickerPagedPage(selectedId, windowStart);
-    renderedSelectedId = selectedId;
-    return;
-  }
-
-  const int nextStart = StationPickerPolicy::windowStart(windowStart, selectedIndex, stationCount, PICKER_VISIBLE_ROWS);
-  if (nextStart != windowStart || (pickerCanvas() && !pickerViewportValid)) {
-    drawStationPickerViewport(selectedId, nextStart, windowStart, renderedSelectedId);
-    windowStart = nextStart;
-    renderedSelectedId = selectedId;
-    return;
-  }
-
-  int previousIndex = manager.indexOfStation(renderedSelectedId);
-  if (renderedSelectedId == selectedId) return;
-  if (previousIndex >= windowStart && previousIndex < windowStart + PICKER_VISIBLE_ROWS) {
-    drawStationPickerPagedRow(previousIndex - windowStart, previousIndex, selectedId, 0, false);
-  }
-  drawStationPickerPagedRow(selectedIndex - windowStart, selectedIndex, selectedId, 0, false);
-  renderedSelectedId = selectedId;
-}
-
-static void drawVolumePopup(uint8_t volume) {
-  const int boxW = sx(250);
-  const int boxH = sy(74);
-  const int boxX = (SCREEN_W - boxW) / 2;
-  const int boxY = SCREEN_H - boxH - sy(42);
-  const int barX = boxX + sx(22);
-  const int barY = boxY + sy(46);
-  const int barW = boxW - sx(44);
-  const uint16_t popupBg = blend565(cPanelAlt, cBg, 245);
-  const uint16_t track = blend565(cLine, popupBg, 190);
-
-  lcd.fillRoundRect(boxX, boxY, boxW, boxH, ss(6), popupBg);
-  lcd.drawRoundRect(boxX, boxY, boxW, boxH, ss(6), cAccent);
-  setUiFont(2);
-  drawUiText(lcdSafeText(String(I18n::current().VOLUME_TITLE) + " " + String(volume) + "%"), boxX + 22, boxY + 14, *currentUiFont, cText, popupBg);
-
-  lcd.fillRoundRect(barX, barY, barW, sy(10), ss(5), track);
-  int fill = map(volume, 0, 100, 0, barW);
-  lcd.fillRoundRect(barX, barY, fill, sy(10), ss(5), cAccent);
-}
-
-static void drawSpeakerIcon(int32_t x, int32_t y, uint16_t color, uint16_t bg) {
-  lcd.fillRoundRect(x, y + sy(15), sx(10), sy(18), ss(3), color);
-  lcd.fillTriangle(x + sx(9), y + sy(15), x + sx(31), y + sy(3), x + sx(31), y + sy(45), color);
-  lcd.fillTriangle(x + sx(10), y + sy(33), x + sx(31), y + sy(45), x + sx(31), y + sy(3), color);
-
-  for (int i = 0; i < 2; ++i) {
-    int radius = ss(13 + i * 10);
-    uint16_t arcColor = i == 1 ? blend565(color, bg, 190) : color;
-    for (int a = -40; a <= 40; a += 5) {
-      float rad = static_cast<float>(a) * CLOCK_PI / 180.0f;
-      int px = x + sx(32) + static_cast<int>(cosf(rad) * radius);
-      int py = y + sy(24) + static_cast<int>(sinf(rad) * radius);
-      lcd.drawPixel(px, py, arcColor);
-      lcd.drawPixel(px + 1, py, arcColor);
-      lcd.drawPixel(px, py + 1, arcColor);
-    }
-  }
-}
-
-static uint16_t volumeScreenBg() {
-  return cBg;
-}
-
-static uint16_t volumeTextColor() {
-  return cText;
-}
-
-static uint16_t volumeMutedColor() {
-  return cMuted;
-}
-
-static uint16_t volumeAccentColor() {
-  return cAccent;
-}
-
-static void drawVolumeTickLine(int x1, int y1, int x2, int y2, float rad, bool majorTick, uint16_t color) {
-  const int thickness = max<int>(2, ss(majorTick ? 5 : 4));
-  const float nx = -sinf(rad);
-  const float ny = cosf(rad);
-  const float center = (thickness - 1) / 2.0f;
-
-  for (int i = 0; i < thickness; ++i) {
-    float offset = static_cast<float>(i) - center;
-    int ox = static_cast<int>(roundf(nx * offset));
-    int oy = static_cast<int>(roundf(ny * offset));
-    lcd.drawLine(x1 + ox, y1 + oy, x2 + ox, y2 + oy, color);
-  }
-}
-
-static void drawVolumeTicks(uint8_t volume) {
-  const uint16_t bg = volumeScreenBg();
-  const uint16_t tickOff = blend565(cLine, bg, 150);
-  const uint16_t tickOn = volumeAccentColor();
-  const uint16_t tickHot = blend565(cText, cAccent, 145);
-
-  lcd.startWrite();
-  for (int i = 0; i <= VOLUME_TICK_COUNT; ++i) {
-    float ratio = static_cast<float>(i) / static_cast<float>(VOLUME_TICK_COUNT);
-    float deg = VOLUME_ARC_START_DEG + ratio * VOLUME_ARC_SPAN_DEG;
-    float rad = deg * CLOCK_PI / 180.0f;
-    bool majorTick = (i % 2) == 0;
-    int outer = VOLUME_DIAL_R;
-    int inner = majorTick ? VOLUME_DIAL_R - ss(18) : VOLUME_DIAL_R - ss(10);
-    int tickPercent = i * 5;
-    bool active = volume > 0 && tickPercent <= volume;
-    uint16_t color = active ? (tickPercent >= 85 ? tickHot : tickOn) : tickOff;
-    int x1 = VOLUME_DIAL_CX + static_cast<int>(cosf(rad) * inner);
-    int y1 = VOLUME_DIAL_CY + static_cast<int>(sinf(rad) * inner);
-    int x2 = VOLUME_DIAL_CX + static_cast<int>(cosf(rad) * outer);
-    int y2 = VOLUME_DIAL_CY + static_cast<int>(sinf(rad) * outer);
-    drawVolumeTickLine(x1, y1, x2, y2, rad, majorTick, color);
-  }
-  lcd.endWrite();
-}
-
-static void drawVolumeValue(uint8_t volume, uint16_t knobBg) {
-  const uint16_t text = volumeTextColor();
-  const uint16_t muted = volumeMutedColor();
-
-  lcd.fillCircle(VOLUME_DIAL_CX, VOLUME_DIAL_CY, VOLUME_KNOB_R - ss(2), knobBg);
-
-  setBaseFont();
-  lcd.setFont(&fonts::Font7);
-  lcd.setTextDatum(middle_center);
-  lcd.setTextColor(text, knobBg);
-  String value = String(volume);
-  lcd.drawString(value, VOLUME_DIAL_CX, VOLUME_DIAL_CY - sy(10));
-
-  setUiFont(2);
-  drawUiText("%",
-             VOLUME_DIAL_CX,
-             VOLUME_DIAL_CY + sy(38),
-             *currentUiFont,
-             muted,
-             knobBg,
-             middle_center);
-}
-
-static void drawVolumeDial(uint8_t volume, bool fullRedraw) {
-  const uint16_t bg = volumeScreenBg();
-  const uint16_t muted = volumeMutedColor();
-  const uint16_t knobBg = blend565(cAccent, bg, 34);
-  const uint16_t knobEdge = blend565(cAccent, cLine, 92);
-
-  if (fullRedraw) {
-    const float minRad = VOLUME_ARC_START_DEG * CLOCK_PI / 180.0f;
-    const float maxRad = (VOLUME_ARC_START_DEG + VOLUME_ARC_SPAN_DEG) * CLOCK_PI / 180.0f;
-
-    setUiFont(1);
-    drawUiText("MIN",
-               VOLUME_DIAL_CX + static_cast<int>(cosf(minRad) * (VOLUME_DIAL_R + ss(12))),
-               VOLUME_DIAL_CY + static_cast<int>(sinf(minRad) * (VOLUME_DIAL_R + ss(12))) + sy(24),
-               *currentUiFont,
-               muted,
-               bg,
-               middle_center);
-    drawUiText("MAX",
-               VOLUME_DIAL_CX + static_cast<int>(cosf(maxRad) * (VOLUME_DIAL_R + ss(12))),
-               VOLUME_DIAL_CY + static_cast<int>(sinf(maxRad) * (VOLUME_DIAL_R + ss(12))) + sy(24),
-               *currentUiFont,
-               muted,
-               bg,
-               middle_center);
-
-    lcd.fillCircle(VOLUME_DIAL_CX + sx(3), VOLUME_DIAL_CY + sy(4), VOLUME_KNOB_R, blend565(cLine, bg, 42));
-    lcd.fillCircle(VOLUME_DIAL_CX, VOLUME_DIAL_CY, VOLUME_KNOB_R, knobBg);
-    lcd.drawCircle(VOLUME_DIAL_CX, VOLUME_DIAL_CY, VOLUME_KNOB_R, knobEdge);
-  }
-
-  drawVolumeTicks(volume);
-  drawVolumeValue(volume, knobBg);
+  pickerRenderedRevision = revision;
+  pickerFocusIndex = focus;
+  pickerStationCount = count;
+  stationPickerRenderedSelectedId = stationPickerSelectedId;
 }
 
 static VuLayout volumeMeterLayout() {
@@ -3244,129 +3099,6 @@ static void drawVolumeFooter(const DisplayModel& m) {
     drawVolumeMeterBar(nullptr, layout, i, 0, volumeFooterHeight(i, layout.maxH, fillUnits), cAccent);
   }
   lcd.endWrite();
-}
-
-static void startVolumeMeterSweep(uint8_t volume) {
-  const uint32_t fillUnits = volumeMeterFillUnits(volume);
-  volumeMeterSweepUnits = volumeMeterSweepDirection < 0 ? static_cast<int32_t>(fillUnits) : 0;
-  volumeMeterSweepActive = fillUnits > 0;
-}
-
-static void resetVolumeMeterAnimation(uint8_t volume) {
-  for (int i = 0; i < VU_BAR_COUNT; ++i) {
-    volumeMeterBars[i] = 0;
-  }
-  startVolumeMeterSweep(volume);
-}
-
-static void restartVolumeMeterSweep(uint8_t volume) {
-  startVolumeMeterSweep(volume);
-}
-
-static void drawVolumeMeter(uint8_t volume, bool playing) {
-  const uint16_t bg = volumeScreenBg();
-  const VuLayout layout = volumeMeterLayout();
-  unsigned long now = millis();
-  uint32_t fillUnits = volumeMeterFillUnits(volume);
-  uint16_t ghost = blend565(cLine, bg, 118);
-
-  static lgfx::LGFX_Sprite meterSprite(&lcd);
-  static int spriteW = 0;
-  static int spriteH = 0;
-  static bool spriteReady = false;
-  const int spritePad = sx(6);
-  const int drawX = layout.meterX - spritePad;
-  const int drawW = layout.meterW + spritePad * 2;
-
-  if (volumeMeterSweepActive) {
-    if (fillUnits == 0) {
-      volumeMeterSweepActive = false;
-    } else if (volumeMeterSweepDirection < 0) {
-      volumeMeterSweepUnits -= 320;
-      if (volumeMeterSweepUnits <= 0) {
-        volumeMeterSweepUnits = 0;
-        volumeMeterSweepActive = false;
-      }
-    } else {
-      volumeMeterSweepUnits += 320;
-      if (volumeMeterSweepUnits >= static_cast<int32_t>(fillUnits)) {
-        volumeMeterSweepUnits = static_cast<int32_t>(fillUnits);
-        volumeMeterSweepActive = false;
-      }
-    }
-  }
-
-  if (!spriteReady || spriteW != drawW || spriteH != layout.clearH) {
-    if (spriteW || spriteH) meterSprite.deleteSprite();
-    meterSprite.setPsram(true);
-    meterSprite.setColorDepth(16);
-    spriteReady = meterSprite.createSprite(drawW, layout.clearH) != nullptr;
-    spriteW = spriteReady ? drawW : 0;
-    spriteH = spriteReady ? layout.clearH : 0;
-  }
-
-  lgfx::LGFX_Sprite* canvas = spriteReady ? &meterSprite : nullptr;
-  if (canvas) {
-    canvas->fillSprite(bg);
-  } else {
-    lcd.startWrite();
-    lcd.fillRect(drawX, layout.clearY, drawW, layout.clearH, bg);
-  }
-
-  for (int i = 0; i < VU_BAR_COUNT; ++i) {
-    uint8_t ghostHeight = volumeMeterGhostHeight(i, layout.maxH);
-    drawVolumeMeterBar(canvas, layout, i, drawX, ghostHeight, ghost);
-
-    int32_t rawFill = static_cast<int32_t>(fillUnits) - i * 256;
-    uint8_t target = 0;
-    if (rawFill > 0) {
-      uint16_t barFill = static_cast<uint16_t>(min<int32_t>(256, rawFill));
-      uint8_t liveHeight = volumeMeterTargetHeight(i, layout.maxH, now, playing);
-      target = static_cast<uint8_t>(max<uint16_t>(VU_MIN_H, (static_cast<uint16_t>(liveHeight) * barFill) / 256U));
-    }
-
-    uint8_t current = volumeMeterBars[i];
-    if (!playing) {
-      // While stopped, keep the volume shape fixed. The sweep below remains
-      // active so the recent volume change still gets its visual feedback.
-      current = target;
-    } else if (target > current) {
-      uint8_t rise = max<uint8_t>(5, static_cast<uint8_t>((target - current + 2) * 2 / 3));
-      current = min<uint8_t>(target, current + rise);
-    } else if (current > target) {
-      uint8_t fall = max<uint8_t>(4, static_cast<uint8_t>((current - target + 2) / 2));
-      current = current > fall ? max<uint8_t>(target, current - fall) : target;
-    }
-    volumeMeterBars[i] = current;
-
-    if (current > 0) {
-      uint8_t drawHeight = current;
-      uint16_t color = vuBarColor();
-      if (volumeMeterSweepActive) {
-        const int32_t barCenter = i * 256 + 128;
-        const int32_t distance = abs(barCenter - volumeMeterSweepUnits);
-        if (distance < 384) {
-          const uint8_t highlight = static_cast<uint8_t>(
-            max<int32_t>(0, 220 - (distance * 220) / 384));
-          // The glint stays warm white in both display polarities. Only a
-          // stopped meter gets the synchronized height lift; during playback
-          // the live bar motion already supplies the geometry animation.
-          const uint16_t glint = lcd.color565(255, 255, 244);
-          color = blend565(glint, color, highlight);
-          if (!playing) {
-            drawHeight = min<uint8_t>(layout.maxH, current + 1 + highlight / 74);
-          }
-        }
-      }
-      drawVolumeMeterBar(canvas, layout, i, drawX, drawHeight, color);
-    }
-  }
-
-  if (canvas) {
-    canvas->pushSprite(drawX, layout.clearY);
-  } else {
-    lcd.endWrite();
-  }
 }
 
 static VuLayout bootMeterLayout() {
@@ -3495,7 +3227,7 @@ static void drawTouchGuide() {
   const Tip pages[][2] = {
     {{TouchIcons::Stations, t.TOUCH_GUIDE_CONTROLS}, {TouchIcons::Play, t.TOUCH_GUIDE_PLAY}},
     {{TouchIcons::Next, t.TOUCH_GUIDE_STATION}, {TouchIcons::Meter, t.TOUCH_GUIDE_FOOTER}},
-    {{TouchIcons::Volume, t.TOUCH_GUIDE_VOLUME}, {TouchIcons::Chevron, t.TOUCH_GUIDE_DETAIL}},
+    {{TouchIcons::Volume, t.TOUCH_GUIDE_VOLUME}, {TouchIcons::Muted, t.TOUCH_GUIDE_DETAIL}},
     {{TouchIcons::Muted, t.TOUCH_GUIDE_MUTE}, {TouchIcons::Bulb, t.TOUCH_GUIDE_LIGHT}},
     {{TouchIcons::Meter, t.TOUCH_GUIDE_NEXT}, {TouchIcons::Meter, t.TOUCH_GUIDE_PREVIOUS}}
   };
@@ -3527,24 +3259,30 @@ static void drawTouchGuide() {
   lcd.drawLine(cx-d, cy+d, cx+d, cy-d, cText);
 }
 
-static void drawVolumeButton(const TouchControls::Button& button, bool muted) {
-  const auto& r = button.rect;
-  const int cx = sx(r.x + r.w / 2), cy = sy(r.y + r.h / 2);
-  const bool step = button.action == Action::Quieter || button.action == Action::Louder;
-  const auto paper = step ? cPanelAlt : volumeScreenBg();
-  if (step) {
-    lcd.fillRoundRect(cx - sx(30), cy - sy(22), sx(60), sy(44), ss(15), paper);
-    lcd.drawRoundRect(cx - sx(30), cy - sy(22), sx(60), sy(44), ss(15), cLine);
-  }
-  drawTouchIcon(lcd, buttonIcon(button.action, false, muted), cx, cy,
-                step || (button.action == Action::Mute && !muted) ? cText : cAccent, paper, button.action == Action::Back);
-}
+#endif
 
-static void drawTouchVolumeControls(bool muted) {
-  for (const auto& button : TouchControls::volumeButtons) drawVolumeButton(button, muted);
-  setUiFont(1);
-  drawUiText(I18n::current().TOUCH_DRAG_VOLUME, SCREEN_W / 2, sy(116),
-             *currentUiFont, cMuted, volumeScreenBg(), middle_center);
+static void drawVolumeControls(lgfx::LGFXBase& out, int ox, int oy, bool muted, int alpha) {
+  using namespace TouchControls;
+  const auto& rail = volumeRail;
+  const int cy = sy(rail.y + rail.h / 2) - oy;
+  const uint16_t paper = blend565(cPanelAlt, cBg, alpha);
+  const uint16_t accent = touchAccentInk(cPanelAlt, 45);
+  out.fillRoundRect(sx(rail.x) - ox, sy(rail.y) - oy, sx(rail.w), sy(rail.h), sy(rail.h) / 2, paper);
+  out.drawRoundRect(sx(rail.x) - ox, sy(rail.y) - oy, sx(rail.w), sy(rail.h), sy(rail.h) / 2,
+                    blend565(cLine, cBg, alpha));
+  for (const auto& button : volumeButtons) {
+    const int cx = sx(button.rect.x + button.rect.w / 2) - ox;
+    if (button.action == Action::Mute) {
+      const auto fill = blend565(accent, cBg, alpha);
+      const uint16_t ink = luma(accent) > 140 ? 0x0841 : 0xffff;
+      out.fillCircle(cx, cy, ss(25), fill);
+      drawTouchIcon(out, muted ? TouchIcons::Muted : TouchIcons::Volume, cx, cy,
+                    blend565(ink, cBg, alpha), fill);
+    } else {
+      drawTouchIcon(out, button.action == Action::Quieter ? TouchIcons::Minus : TouchIcons::Plus,
+                    cx, cy, blend565(cText, cBg, alpha), paper);
+    }
+  }
 }
 
 static void paintFooterVolume(const DisplayModel& m, uint8_t level, int mix) {
@@ -3562,20 +3300,39 @@ static void paintFooterVolume(const DisplayModel& m, uint8_t level, int mix) {
   }
   const int axis = layout.axisY, count = layout.barCount;
   const bool mirrored = layout.symmetric || layout.classic;
-  const uint32_t units = volumeMeterFillUnits(level, count);
-  const uint32_t previousUnits = volumeMeterFillUnits(paintedVolumeLevel < 0 ? level : paintedVolumeLevel, count);
+  const uint32_t now = millis();
+  const int units = volumeGlint.visibleUnits(now, volumeMeterFillUnits(level, count), count);
   const bool levelOnly = mix == 255 && paintedVolumeMix == 255;
-  struct Column { int x, height, ghost, dirtyRadius; };
+  struct Column { int x, height, ghost, dirtyRadius; uint16_t ink; };
   Column columns[VU_BAR_COUNT]{};
+  // Keep the last actually transmitted height and tint. The moving highlight
+  // can change a column even when the percentage stays exactly the same.
+  static uint8_t lastHeight[VU_BAR_COUNT]{};
+  static uint16_t lastInk[VU_BAR_COUNT]{};
+  const auto warmWhite = lcd.color565(255, 255, 244);
   for (int i = 0; i < count; ++i) {
     const int index = FooterVolume::liveIndex(i, count, layout.classic);
     const int filled = volumeFooterHeight(i, layout.maxH, units);
-    const int source = audio ? min<int>(vuBars[index], layout.maxH) : volumeBase ? filled : 0;
+    const int source = audio ? min<int>(vuBars[index], layout.maxH) :
+        volumeBase ? volumeFooterHeight(i, layout.maxH, volumeMeterFillUnits(level, count)) : 0;
     const int ghost = volumeMeterGhostHeight(i, layout.maxH);
-    const int previous = levelOnly ? volumeFooterHeight(i, layout.maxH, previousUnits) : filled;
-    columns[i] = {vuBarXInLayout(layout, index), interpolate(source, filled, mix),
-                  volumeBase ? ghost : interpolate(0, ghost, mix),
-                  previous == filled ? 0 : max(previous, filled)};
+    const int glint = volumeGlint.highlight(now, i * 256 + 128, units);
+    int target = filled;
+    if (filled) {
+      // A restrained version of the original meter wave, with a stable edge
+      // while following a finger. Never extend beyond the live grid.
+      const int wave = m.playing && !volumeGlint.tracking ?
+          (int(volumeMeterTargetHeight(i, layout.maxH, now, true)) -
+           int(volumeMeterTargetHeight(i, layout.maxH, 0, false))) / 2 : 0;
+      target = constrain(filled + wave + glint / 85, VU_MIN_H, layout.maxH);
+    }
+    const int height = interpolate(source, target, mix);
+    const uint16_t ink = blend565(warmWhite, vuBarColor(), glint * mix / 255);
+    const int dirty = lastHeight[i] == height && lastInk[i] == ink ? 0 : max<int>(lastHeight[i], height);
+    columns[i] = {vuBarXInLayout(layout, index), height,
+                  volumeBase ? ghost : interpolate(0, ghost, mix), dirty, ink};
+    lastHeight[i] = height;
+    lastInk[i] = ink;
   }
   const uint16_t ghostColor = blend565(cLine, cBg, 118);
   const uint16_t axisColor = blend565(cLine, cBg, 150);
@@ -3610,7 +3367,7 @@ static void paintFooterVolume(const DisplayModel& m, uint8_t level, int mix) {
       if (bar.ghost) strip.fillRoundRect(bar.x - left, axis - FOOTER_REGION_Y - bar.ghost,
               layout.barWidth, mirrored ? 2 * bar.ghost + 1 : bar.ghost, 3, ghostColor);
       if (bar.height) strip.fillRoundRect(bar.x - left, axis - FOOTER_REGION_Y - bar.height,
-              layout.barWidth, mirrored ? 2 * bar.height + 1 : bar.height, 3, vuBarColor());
+              layout.barWidth, mirrored ? 2 * bar.height + 1 : bar.height, 3, bar.ink);
     }
     // Send synchronously so the next strip never overwrites an in-flight DMA buffer.
     lcd.setAddrWindow(left, FOOTER_REGION_Y + firstRow, stripW, rows);
@@ -3629,7 +3386,7 @@ static void drawTouchSun(lgfx::LGFXBase& surface, int x, int y, uint16_t color) 
 }
 
 // Reuse the artwork transition's idle scratch plane. The level never covers
-// the cover art, and a steady drag transfers only the numeric cells.
+// the cover art, and a steady drag transfers only the value and its unit.
 static void paintPlayerLevel(const DisplayModel& m, int value, int mix, bool light) {
   const int growth = playerLayout.position;
   const int top = INFO_REGION_Y + infoShiftY(growth);
@@ -3640,24 +3397,24 @@ static void paintPlayerLevel(const DisplayModel& m, int value, int mix, bool lig
   const LcdFont& digits = light ? (COMPACT_LCD ? kLcdFontArtist : kLcdFontLarge)
                                 : (COMPACT_LCD ? kLcdFontTitle : kLcdFontLevel);
   const LcdFont& unit = COMPACT_LCD ? kLcdFontSmall : kLcdFontMedium;
-  const int labelH = light ? 0 : fontLineHeight(unit) + sy(6);
-  const int mid = top + INFO_REGION_H / 2 + labelH / 2;
+  const int mid = light ? top + INFO_REGION_H / 2 : sy(112);
   const int start = INFO_X + growth;
   const int width = INFO_W - growth;
   const int digitW = (uiTextWidth("100", digits) + 2 * ss(4) + 3) & ~3;
-  const int iconW = ss(TouchIcons::Size);
-  const int iconLeft = start + (width - digitW - iconW - ss(10) - uiTextWidth("%", unit)) / 2;
-  const int digitLeft = iconLeft + iconW + ss(10);
+  const int unitW = uiTextWidth("%", unit);
+  const int iconW = light ? ss(TouchIcons::Size) : 0;
+  const int gap = light ? ss(10) : 0;
+  const int iconLeft = start + (width - digitW - iconW - gap - unitW) / 2;
+  const int digitLeft = iconLeft + iconW + gap;
   const int digitRight = digitLeft + digitW - ss(4);
-  // The volume font contains only digits. Skip its empty ascender/descender
-  // margins on the wire and keep the label outside the drag update.
-  const int bandH = light ? fontLineHeight(digits) + sy(8) : sy(44);
+  // Erase the previous percent position even when going from 100 to 99 or 10 to 9.
+  const int valueBandW = light ? digitW : (digitW + unitW + 3) & ~3;
+  const int bandH = light ? fontLineHeight(digits) + sy(8) : sy(50);
   LayoutRect region{start - CAPTION_PAD, top, (width + 2 * CAPTION_PAD) & ~3, INFO_REGION_H};
-  if (!caption) {
-    const int heading = digitsOnly ? 0 : labelH;
-    region.y = mid - bandH / 2 - heading;
-    region.h = bandH + heading;
-    if (digitsOnly) { region.x = digitLeft; region.w = digitW; }
+  if (!caption && (light || digitsOnly)) {
+    region.y = mid - bandH / 2;
+    region.h = bandH;
+    if (digitsOnly) { region.x = digitLeft; region.w = valueBandW; }
   }
   if (!digitsOnly) PlayerLayout::clearUncovered(paintedCaption, region, drawPlayerSurfaceRegion);
   const bool buffered = playerSlide.storage && !playerSlide.running;
@@ -3687,20 +3444,26 @@ static void paintPlayerLevel(const DisplayModel& m, int value, int mix, bool lig
     }
   } else {
     const int alpha = 2 * mix - 255;
-    const auto ink = blend565(cText, cBg, alpha);
+    const bool muted = !light && !value;
+    const auto ink = blend565(muted ? cMuted : cText, cBg, alpha);
     const auto accent = blend565(touchAccentInk(cBg), cBg, alpha);
     if (!digitsOnly) {
       if (light) drawTouchSun(out, iconLeft + iconW / 2 - ox, mid - oy, accent);
       else {
-        drawUiText(fitTextForFont(I18n::current().VOLUME_TITLE, width, unit),
-                   start + width / 2 - ox, region.y - oy, unit, accent, cBg, top_center, out);
-        drawTouchIcon(out, value ? TouchIcons::Volume : TouchIcons::Muted,
-                      iconLeft + iconW / 2 - ox, mid - oy, accent, cBg);
+        const auto& t = I18n::current();
+        drawUiText(fitTextForFont(muted ? t.VOLUME_MUTED : t.VOLUME_TITLE, width, unit),
+                   start + width / 2 - ox, sy(62) - oy, unit, accent, cBg, middle_center, out);
+        drawVolumeControls(out, ox, oy, muted, alpha);
       }
-      drawUiText("%", digitLeft + digitW - ox, mid + sy(4) - oy, unit, accent, cBg, middle_left, out);
     }
-    if (light) drawUiText(String(value), digitRight - ox, mid - oy, digits, ink, cBg, middle_right, out);
-    else drawUiText(String(value), digitLeft + digitW / 2 - ox, mid - oy, digits, ink, cBg, middle_center, out);
+    const String number(muted ? volumeRestoreLevel : value);
+    if (!digitsOnly || !light) {
+      const int percentX = light ? digitLeft + digitW :
+          digitLeft + digitW / 2 + (uiTextWidth(number, digits) + 1) / 2 + ss(4);
+      drawUiText("%", percentX - ox, mid + sy(4) - oy, unit, muted ? ink : accent, cBg, middle_left, out);
+    }
+    if (light) drawUiText(number, digitRight - ox, mid - oy, digits, ink, cBg, middle_right, out);
+    else drawUiText(number, digitLeft + digitW / 2 - ox, mid - oy, digits, ink, cBg, middle_center, out);
   }
   if (buffered) {
     lcd.startWrite();
@@ -3714,8 +3477,10 @@ static void paintPlayerLevel(const DisplayModel& m, int value, int mix, bool lig
 
 static void renderInlineVolume(const DisplayModel& m) {
   if (!footerVolume.active || playerLayout.active() || playerLayout.position != 0) return;
-  const int mix = footerVolume.frame(millis());
+  const uint32_t now = millis();
+  const int mix = footerVolume.frame(now);
   if (!footerVolume.active) {
+    volumeFeedbackVisible.store(false);
     paintedVolumeMix = -1;
     drawInfoRegion(m);
     if (audioFooterMode()) {
@@ -3733,14 +3498,26 @@ static void renderInlineVolume(const DisplayModel& m) {
     return;
   }
   uint8_t level = m.volume;
-  if (!PlayerState::instance().tryVolume(level) && paintedVolumeMix >= 0) level = paintedVolumeLevel;
-  if (mix == paintedVolumeMix && level == paintedVolumeLevel) return;
+  const int oldRestore = volumeRestoreLevel;
+  if (!PlayerState::instance().tryVolume(level, &volumeRestoreLevel) && paintedVolumeMix >= 0)
+    level = paintedVolumeLevel;
+  const bool changed = mix != paintedVolumeMix || level != paintedVolumeLevel ||
+                       (!level && oldRestore != volumeRestoreLevel);
+  const bool dragging = playerVolumeDragging();
+  static uint32_t lastWaveMs = 0;
+  // Stop only after sending the fully dimmed frame, even after a slow display tick.
+  const bool faded = !level && lastWaveMs - volumeGlint.since >= FooterVolume::Glint::FadeMs;
+  if (!changed && dragging == volumeGlint.tracking &&
+      (dragging || now - lastWaveMs < 40 || faded)) return;
+  lastWaveMs = now;
+  volumeGlint.update(now, footerVolume.initialLevel, level, dragging);
   paintFooterVolume(m, level, mix);
-  paintPlayerLevel(m, level, mix, false);
+  if (changed) paintPlayerLevel(m, level, mix, false);
   paintedVolumeMix = mix;
   paintedVolumeLevel = level;
 }
 
+#if HAS_TOUCH
 static void renderPlayerBrightness(const DisplayModel& m) {
   if (!playerLight.motion.active || playerLayout.active()) return;
   const int mix = playerLight.motion.frame(millis());
@@ -3955,134 +3732,10 @@ static void drawTouchSettings() {
 }
 #endif
 
-static void drawVolumeScreenValue(uint8_t volume) {
-  const uint16_t bg = volumeScreenBg();
-  // The number fits in the middle; touch buttons can occupy the outer edges.
-  lcd.fillRect(sx(100), VOLUME_VALUE_Y - sy(30), SCREEN_W - sx(200), sy(62), bg);
-
-  setBaseFont();
-  lcd.setFont(&fonts::Font7);
-  lcd.setTextDatum(middle_center);
-  lcd.setTextColor(volumeTextColor(), bg);
-  String value = String(volume);
-  int valueW = lcd.textWidth(value);
-  int percentGap = sx(6);
-  setUiFont(2);
-  int percentW = uiTextWidth("%", *currentUiFont);
-  int groupW = valueW + percentGap + percentW;
-  int valueCenterX = SCREEN_W / 2 - groupW / 2 + valueW / 2;
-  lcd.setFont(&fonts::Font7);
-  lcd.drawString(value, valueCenterX, VOLUME_VALUE_Y);
-  drawUiText("%",
-             SCREEN_W / 2 - groupW / 2 + valueW + percentGap,
-             VOLUME_VALUE_Y + sy(4),
-             *currentUiFont,
-             volumeTextColor(),
-             bg,
-             middle_left);
-}
-
-static void drawVolumePopupModern(uint8_t volume, bool playing) {
-  const uint16_t bg = volumeScreenBg();
-  lcd.fillScreen(bg);
-  resetVolumeMeterAnimation(volume);
-
-  setUiFont(3);
-  drawUiText(fitText(I18n::current().VOLUME_TITLE, SCREEN_W - sx(32)), SCREEN_W / 2, VOLUME_TITLE_Y, *currentUiFont, volumeTextColor(), bg, top_center);
-  drawVolumeScreenValue(volume);
-  drawVolumeMeter(volume, playing);
-}
-
-static void drawVolumePopupModernValueOnly(uint8_t volume, bool playing, bool valueChanged) {
-  if (valueChanged) {
-    drawVolumeScreenValue(volume);
-    restartVolumeMeterSweep(volume);
-  }
-  drawVolumeMeter(volume, playing);
-}
-
-static bool rectsOverlap(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh) {
-  return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
-}
-
-static void redrawVolumePopupArea(const DisplayModel& m) {
-  const int popupX = VOLUME_POPUP_X - sx(10);
-  const int popupY = VOLUME_POPUP_Y - sy(10);
-  const int popupW = VOLUME_POPUP_W + sx(26);
-  const int popupH = VOLUME_POPUP_H + sy(30);
-
-  drawPlayerSurfaceRegion(popupX, popupY, popupW, popupH);
-  if (rectsOverlap(popupX, popupY, popupW, popupH, ART_REGION_X, ART_REGION_Y, ART_REGION_W, ART_REGION_H)) {
-    drawArt(m);
-  }
-  if (rectsOverlap(popupX, popupY, popupW, popupH, INFO_REGION_X, INFO_REGION_Y, INFO_REGION_W, INFO_REGION_H)) {
-    drawInfoRegion(m);
-  }
-  if (rectsOverlap(popupX, popupY, popupW, popupH, FOOTER_REGION_X, FOOTER_REGION_Y, FOOTER_REGION_W, FOOTER_REGION_H)) {
-    drawFooterRegion(m);
-  }
-}
-
-static void redrawStationPickerArea(const DisplayModel& m) {
-  const int pickerX = PICKER_BOX_X - sx(8);
-  const int pickerY = PICKER_BOX_Y - sy(8);
-  const int pickerW = PICKER_BOX_W + sx(16);
-  const int pickerH = PICKER_BOX_H + sy(16);
-
-  drawPlayerSurfaceRegion(pickerX, pickerY, pickerW, pickerH);
-  if (rectsOverlap(pickerX, pickerY, pickerW, pickerH, ART_REGION_X, ART_REGION_Y, ART_REGION_W, ART_REGION_H)) {
-    drawArt(m);
-  }
-  if (rectsOverlap(pickerX, pickerY, pickerW, pickerH, INFO_REGION_X, INFO_REGION_Y, INFO_REGION_W, INFO_REGION_H)) {
-    drawInfoRegion(m);
-  }
-  if (rectsOverlap(pickerX, pickerY, pickerW, pickerH, FOOTER_REGION_X, FOOTER_REGION_Y, FOOTER_REGION_W, FOOTER_REGION_H)) {
-    drawFooterRegion(m);
-  }
-}
-
 static bool displayModelsDifferForPlaybackInteraction(const DisplayModel& a, const DisplayModel& b) {
   return a.apMode != b.apMode ||
          a.playing != b.playing ||
          a.stationId != b.stationId;
-}
-
-void Display::renderVolumePopupFrame(bool forceFull) {
-  unsigned long now = millis();
-  if (stationPickerActive || !isVolumeScreenActive()) return;
-
-  bool full = forceFull || !volumePopupDrawn;
-  if (!full && now - lastVolumePopupDrawMs < 40) return;
-
-  if (full) {
-    drawVolumePopupModern(popupVolume, lastModel.playing);
-#if HAS_TOUCH
-    if (touchVolumeOpen) drawTouchVolumeControls(popupVolume == 0);
-#endif
-    volumePopupDrawn = true;
-  } else {
-    drawVolumePopupModernValueOnly(popupVolume, lastModel.playing, renderedPopupVolume != popupVolume);
-#if HAS_TOUCH
-    if (touchVolumeOpen && ((renderedPopupVolume == 0) != (popupVolume == 0))) {
-      for (const auto& button : TouchControls::volumeButtons)
-        if (button.action == Action::Mute) drawVolumeButton(button, popupVolume == 0);
-    }
-#endif
-  }
-
-  renderedPopupVolume = popupVolume;
-  volumePopupDirty = false;
-  lastVolumePopupDrawMs = now;
-}
-
-void Display::dismissVolumePopupNow() {
-  touchVolumeOpen = false;
-  volumePopupUntil = 0;
-  volumePopupDrawn = false;
-  volumePopupDirty = false;
-  renderedPopupVolume = 255;
-  lastVolumePopupDrawMs = 0;
-  volumeRestoreInProgress = false;
 }
 
 static String digitalClockText(unsigned minuteOfDay) {
@@ -4759,7 +4412,7 @@ void Display::applyConfigNow() {
   const bool idle = !lastModel.playing && config.displayIdleEnabled &&
       lastActivityMs > 0 &&
       millis() - lastActivityMs >= static_cast<unsigned long>(config.displayIdleSeconds) * 1000UL;
-  const bool canShowIdle = idle && !lastModel.apMode && !touchSettingsOpen() && !stationPickerActive && !isVolumeScreenActive();
+  const bool canShowIdle = idle && !lastModel.apMode && !touchSettingsOpen() && !stationPickerActive && !footerVolume.active;
   touchStandby = canShowIdle;
   const bool clockRequested = canShowIdle && config.displayClockEnabled;
   const bool offRequested = canShowIdle && !clockRequested && config.displayIdleBlank;
@@ -4843,7 +4496,7 @@ void Display::applyConfigNow() {
                        !lastModel.apMode &&
                        !touchSettingsOpen() &&
                        !stationPickerActive &&
-                       !volumePopupUntil;
+                       !footerVolume.active;
   if (!guardEligible) {
     idleGuardBlanked = false;
     idleGuardLastMs = now;
@@ -4867,9 +4520,8 @@ void Display::applyConfigNow() {
   StatusLed::instance().setDisplayBacklight(targetBrightness, idle && !idleBlanked, idleBlanked);
 }
 
-bool Display::isVolumeScreenActive() const {
-  const uint32_t deadline = volumePopupUntil.load();
-  return deadline && static_cast<int32_t>(deadline - millis()) > 0;
+bool Display::isVolumeFeedbackActive() const {
+  return volumeFeedbackVisible.load();
 }
 
 void Display::render(const DisplayModel& m) {
@@ -4906,34 +4558,24 @@ void Display::renderNow(const DisplayModel& m) {
   bool hadRenderedModel = hasRenderedModel;
   bool volumeChanged = m.volume != previous.volume;
   bool playbackChanged = displayModelsDifferForPlaybackInteraction(previous, m);
-  bool inlineVolume = !isVolumeScreenActive() && (m.volumeFromPlayerSwipe || playerVolumeDragging());
-  bool dismissSettings = touchSettingsOpen() && (playbackChanged || (volumeChanged && !inlineVolume));
+  const bool dismissSettings = touchSettingsOpen() && (playbackChanged || volumeChanged);
   if (dismissSettings) closeTouchSettings();
-  bool dismissVolumePopup = hasRenderedModel && isVolumeScreenActive() && playbackChanged;
-  bool dismissLevel = false;
-#if HAS_TOUCH
-  dismissLevel = playbackChanged && (footerVolume.active || playerLight.motion.active);
+  const bool dismissLevel = playbackChanged && levelFeedbackActive();
   if (dismissLevel) {
     clearPlayerFeedback();
+#if HAS_TOUCH
     if (gesture.down) gesture.consumed = true;
-  }
 #endif
-
-  if (dismissVolumePopup) {
-    dismissVolumePopupNow();
   }
 
-  if (hasRenderedModel && !m.apMode && volumeChanged && !playbackChanged && !inlineVolume) {
-    volumeMeterSweepDirection = m.volume < previous.volume ? -1 : 1;
-    popupVolume = m.volume;
-    volumePopupUntil = millis() + (touchVolumeOpen ? TOUCH_TIMEOUT_MS : VOLUME_SCREEN_MS);
-    volumePopupDirty = true;
+  if (hasRenderedModel && !m.apMode && !stationPickerActive && volumeChanged && !playbackChanged) {
+    showVolumeFeedback(millis(), previous.volume, m.volumeFromTouch || playerVolumeDragging());
     notifyActivityNow();
   }
   lastModel = m;
   hasRenderedModel = true;
 
-  if (dismissVolumePopup || dismissSettings || dismissLevel) {
+  if (dismissSettings || dismissLevel) {
     renderCurrent();
     finishRender(true);
     return;
@@ -4990,7 +4632,7 @@ void Display::renderCurrent() {
   }
 
   if (stationPickerActive) {
-    drawStationPickerPaged(stationPickerSelectedId, stationPickerWindowStart, stationPickerRenderedSelectedId, true);
+    drawStationPicker(true);
     publishStationPickerPresentation();
     return;
   }
@@ -5001,11 +4643,6 @@ void Display::renderCurrent() {
     return;
   }
 #endif
-  if (isVolumeScreenActive()) {
-    renderVolumePopupFrame(true);
-    return;
-  }
-
   drawPlayerSurface();
   drawArtIfNeeded(m, true);
   deferredArtworkRefresh = false;
@@ -5043,17 +4680,11 @@ void Display::renderPartial(const DisplayModel& previous, bool footerModeChanged
                      previous.streamConnectionState != m.streamConnectionState ||
                      previous.streamConnectFailures != m.streamConnectFailures;
   bool volumeChanged = previous.volume != m.volume;
-  bool popupActive = isVolumeScreenActive();
-  if (popupActive) {
-    renderVolumePopupFrame(false);
-    return;
-  }
-
   DisplayFooterMode currentFooterMode = footerMode();
   bool footerChanged = footerModeChanged ||
                        ((audioFooterMode() || currentFooterMode == DisplayFooterMode::Controls) && previous.playing != m.playing) ||
                        (currentFooterMode == DisplayFooterMode::Station && previous.station != m.station) ||
-                       (currentFooterMode == DisplayFooterMode::Volume && volumeChanged && !popupActive);
+                       (currentFooterMode == DisplayFooterMode::Volume && volumeChanged);
 
   if (artChanged || (deferredArtworkRefresh && !playerSlide.running)) {
     drawArtIfNeeded(m);
@@ -5069,11 +4700,9 @@ void Display::renderPartial(const DisplayModel& previous, bool footerModeChanged
   if (footerModeChanged || playerLayout.active()) {
     renderFooterConfigFrame();
   } else if (footerChanged) {
-#if HAS_TOUCH
     // The pinned volume view receives the same level updates as the overlay.
     // Let the overlay update just its dirty strips until it gives the footer back.
     if (footerVolume.active && currentFooterMode == DisplayFooterMode::Volume) return;
-#endif
     const uint8_t drawnFooter = footerRenderKey();
     drawFooterRegion(m);
     lastFooterMode = drawnFooter;
@@ -5088,60 +4717,58 @@ void Display::tick() {
 }
 
 void Display::renderStationPickerMarqueeFrame() {
-  if (!stationPickerActive ||
-      !hasRenderedModel ||
-      idleBlanked ||
-      idleClockActive ||
-      lastModel.apMode ||
-      stationPickerWindowStart < 0 ||
-      stationPickerRenderedSelectedId < 0) {
+  if (!stationPickerActive || !hasRenderedModel || idleBlanked || idleClockActive ||
+      lastModel.apMode || pickerSelectionPending()) return;
+
+  auto& manager = StationManager::instance();
+  const bool changed = manager.revision() != pickerRenderedRevision;
+  if (changed || stationPickerRenderedSelectedId != stationPickerSelectedId ||
+      pickerPlayingId != (lastModel.playing ? lastModel.stationId : -1)) {
+    drawStationPicker(changed);
+    publishStationPickerPresentation();
     return;
   }
+  const unsigned long now = millis();
+  if (!StationPickerPolicy::elapsedAtLeast(now, pickerLastInputMs.load(), StationPickerPolicy::INPUT_SETTLE_MS)) return;
 
-  unsigned long now = millis();
-  if (pickerSelectionPending()) return;
-  if (StationManager::instance().revision() != pickerRenderedRevision) {
-    drawStationPickerPaged(stationPickerSelectedId, stationPickerWindowStart, stationPickerRenderedSelectedId, true);
-  } else if (pickerCanvas() && !pickerViewportValid) {
-    drawStationPickerViewport(stationPickerSelectedId, stationPickerWindowStart,
-                             stationPickerWindowStart, stationPickerRenderedSelectedId);
-  }
-  static unsigned long lastLogoCheck = 0;
-  static unsigned nextLogoRow = 0;
-  if (StationPickerPolicy::elapsedAtLeast(now, pickerLastInputMs.load(), StationPickerPolicy::INPUT_SETTLE_MS)) {
-    const int readyRow = advancePickerLogo();
-    if (readyRow >= 0 && readyRow < PICKER_VISIBLE_ROWS) {
-      Station visible;
-      if (StationManager::instance().stationAtIndex(stationPickerWindowStart + readyRow, visible))
-        drawPickerLogoTile(readyRow, stationPickerWindowStart + readyRow, visible, true);
+  const int readyRow = advancePickerLogo();
+  if (readyRow >= 0 && readyRow < PICKER_VISIBLE_ROWS) {
+    const auto& label = pickerLabels[readyRow];
+    Station visible;
+    if (label.index >= 0 && manager.stationAtIndex(label.index, visible)) {
+      PickerBand band(pickerLayout.top(readyRow));
+      drawPickerLogoTile(band, readyRow, visible, true);
     }
-    if (pickerLogoJob.row < 0 && now - lastLogoCheck >= 250) {
-      lastLogoCheck = now;
-      const int row = nextLogoRow++ % (PICKER_VISIBLE_ROWS + 2);
-      Station visible;
-      if (row < PICKER_VISIBLE_ROWS) {
-        if (StationManager::instance().stationAtIndex(stationPickerWindowStart + row, visible))
-          beginPickerLogo(row, visible, now);
-      } else {
-        const int neighbour = row == PICKER_VISIBLE_ROWS ? stationPickerWindowStart - 1
-                                                       : stationPickerWindowStart + PICKER_VISIBLE_ROWS;
-        if (neighbour >= 0 && StationManager::instance().stationAtIndex(neighbour, visible))
-          beginPickerLogo(reservePickerLogo(visible), visible, now);
-      }
+  }
+  // Focus first, then the two neighbours. Only prefetch distinct offscreen
+  // stations and keep an in-flight conversion bound to its station ID.
+  static unsigned long lastLogoCheck = 0;
+  if (pickerLogoJob.row < 0 && (pickerLogoCursor == 0 || now - lastLogoCheck >= 160)) {
+    lastLogoCheck = now;
+    constexpr int order[] = {StationPickerPolicy::FOCUS, 0, 2};
+    const int slot = pickerLogoCursor++ % (PICKER_VISIBLE_ROWS + 2);
+    Station station;
+    if (slot < PICKER_VISIBLE_ROWS) {
+      const int row = order[slot];
+      const int index = pickerLabels[row].index;
+      if (index >= 0 && manager.stationAtIndex(index, station)) beginPickerLogo(row, station, now);
+    } else if (pickerStationCount > slot) {
+      const int delta = slot == PICKER_VISIBLE_ROWS ? 2 : -2;
+      const int index = (pickerFocusIndex + delta + pickerStationCount) % pickerStationCount;
+      if (manager.stationAtIndex(index, station)) beginPickerLogo(reservePickerLogo(station), station, now);
     }
   }
   // Update at most one text rectangle per tick, keeping touch and audio
   // responsive even if every visible name overflows. No station/IO reads.
-  if (!StationPickerPolicy::elapsedAtLeast(now, pickerLastInputMs.load(), StationPickerPolicy::INPUT_SETTLE_MS)) return;
   static unsigned nextLabel = 0;
   for (int i = 0; i < PICKER_VISIBLE_ROWS; ++i) {
     const int row = nextLabel++ % PICKER_VISIBLE_ROWS;
-    const int index = stationPickerWindowStart + row;
-    auto& label = pickerLabels[index % PICKER_VISIBLE_ROWS];
-    if (label.index != index || label.overflow <= 0 || !label.text.length()) continue;
+    auto& label = pickerLabels[row];
+    if (label.overflow <= 0 || !label.text.length()) continue;
     const int offset = StationPickerPolicy::textOffset(millis() - label.started, label.overflow, COMPACT_LCD);
     if (offset == label.offset) continue;
-    drawPickerName(pickerCanvas(), row, label.text, offset, label.background, true);
+    PickerBand band(pickerLayout.top(row));
+    drawPickerName(band, row, label.text, offset, true);
     label.offset = offset;
     break;
   }
@@ -5150,12 +4777,6 @@ void Display::renderStationPickerMarqueeFrame() {
 #if HAS_TOUCH
 static TouchControls::Point secondPoint(const TouchPanel::Sample& s) {
   return {s.second.x * 480 / SCREEN_W, s.second.y * 320 / SCREEN_H, s.second.id};
-}
-
-static void clearPlayerFeedback() {
-  playerLight = {};
-  footerVolume = {};
-  paintedVolumeMix = paintedLightMix = -1;
 }
 
 static void stopPlayerBrightness(const DisplayModel& m) {
@@ -5167,8 +4788,7 @@ static void stopPlayerBrightness(const DisplayModel& m) {
 
 static void stopPlayerVolume(const DisplayModel& m) {
   if (!footerVolume.active) return;
-  footerVolume = {};
-  paintedVolumeMix = -1;
+  clearPlayerFeedback();
   drawInfoRegion(m);
   if (footerMode() == DisplayFooterMode::Off)
     drawPlayerSurfaceRegion(FOOTER_REGION_X, FOOTER_REGION_Y, FOOTER_REGION_W, FOOTER_REGION_H);
@@ -5253,7 +4873,6 @@ void Display::pollTouch() {
   if (!hasRenderedModel || lastModel.apMode) target.view = View::Disabled;
   else if (touchStandby || idleBlanked || idleClockActive || idleGuardBlanked || panelSleeping) target.view = View::Standby;
   else if (stationPickerActive) target.view = View::Stations;
-  else if (isVolumeScreenActive()) target.view = touchVolumeOpen ? View::Volume : View::VolumeFeedback;
   else if (touchSettingsOpen()) target.view = touchPage;
   else if (footerVolume.active) target.view = playerVolumeDragging() ? gesture.start.view : View::InlineVolume;
   else if (playerLayout.active() && playerLayout.target == ART_GROWTH && footerMode() == DisplayFooterMode::Off)
@@ -5280,8 +4899,8 @@ void Display::pollTouch() {
     target.action = TouchControls::guideTarget(x, y);
   if (target.view == View::Player && playerLayout.active()) target.action = Action::None;
   const bool onPlayer = target.view == View::Player || target.view == View::Toolbar || target.view == View::InlineVolume;
-  if (target.view == View::InlineVolume && paintedVolumeMix >= 128 && TouchControls::playerLevelValue.contains(x, y))
-    target.action = Action::Volume;
+  // Suppress taps on invisible controls during the artwork zoom and crossfade.
+  if (target.view == View::InlineVolume && paintedVolumeMix < 128) target.action = Action::None;
   if (target.view == View::Toolbar && target.action == Action::Dismiss && !temporaryToolbar) target.action = Action::None;
   if (touchSettingsOpen()) {
     target.revision = config.revision();
@@ -5299,16 +4918,16 @@ void Display::pollTouch() {
   if (target.view == View::Stations && (gesture.down || sample.contact == TouchPanel::Contact::Single)) {
     target.request = pickerActiveSerial;
     target.revision = pickerRenderedRevision;
-    const bool touchingBack = x < 72 && sample.y < PICKER_ROW_Y;
+    const bool touchingBack = x < 72 && sample.y < pickerLayout.top(0);
+    const int row = pickerLayout.rowAt(sample.y);
     const bool backGesture = gesture.down ? gesture.start.action == Action::Back : touchingBack;
     if (pickerSelectionPending() || (!backGesture && target.revision != stations.revision())) {
       target.view = View::Disabled;
     } else if (touchingBack) {
       target.action = Action::Back;
-    } else if (sample.y >= PICKER_ROW_Y && sample.y < PICKER_ROW_Y + PICKER_VIEWPORT_H) {
+    } else if (row >= 0) {
       target.action = Action::StationRow;
-      if (sample.x >= PICKER_ROW_X && sample.x < PICKER_ROW_X + PICKER_ROW_W && stationPickerWindowStart >= 0)
-        stations.stationIdAtIndex(stationPickerWindowStart + (sample.y - PICKER_ROW_Y) / PICKER_ROW_H, target.item);
+      if (x >= 12 && x < 468) target.item = pickerLabels[row].stationId;
     }
   }
 
@@ -5327,9 +4946,7 @@ void Display::pollTouch() {
   if (touchPage == View::Brightness && saved != TouchSettings::Save::Pending) previewTouchBrightness(config, command);
   if (onPlayer) {
     handlePlayerBrightness(lastModel, command, saved, now);
-    if (footerVolume.active && gesture.down && !gesture.consumed &&
-        (playerVolumeDragging() || gesture.pair.active || gesture.start.action == Action::Volume))
-      footerVolume.touch(now);
+    if (footerVolume.active && gesture.down && !gesture.consumed) footerVolume.touch(now);
   } else {
     if (target.view == View::Disabled && hasRenderedModel && !lastModel.apMode && !playerLayout.active())
       stopPlayerBrightness(lastModel);
@@ -5337,11 +4954,10 @@ void Display::pollTouch() {
   }
   if (gesture.down && !gesture.consumed && target.view != View::Disabled) {
     lastActivityMs = touchActivityMs = now;
-    if (touchVolumeOpen) volumePopupUntil = now + TOUCH_TIMEOUT_MS;
   }
   // The user can spend as long as needed on stations or volume, then return
   // to the toolbar that opened the page with a fresh inactivity interval.
-  if (stationPickerActive || isVolumeScreenActive()) touchActivityMs = now;
+  if (stationPickerActive || footerVolume.active) touchActivityMs = now;
   if (command.action == Action::CommitBrightness || command.action == Action::CycleFooter)
     finishTouchGuide();
   switch (command.action) {
@@ -5365,6 +4981,10 @@ void Display::pollTouch() {
     case Action::DismissGuide: finishTouchGuide(); break;
     case Action::Reveal:
     case Action::Dismiss:
+      if (footerVolume.active) {
+        footerVolume.touchedAt = now - footerVolume.holdMs;
+        break;
+      }
       stopPlayerBrightness(lastModel);
       finishTouchGuide();
       temporaryToolbar = command.action == Action::Reveal;
@@ -5407,12 +5027,9 @@ void Display::pollTouch() {
       if (TouchSettings::submit(TouchSettings::Field::Led, command.value)) submittedPage = touchPage;
       break;
     case Action::Volume:
-      footerVolume = {};
-      paintedVolumeMix = -1;
-      touchVolumeOpen = true;
-      popupVolume = lastModel.volume;
-      volumePopupUntil = now + TOUCH_TIMEOUT_MS;
-      renderCurrent();
+      finishTouchGuide();
+      temporaryToolbar = false;
+      showVolumeFeedback(now, lastModel.volume, true, true);
       break;
     case Action::Back:
       if (target.view == View::Stations) InputController::instance().postTouch(command);
@@ -5423,27 +5040,19 @@ void Display::pollTouch() {
         drawTouchSettings();
       } else {
         closeTouchSettings();
-        dismissVolumePopupNow();
         renderCurrent();
       }
       break;
-    case Action::Browse: {
-      const int count = stations.count();
-      int next = stationPickerWindowStart + (command.value > 0 ? 2 * PICKER_VISIBLE_ROWS - 1 : -PICKER_VISIBLE_ROWS);
-      if (count && stations.stationIdAtIndex(constrain(next, 0, count - 1), command.value))
-        InputController::instance().postTouch(command);
-      break;
-    }
     default:
       if (InputController::instance().postTouch(command)) {
         if (command.action == Action::Next || command.action == Action::Previous || command.action == Action::TogglePlay)
           finishTouchGuide();
         if (command.action == Action::VolumeDrag || command.action == Action::PlayerVolume)
           gesture.sentSteps += command.value;
-        if (command.action == Action::PlayerVolume || command.action == Action::PlayerMute) {
-          stopPlayerBrightness(lastModel);
+        if (command.action == Action::PlayerVolume || command.action == Action::PlayerMute ||
+            command.action == Action::VolumeDrag || TouchControls::volumeButtonAction(command.action)) {
           finishTouchGuide();
-          footerVolume.touch(now);
+          showVolumeFeedback(now, lastModel.volume, true);
         }
       }
       break;
@@ -5521,20 +5130,12 @@ void Display::tickNow() {
   renderTextFooterFrame();
   renderStationPickerMarqueeFrame();
 
-  bool popupExpired = volumePopupUntil && !isVolumeScreenActive();
-  if (popupExpired) {
-    dismissVolumePopupNow();
-    volumeRestoreInProgress = true;
-    renderCurrent();
-    volumeRestoreInProgress = false;
-  }
-  renderVolumePopupFrame(false);
-#if HAS_TOUCH
-  if (hasRenderedModel && !idleBlanked && !idleClockActive && !lastModel.apMode && !stationPickerActive && !isVolumeScreenActive()) {
+  if (hasRenderedModel && !idleBlanked && !idleClockActive && !lastModel.apMode && !stationPickerActive) {
     renderInlineVolume(lastModel);
+#if HAS_TOUCH
     renderPlayerBrightness(lastModel);
-  }
 #endif
+  }
   applyConfigNow();
 }
 
@@ -5542,7 +5143,7 @@ void Display::renderFooterConfigFrame() {
   const uint8_t desiredFooter = footerRenderKey();
   if (!hasRenderedModel || bootActive ||
       idleBlanked || idleClockActive || idleGuardBlanked || lastModel.apMode ||
-      stationPickerActive || isVolumeScreenActive()) {
+      stationPickerActive) {
     if (playerSlide.running) {
       playerSlide.running = false;
       playerLayout.snap(playerLayout.position);
@@ -5595,12 +5196,12 @@ bool Display::renderPlayerLayout(uint8_t footerKey) {
 }
 
 void Display::renderTextFooterFrame() {
-#if HAS_TOUCH
-  if (footerVolume.active) return;
-#endif
-  if (!hasRenderedModel || bootActive || playerLayout.active() || playerLayout.position != 0 ||
+  if (levelFeedbackActive()) return;
+  if (!hasRenderedModel || bootActive || playerLayout.active() ||
       playerSlide.running || idleBlanked || idleClockActive || idleGuardBlanked ||
-      lastModel.apMode || stationPickerActive || isVolumeScreenActive()) return;
+      lastModel.apMode || stationPickerActive) return;
+  tickPlayerCaption(millis());
+  if (playerLayout.position != 0) return;
   const auto mode = footerMode();
   if (mode == DisplayFooterMode::DateTime) drawDateTimeFooter();
   else if (mode == DisplayFooterMode::Station) StationFooter::tick(millis());
@@ -5610,7 +5211,7 @@ void Display::renderAudioMeterFrame(bool force) {
   const bool visible = hasRenderedModel &&
       !playerLayout.active() && playerLayout.position == 0 &&
       !idleBlanked && !idleClockActive && !lastModel.apMode &&
-      !stationPickerActive && !volumePopupUntil && audioFooterMode();
+      !stationPickerActive && audioFooterMode();
   // Visibility is not playback. On stop the worker is disabled by AudioPlayer,
   // while the LCD retains its envelope and decays towards silence below.
   const bool spectrum = footerMode() == DisplayFooterMode::Spectrum;
@@ -5681,7 +5282,7 @@ bool Display::stationPickerIdle(uint32_t request) const {
 }
 
 void Display::publishStationPickerPresentation() {
-  if (!hasRenderedModel || !stationPickerActive || stationPickerWindowStart < 0 ||
+  if (!hasRenderedModel || !stationPickerActive || !pickerRenderedRevision ||
       stationPickerRenderedSelectedId != stationPickerSelectedId || pickerSelectionPending()) return;
   if (pickerPresentedSerial.load(std::memory_order_acquire) == pickerActiveSerial) return;
   pickerPresentedAt.store(millis(), std::memory_order_relaxed);
@@ -5691,7 +5292,7 @@ void Display::publishStationPickerPresentation() {
 void Display::showStationPickerNow(int selectedStationId, uint32_t request) {
   if (pickerRequestSerial.load(std::memory_order_acquire) != request) return;
   closeTouchSettings();
-  if (touchVolumeOpen) dismissVolumePopupNow();
+  clearPlayerFeedback();
   bool wasActive = stationPickerActive;
   pickerActiveSerial = request;
   pickerLastInputMs = millis();
@@ -5701,21 +5302,12 @@ void Display::showStationPickerNow(int selectedStationId, uint32_t request) {
   if (pickerPresentedSerial.load(std::memory_order_acquire) == request) return;
 
   if (!hasRenderedModel || idleBlanked || idleClockActive || lastModel.apMode) {
-    stationPickerWindowStart = -1;
     stationPickerRenderedSelectedId = -1;
     renderCurrent();
     return;
   }
 
-  if (wasActive && hasRenderedModel && !idleBlanked && !idleClockActive && !lastModel.apMode) {
-    drawStationPickerPaged(stationPickerSelectedId, stationPickerWindowStart, stationPickerRenderedSelectedId, false);
-    publishStationPickerPresentation();
-    return;
-  }
-
-  stationPickerWindowStart = -1;
-  stationPickerRenderedSelectedId = -1;
-  drawStationPickerPaged(stationPickerSelectedId, stationPickerWindowStart, stationPickerRenderedSelectedId, true);
+  drawStationPicker(!wasActive);
   publishStationPickerPresentation();
 }
 
@@ -5741,15 +5333,10 @@ void Display::hideStationPickerNow() {
   if (!stationPickerActive) return;
   stationPickerActive = false;
   cancelPickerLogoJob();
-  stationPickerWindowStart = -1;
   stationPickerRenderedSelectedId = -1;
   for (auto& label : pickerLabels) label = PickerLabel{};
 
-  if (hasRenderedModel && !idleBlanked && !idleClockActive && !lastModel.apMode) {
-    renderCurrent();
-  } else {
-    renderCurrent();
-  }
+  renderCurrent();
 }
 
 void Display::notifyActivity() {
@@ -5792,8 +5379,7 @@ void Display::refreshArtworkNow() {
       idleBlanked ||
       idleClockActive ||
       lastModel.apMode ||
-      stationPickerActive ||
-      isVolumeScreenActive()) {
+      stationPickerActive) {
     deferredArtworkRefresh = true;
     return;
   }

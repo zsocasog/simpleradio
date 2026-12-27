@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include <atomic>
 #include <esp32-hal-rmt.h>
 #include "front_led_policy.h"
 
@@ -25,27 +26,26 @@ private:
   void writeFrontLed(uint8_t r, uint8_t g, uint8_t b);
   void writePwmPin(int pin, uint8_t value);
   void prepareFrame();
+  struct Output {
+    FrontLedPolicy::Transfer transfer;
+    FrontLedPolicy::Frame sentFrame;
+    rmt_data_t* buffer = nullptr;
+    uint8_t failures = 0;
+    bool sentOnce = false;
+  };
+  void flushOutput(Output& output, int pin, int count, const FrontLedPolicy::Frame& frame);
   void flush();
   void fail(const char* reason);
   FrontLedPolicy::Hardware activeHardware;
-  FrontLedPolicy::Transfer transfer;
+  Output ringOutput, logoOutput;
   FrontLedPolicy::VolumeCue volumeCue;
-  FrontLedPolicy::Frame requestedFrame, sentFrame;
-  rmt_data_t* pixelSymbols = nullptr;
+  FrontLedPolicy::Frame requestedFrame;
   const char* errorCode = nullptr;
-  bool dirty = false, sentOnce = false;
-  uint8_t failures = 0;
   bool configured = false;
-  bool lastEnabled = false;
-  bool lastUseTheme = true;
-  uint8_t lastBrightness = 0;
-  uint8_t lastStandbyBrightness = 0;
-  String lastTheme;
-  String lastThemeCustomColor;
-  String lastColor;
-  uint8_t displayBrightness = 255;
+  enum class DisplayMode : uint8_t { Active, Standby, Off };
+  std::atomic<DisplayMode> requestedDisplay{DisplayMode::Active};
+  uint32_t lastConfigRevision = 0;
   bool displayStandby = false;
   bool displayOff = false;
-  unsigned long lastCheckMs = 0;
   unsigned long lastVolumeCheckMs = 0;
 };

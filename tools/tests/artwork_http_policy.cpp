@@ -19,3 +19,9 @@ constexpr bool leaveFramingToHttpClient() {
 static_assert(completeKnownBody());
 static_assert(leaveFramingToHttpClient());
 static_assert(ArtworkHttpPolicy::MAX_METADATA_BYTES == 262144);
+static_assert(ArtworkHttpPolicy::retryAfterMs("1") == 1000);
+static_assert(ArtworkHttpPolicy::retryAfterMs("240") == 240000);
+static_assert(ArtworkHttpPolicy::retryAfterMs("999999999999999999") == 86400000);
+static_assert(ArtworkHttpPolicy::retryAfterMs("-1") == 0);
+static_assert(ArtworkHttpPolicy::retryAfterMs("2 seconds") == 0);
+static_assert(ArtworkHttpPolicy::retryAfterMs("") == 0);

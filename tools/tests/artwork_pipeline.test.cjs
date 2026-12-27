@@ -88,18 +88,19 @@ test("cancelled HTTP jobs cannot announce or attempt an HTTPS fallback", () => {
   assert.match(download, /if \(!albumSearchStillCurrent\(\)\) \{\s*noteDownloadStatus\("stale artwork cancelled"\)/);
 });
 
-test("Last.fm API errors and absent track fields are not reported as another song", () => {
-  const lastfm = section("bool lastFmOk = fetchArtworkJson(", "provider == AlbumArtworkProvider::Deezer");
-  assert.match(lastfm, /!doc\["track"\]\.is<JsonObject>\(\)/);
-  assert.match(lastfm, /Last.fm API error: %d/);
-  assert.ok(lastfm.indexOf("lastFmOk = false;") < lastfm.indexOf("Last.fm response: %s"));
-  assert.match(lastfm, /else if \(!foundArtist.length\(\) \|\| !foundTitle.length\(\)\)/);
-  assert.match(lastfm, /Last.fm track data incomplete: artist\/title missing/);
+test("Wikipedia requests up to three page titles together and respects the same search budget", () => {
+  const wiki = section("if (provider == AlbumArtworkProvider::Wikipedia)", "if (provider == AlbumArtworkProvider::Deezer)");
+  assert.match(wiki, /en\.wikipedia\.org\/w\/api\.php/);
+  assert.equal((wiki.match(/fetchArtworkJson\(/g) || []).length, 1);
+  assert.match(wiki, /requestDeadlineMs, &retryAfterMs, 16384/);
+  assert.match(wiki, /status == 429 \|\| status == 503/);
+  assert.match(wiki, /pause.start\(millis\(\), 300000, retryAfterMs\)/);
+  assert.doesNotMatch(wiki, /api_key|loadArtistAliases|matchQuality/);
 });
 
 test("provider priority and artist album verification remain unchanged", () => {
   const search = section("bool ArtworkCache::resolveAndDownloadAlbumArtwork(", "String ArtworkCache::");
-  assert.match(search, /MusicBrainz,\s*AlbumArtworkProvider::LastFm,\s*AlbumArtworkProvider::ITunes,\s*AlbumArtworkProvider::Deezer/);
+  assert.match(search, /MusicBrainz,\s*AlbumArtworkProvider::ITunes,\s*AlbumArtworkProvider::Deezer/);
   assert.match(cpp, /fallback images retained: single\/EP=%u, artist-collection=%u, unverified=%u, compilation=%u/);
   assert.match(cpp, /https:\/\/itunes.apple.com\/lookup\?id=/);
 });

@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 namespace TouchControls {
-enum class View { Player, Toolbar, InlineVolume, Settings, FooterChoices, ThemeChoices, Brightness, VolumeFeedback, Volume, Stations, Standby, Disabled };
+enum class View { Player, Toolbar, InlineVolume, Settings, FooterChoices, ThemeChoices, Brightness, Stations, Standby, Disabled };
 // Incomplete FT6x36 reports can occur between valid points at lift-off.
 // Keep them separate from a bus failure or an unsupported third finger.
 enum class Contact { Released, Single, Pair, Unstable, Cancel };
@@ -86,12 +86,16 @@ constexpr int dragBrightness(int initial, int dy) {
   const int level = initial + travel * (255 - brightnessMin) / 180;
   return level < brightnessMin ? brightnessMin : level > 255 ? 255 : level;
 }
+// The same logical centres drive both the pill and its hit areas. The row
+// stays entirely in the metadata column, above the footer swipe region.
 constexpr Button volumeButtons[] = {
-  {Action::Back, backButton}, {Action::Mute, {412, 4, 64, 54}},
-  {Action::Quieter, {18, 218, 80, 58}}, {Action::Louder, {382, 218, 80, 58}}
+  {Action::Quieter, {228, 163, 72, 66}}, {Action::Mute, {300, 163, 72, 66}},
+  {Action::Louder, {372, 163, 72, 66}}
 };
-constexpr Rect dragArea{20, 118, 440, 88};
-constexpr Rect playerLevelValue{214, 82, 244, 106};
+constexpr Rect volumeRail{228, 166, 216, 60};
+constexpr Rect volumeTrack{0, 246, 480, 74};
+constexpr bool volumeStep(Action a) { return a == Action::Quieter || a == Action::Louder; }
+constexpr bool volumeButtonAction(Action a) { return volumeStep(a) || a == Action::Mute; }
 // Cycle related styles together, in both directions. Values are footer choice IDs.
 constexpr int cycleFooter(int selected, int direction) {
   constexpr int order[] = {0, 2, 3, 4, 1, 5, 6, 7, footerOff};
@@ -134,8 +138,10 @@ constexpr Action target(View view, int x, int y, int group = 0, bool scheduled =
       if (backButton.contains(x, y)) return Action::Back;
       if (view == View::FooterChoices && footerGroupAt(x, y) >= 0) return Action::FooterGroup;
       return choiceAt(view, x, y, group) >= 0 ? Action::SelectChoice : Action::None;
-    case View::VolumeFeedback: return Action::Volume;
-    case View::Volume: return dragArea.contains(x, y) ? Action::VolumeDrag : buttonAt(volumeButtons, x, y);
+    case View::InlineVolume:
+      if (volumeTrack.contains(x, y)) return Action::VolumeDrag;
+      if (const auto button = buttonAt(volumeButtons, x, y); button != Action::None) return button;
+      return Action::Dismiss;
     case View::Standby: return Action::Wake;
     default: return Action::None;
   }

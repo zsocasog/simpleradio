@@ -40,7 +40,7 @@ The web **Controls** page shows **Touch**, **Rotary encoder** and **Remote contr
 
 The gear also opens the theme colors, display inversion and the switch for a configured front LED. **Brightness** previews changes as you drag and saves when you let go. The minimum on the LCD is 5%. In **Scheduled** mode you can adjust daytime and nighttime levels separately. Set the switching times or sunrise and sunset schedule in the web interface.
 
-**Volume in one gesture.** Swipe up on the artwork or track information to raise the volume, or down to lower it. The existing VU or spectrum bars show the volume. The title and artist briefly give way to a **Volume** label above a speaker icon and percentage. Tap the percentage to open the detailed volume view. With the footer off, the usual artwork transition makes room for the meter and expands the cover or logo again afterwards. Other footer views and pinned controls also return after the adjustment.
+**Volume on the player.** Swipe up or down on the artwork or track information, or tap the toolbar speaker. The percentage and three buttons replace the title and artist while the artwork stays visible. The VU or spectrum bars show the volume with a moving highlight. With the footer off, the cover or logo shrinks temporarily to make room.
 
 **Two-finger gestures.** Place two fingers slightly apart on the player at about the same time. If the toolbar is visible, start above the buttons.
 
@@ -52,7 +52,9 @@ The gear also opens the theme colors, display inversion and the switch for a con
 
 At `/api/hardware`, `touch.pairedFrames` counts reports with two contacts. Check `touch.lastPair` for the last recognized gesture or the reason it was rejected. If the second finger joins early in a horizontal swipe, moving both fingers together can switch the footer view. Adding a second finger during a volume drag cancels the drag.
 
-The speaker icon also opens the detailed volume view. Use **− / +** for single steps, drag horizontally on the meter, or tap the small speaker to mute and restore. Tap the volume feedback shown by the encoder or IR to take over by touch. Swipe vertically to page through stations and tap a row to play it. The first touch in standby wakes the screen.
+Tap **− / +** for single steps, hold to repeat, or drag horizontally on the volume bar. Tap the center speaker to mute. Tap again to restore the level shown in dim text. The original view returns after 2 seconds when using the encoder, remote or web, 3 seconds after touch adjustments, or 5 seconds when opened from the toolbar. Tap the artwork to close it sooner. The first touch in standby wakes the screen.
+
+**Stations** keeps the selection in the middle, with adjacent stations above and below. A small spectrum marks the station playing now. Swipe up for the next station or down for the previous one. Tap any row to play that station. Tap the back arrow or wait 20 seconds to return to the player.
 
 The LCD guide shows one- and two-finger gestures on five pages in the footer. While the guide is open, tap the arrows or swipe across the guide to turn pages. Tap **×** to close it. Open **Controls → Touch** in the web interface to show it again.
 
@@ -62,9 +64,11 @@ Choose **⋯ → Change logo** or **Edit** on a saved station. Tap a thumbnail i
 
 Choose one of eight factory presets or use **Save as** to store up to ten of your own on the radio. Use the pencil to replace or delete a preset. The original three-band EQ retains its settings separately. The existing MQTT `eq` command switches to that mode. **Audio output** contains channels and the volume curve. **Playback** contains startup and reconnect settings.
 
-**Appearance.** Use **Player** for artwork, footer and colors, **Brightness** for display brightness and schedules, and **Standby** for idle behavior and the clock. In the **Station name** footer, names that don't fit scroll back and forth with a 1.4-second pause at each end.
+**Appearance.** Use **Player** for artwork, footer and colors, **Brightness** for display brightness and schedules, and **Standby** for idle behavior and the clock. The **Layout preview** animates the spectrum and all three VU styles to the same simulated beat, even when playback is stopped. In the **Station name** footer, names that don't fit scroll back and forth with a 1.4-second pause at each end.
 
 The **LED** tab controls front light color, brightness and volume feedback. **LED type and wiring** opens automatically when no LED is configured. Save wiring changes separately and restart the radio to apply them.
+
+For WS2812 lighting, enter separate LED counts for the **Volume knob** and **Logo and lettering**. The logo can take its data signal from the ring’s DOUT or a separate GPIO. Set the logo count to 0 for a ring alone. By default the logo follows the ring color and brightness and stays steady during volume changes. You can set a separate standby color and brightness, even with the screen off.
 
 LittleFS updates through the web interface preserve settings, stations and saved station logos.
 
@@ -87,8 +91,8 @@ Web screenshots from a running SimpleRadio with its Hungarian interface. The gal
 | LCD player with artwork | LCD station picker |
 | --- | --- |
 | ![LCD player with artwork](.screenshots/lcd/player2.jpg) | ![LCD station picker](.screenshots/lcd/station_picker.jpg) |
-| Volume | Station manager |
-| ![LCD volume screen](.screenshots/lcd/volume.jpg) | ![Web station manager](.screenshots/live-stations.jpg) |
+| Previous volume view | Station manager |
+| ![Previous LCD volume screen](.screenshots/lcd/volume.jpg) | ![Web station manager](.screenshots/live-stations.jpg) |
 
 </details>
 

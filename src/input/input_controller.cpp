@@ -61,9 +61,10 @@ struct EncoderRuntime {
 
 static EncoderRuntime enc1;
 static EncoderRuntime enc2;
-static int mutedVolume = -1;
 static bool stationPickerActive = false;
-static int stationPickerIndex = -1;
+// Keep the focus on the same station even if the web UI reorders the list.
+static int stationPickerId = -1;
+static uint32_t stationPickerRevision = 0;
 static unsigned long stationPickerChangedMs = 0;
 static unsigned long stationPickerOpenedMs = 0;
 static uint32_t stationPickerRequest = 0;
@@ -170,11 +171,11 @@ static void stationOffset(int offset) {
   applyCommand(cmd);
 }
 
-static bool pendingPlayerSwipe = false;
-static void flushVolumeTurns(int* muteRestore = nullptr) {
-  if (!pendingVolumeTurns.pending() && !muteRestore) return;
+static bool pendingTouchVolume = false;
+static void flushVolumeTurns(bool mute = false) {
+  if (!pendingVolumeTurns.pending() && !mute) return;
   bool changed = false;
-  if (!PlayerState::instance().applyLocalVolume(pendingVolumeTurns, changed, muteRestore, pendingPlayerSwipe)) return;
+  if (!PlayerState::instance().applyLocalVolume(pendingVolumeTurns, changed, mute, pendingTouchVolume)) return;
   pendingVolumeTurns = {};
   if (changed) {
     Display::instance().notifyActivity();
@@ -182,8 +183,8 @@ static void flushVolumeTurns(int* muteRestore = nullptr) {
   }
 }
 
-static void volumeOffset(int delta, bool playerSwipe = false) {
-  pendingPlayerSwipe = playerSwipe;
+static void volumeOffset(int delta, bool fromTouch = false) {
+  pendingTouchVolume = fromTouch;
   pendingVolumeTurns.add(delta);
   flushVolumeTurns();
 }
@@ -201,8 +202,8 @@ static void stopPlayback() {
 }
 
 static void toggleMute(bool fromPlayer = false) {
-  pendingPlayerSwipe = fromPlayer;
-  flushVolumeTurns(&mutedVolume);
+  pendingTouchVolume = fromPlayer;
+  flushVolumeTurns(true);
 }
 
 // Persist view changes on the main loop, alongside LCD and WebUI settings.
@@ -246,14 +247,16 @@ static void cycleDisplayFooterView() {
   Display::instance().applyConfig();
 }
 
-static void playStationIndex(size_t index) {
-  int stationId = -1;
-  if (!StationManager::instance().stationIdAtIndex(index, stationId)) return;
-
+static void playStationId(int stationId) {
   JsonDocument cmd;
   cmd["station"] = stationId;
   cmd["play"] = true;
   applyCommand(cmd);
+}
+
+static void playStationIndex(size_t index) {
+  int stationId = -1;
+  if (StationManager::instance().stationIdAtIndex(index, stationId)) playStationId(stationId);
 }
 
 static void playStationNumber(uint16_t number) {
@@ -296,25 +299,16 @@ static uint64_t* irSlot(AppConfig& config, const String& action) {
   return nullptr;
 }
 
-static int currentStationIndex() {
-  PlayerStateSnapshot state = PlayerState::instance().snapshot();
-  int index = StationManager::instance().indexOfStation(state.stationId);
-  return index >= 0 ? index : 0;
-}
-
 static void openStationPicker(PickerSource source = PickerSource::Remote) {
-  size_t stationCount = StationManager::instance().count();
-  if (!stationCount) return;
+  auto& stations = StationManager::instance();
+  stationPickerRevision = stations.revision();
+  if (!stations.stationIdRelative(PlayerState::instance().snapshot().stationId, 0, stationPickerId)) return;
 
   stationPickerActive = true;
   pickerSource = source;
-  stationPickerIndex = currentStationIndex();
   stationPickerOpenedMs = millis();
   stationPickerChangedMs = 0;
-
-  int stationId = -1;
-  StationManager::instance().stationIdAtIndex(stationPickerIndex, stationId);
-  stationPickerRequest = Display::instance().showStationPicker(stationId);
+  stationPickerRequest = Display::instance().showStationPicker(stationPickerId);
 }
 
 static void closeStationPicker() {
@@ -324,23 +318,18 @@ static void closeStationPicker() {
 }
 
 static void moveStationPicker(int direction) {
-  size_t stationCount = StationManager::instance().count();
-  if (!stationCount) return;
-
   if (!stationPickerActive) openStationPicker();
-  stationPickerIndex += direction;
-  while (stationPickerIndex < 0) stationPickerIndex += static_cast<int>(stationCount);
-  stationPickerIndex = stationPickerIndex % static_cast<int>(stationCount);
+  int next = -1;
+  if (!stationPickerActive || !StationManager::instance().stationIdRelative(stationPickerId, direction, next) ||
+      next == stationPickerId) return;
+  stationPickerId = next;
   stationPickerChangedMs = millis();
-
-  int stationId = -1;
-  StationManager::instance().stationIdAtIndex(stationPickerIndex, stationId);
-  stationPickerRequest = Display::instance().showStationPicker(stationId);
+  stationPickerRequest = Display::instance().showStationPicker(stationPickerId);
 }
 
 static void playPickedStation() {
-  if (!stationPickerActive || stationPickerIndex < 0) return;
-  playStationIndex(stationPickerIndex);
+  if (!stationPickerActive) return;
+  if (StationManager::instance().indexOfStation(stationPickerId) >= 0) playStationId(stationPickerId);
   closeStationPicker();
 }
 
@@ -438,8 +427,8 @@ static ButtonEvent readButtonEvent(EncoderRuntime& runtime, uint8_t pin, uint16_
   return event;
 }
 
-static bool suppressEncoderButtonOnVolumeScreen(EncoderRuntime& runtime, uint8_t pin) {
-  if (pin == static_cast<uint8_t>(-1) || !Display::instance().isVolumeScreenActive()) return false;
+static bool suppressEncoderButtonDuringVolume(EncoderRuntime& runtime, uint8_t pin) {
+  if (pin == static_cast<uint8_t>(-1) || !Display::instance().isVolumeFeedbackActive()) return false;
 
   bool released = digitalRead(pin);
   runtime.buttonDown = false;
@@ -482,15 +471,14 @@ static void loopEncoderOne() {
   if (step != 0) {
     if (singleEncoderMode && stationPickerActive) {
       pickerSource = PickerSource::Encoder;
-      int count = abs(step);
-      while (count-- > 0) moveStationPicker(step > 0 ? 1 : -1);
+      moveStationPicker(step);
     } else {
       volumeOffset(step * config.encoderVolumeStep);
     }
   }
 
 #if ENC1_SW >= 0
-  if (!suppressEncoderButtonOnVolumeScreen(enc1, ENC1_SW)) {
+  if (!suppressEncoderButtonDuringVolume(enc1, ENC1_SW)) {
     ButtonEvent button = readButtonEvent(enc1, ENC1_SW, config.encoderLongPressMs);
     if (singleEncoderMode && button == ButtonEvent::LongPress) {
       if (!stationPickerActive) {
@@ -528,7 +516,7 @@ static void loopEncoderTwo() {
   }
 
 #if ENC2_SW >= 0
-  if (!suppressEncoderButtonOnVolumeScreen(enc2, ENC2_SW) && buttonClicked(enc2, ENC2_SW)) {
+  if (!suppressEncoderButtonDuringVolume(enc2, ENC2_SW) && buttonClicked(enc2, ENC2_SW)) {
     if (stationPickerActive) playPickedStation();
     else togglePlay();
   }
@@ -788,31 +776,25 @@ static void processTouch(Command cmd) {
     case Action::Stations: openStationPicker(PickerSource::Touch); break;
     case Action::Back: if (stationPickerActive) closeStationPicker(); break;
     case Action::HoldList: pickerSource = PickerSource::Touch; break;
-    case Action::Browse: {
+    case Action::Browse:
       pickerSource = PickerSource::Touch;
-      if (stations.revision() != cmd.revision) break;
-      int index = stations.indexOfStation(cmd.value);
-      if (index >= 0) moveStationPicker(index - stationPickerIndex);
+      if (stations.revision() == cmd.revision) moveStationPicker(cmd.value);
       break;
-    }
     case Action::StationRow:
       if (stations.revision() == cmd.revision && stations.indexOfStation(cmd.value) >= 0) {
         closeStationPicker();
-        JsonDocument play;
-        play["station"] = cmd.value;
-        play["play"] = true;
-        applyCommand(play);
+        playStationId(cmd.value);
       }
       break;
     case Action::Previous: stationOffset(-1); break;
     case Action::Next: stationOffset(1); break;
     case Action::TogglePlay: togglePlay(); break;
-    case Action::Mute: toggleMute(); break;
+    case Action::Mute:
     case Action::PlayerMute: toggleMute(true); break;
-    case Action::VolumeDrag: volumeOffset(cmd.value); break;
+    case Action::VolumeDrag:
     case Action::PlayerVolume: volumeOffset(cmd.value, true); break;
-    case Action::Quieter: volumeOffset(-1); break;
-    case Action::Louder: volumeOffset(1); break;
+    case Action::Quieter: volumeOffset(-1, true); break;
+    case Action::Louder: volumeOffset(1, true); break;
     default: break;
   }
 }
@@ -880,11 +862,21 @@ void InputController::loop() {
   auto queue = touchQueue.load();
   while (queue && xQueueReceive(queue, &cmd, 0) == pdTRUE) processTouch(cmd);
 #endif
-  if (stationPickerActive && !stationPickerRequest) {
-    int stationId = -1;
-    if (StationManager::instance().stationIdAtIndex(stationPickerIndex, stationId))
-      stationPickerRequest = Display::instance().showStationPicker(stationId);
-    else if (!StationManager::instance().count()) closeStationPicker();
+  if (stationPickerActive) {
+    // Keep station storage locking out of the 2 ms input polling path.
+    static uint32_t checkedMs = 0;
+    const uint32_t now = millis();
+    if (now - checkedMs >= 250) {
+      checkedMs = now;
+      auto& stations = StationManager::instance();
+      const uint32_t revision = stations.revision();
+      if (revision && revision != stationPickerRevision) {
+        stationPickerRevision = revision;
+        if (stations.indexOfStation(stationPickerId) < 0) closeStationPicker();
+      }
+    }
+    if (stationPickerActive && !stationPickerRequest)
+      stationPickerRequest = Display::instance().showStationPicker(stationPickerId);
   }
   if (!config.encoderEnabled && stationPickerActive && pickerSource == PickerSource::Encoder) {
     closeStationPicker();

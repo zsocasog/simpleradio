@@ -51,10 +51,11 @@ CONFIG = dict(configurationRevision=1, displayInvert=False, brightness=230, disp
     mqttRootTopic='simpleradio', streamRetryEnabled=True, streamRetryMs=5000,
     autoStart=False, volumeCurve='soft', frontLedEnabled=False, frontLedUseTheme=True,
     frontLedBrightness=128, frontLedStandbyBrightness=13, frontLedColor='#a9f7bf',
-    frontLedType='none', frontLedCount=1, frontLedDataPin=48, frontLedRedPin=40,
-    frontLedGreenPin=39, frontLedBluePin=38, frontLedInverted=False, frontLedOrder='GRB',
+    frontLedType='none', frontLedCount=1, frontLedDataPin=-1, frontLedLogoDataPin=-1, frontLedRedPin=40,
+    frontLedGreenPin=39, frontLedBluePin=41, frontLedInverted=False, frontLedOrder='GRB',
     frontLedVolumeEnabled=False, frontLedStartPixel=1, frontLedReverse=False,
-    hasLastFmApiKey=True, hasSavedLastFmApiKey=False)
+    frontLedLogoCount=0, frontLedLogoMode='sync', frontLedLogoColor='#dca84f', frontLedLogoBrightness=128,
+    frontLedLogoStandbyMode='sync', frontLedLogoStandbyColor='#dca84f', frontLedLogoStandbyBrightness=13)
 CONFIG['eqPresets']='[]'
 IR_ACTIONS = ['prev','next','toggle','volUp','volDown','mute','power','up','down','left','right','ok','list','back'] + ['digit'+str(i) for i in range(10)] + ['star','hash'] + ['station'+str(i) for i in range(1,6)]
 def ir_key(action): return 'ir'+action[0].upper()+action[1:]
@@ -63,7 +64,7 @@ CONFIG.update({ir_key(action):'0' for action in IR_ACTIONS})
 IR_BANKS = {profile:{ir_key(action):'0' for action in IR_ACTIONS} for profile in ('rcnec21','car21','nav17','custom')}
 HARDWARE = dict(schemaVersion=1, transientPlayerControls=True, encoderCount=1, graphicEqBands=10,
     touchControls=False, touch=dict(twoFingerGestures=True), encoder1=dict(available=True, hasButton=True), encoder2=dict(available=False, hasButton=False),
-    frontRgbLed=dict(available=False, runtimeConfig=True, volumeCue=True, type='none', count=1, dataPin=48, redPin=40, greenPin=39, bluePin=38, inverted=False, order='GRB', maxCount=64, pins=[1,2,4,13,21,38,39,40,41,42,47,48], ready=True, error=''), ir=dict(available=True))
+    frontRgbLed=dict(available=False, runtimeConfig=True, volumeCue=True, logoLight=True, logoCount=0, separateLogoPin=True, logoDataPin=-1, type='none', count=1, dataPin=-1, redPin=40, greenPin=39, bluePin=41, inverted=False, order='GRB', maxCount=64, pins=[1,2,39,40,41,42,47], ready=True, error=''), ir=dict(available=True))
 STATIONS = [dict(id=i+1, name=name, url='https://stream.example/'+str(i), logo=logo) for i,(name,logo) in enumerate([
     ('Danubius','https://danubiusradio.hu/assets/img/front/danubius_radio_album_cover_v2.png'),
     ('BDPST ROCK Rádió (Hi-Fi / Lossless / FLAC)','https://www.bdpstrock.hu/assets/img/front/favicon.ico'),
@@ -207,7 +208,7 @@ class Handler(BaseHTTPRequestHandler):
                         original=CONFIG[key]
                         CONFIG[key]=(value=='1') if isinstance(original,bool) else int(value) if isinstance(original,int) else value
                 if CONFIG['frontLedType']=='neopixel':
-                    CONFIG['frontLedStartPixel']=min(CONFIG['frontLedStartPixel'],CONFIG['frontLedCount'])
+                    CONFIG['frontLedStartPixel']=min(CONFIG['frontLedStartPixel'], CONFIG['frontLedCount'] - CONFIG['frontLedLogoCount'])
                 IR_BANKS[previous] = {ir_key(action):CONFIG[ir_key(action)] for action in IR_ACTIONS}
                 if CONFIG['irRemoteProfile'] != previous:
                     CONFIG.update(IR_BANKS[CONFIG['irRemoteProfile']]); CONFIG['irActionLearning']=''
@@ -215,8 +216,6 @@ class Handler(BaseHTTPRequestHandler):
                     codes=json.loads(data['irRemoteCodeMap'])
                     CONFIG.update({ir_key(action):codes.get(action,'0') for action in IR_ACTIONS})
                     IR_BANKS[CONFIG['irRemoteProfile']]={ir_key(action):CONFIG[ir_key(action)] for action in IR_ACTIONS}
-                if data.get('lastFmApiKey'): CONFIG.update(hasLastFmApiKey=True,hasSavedLastFmApiKey=True)
-                if data.get('clearLastFmApiKey')=='1': CONFIG.update(hasLastFmApiKey=True,hasSavedLastFmApiKey=False)
                 CONFIG['configurationRevision']+=1
                 return self.reply(CONFIG)
             if path=='/__preview/learn':

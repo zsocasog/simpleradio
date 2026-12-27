@@ -45,10 +45,6 @@ static LedRgb configThemeRgb(const AppConfig& config) {
   return themeRgb(config.themeAccent);
 }
 
-static uint8_t scaleChannel(uint8_t value, uint8_t brightness) {
-  return static_cast<uint16_t>(value) * brightness / 255;
-}
-
 StatusLed& StatusLed::instance() {
   static StatusLed led;
   return led;
@@ -62,12 +58,14 @@ void StatusLed::begin() {
 }
 
 void StatusLed::disableBoardLed() {
-#if DISABLE_BOARD_RGB_LED && BOARD_RGB_LED_PIN >= 0
-  if (FrontLedPolicy::primaryPin(BOARD_RGB_LED_PIN)) return;
-  rgbLedWrite(BOARD_RGB_LED_PIN, 0, 0, 0);
-  pinMode(BOARD_RGB_LED_PIN, OUTPUT);
-  digitalWrite(BOARD_RGB_LED_PIN, LOW);
-#endif
+  for (int pin : {BOARD_RGB_LED_PIN, BOARD_RGB_LED_ALT_PIN}) {
+    if (!FrontLedPolicy::boardLedPin(pin) || FrontLedPolicy::primaryPin(pin)) continue;
+    rgbLedWrite(pin, 0, 0, 0);
+    // Release the temporary RMT channel before setting up the external LEDs.
+    rmtDeinit(pin);
+    pinMode(pin, OUTPUT);
+    digitalWrite(pin, LOW);
+  }
 }
 
 void StatusLed::fail(const char* reason) {
@@ -103,16 +101,27 @@ void StatusLed::configureFrontLed() {
     }
     configured = true; return;
   }
-  const size_t bytes = symbols(activeHardware.count) * sizeof(rmt_data_t);
+  const bool separate = activeHardware.separateLogo();
+  const unsigned ringSymbols = symbols(separate ? activeHardware.ringCount() : activeHardware.count);
+  const unsigned totalSymbols = ringSymbols + (separate ? symbols(activeHardware.logoCount) : 0);
   // RMT's interrupt encoder must never read PSRAM while the flash cache is off.
   // Allocate once at boot, before audio starts; no LED task or per-frame heap.
-  pixelSymbols = static_cast<rmt_data_t*>(heap_caps_calloc(1, bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-  if (!pixelSymbols) { fail("memory"); return; }
-  pinMode(activeHardware.dataPin, OUTPUT); digitalWrite(activeHardware.dataPin, LOW);
-  if (!rmtInit(activeHardware.dataPin, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_1, 10000000)) {
-    free(pixelSymbols); pixelSymbols = nullptr; fail("rmt-unavailable"); return;
+  ringOutput.buffer = static_cast<rmt_data_t*>(heap_caps_calloc(totalSymbols, sizeof(rmt_data_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  if (!ringOutput.buffer) { fail("memory"); return; }
+  auto start = [](int pin) {
+    pinMode(pin, OUTPUT);
+    digitalWrite(pin, LOW);
+    if (!rmtInit(pin, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_1, 10000000)) return false;
+    rmtSetEOT(pin, LOW);
+    return true;
+  };
+  const bool ringReady = start(activeHardware.dataPin);
+  if (!ringReady || (separate && !start(activeHardware.logoDataPin))) {
+    if (ringReady) rmtDeinit(activeHardware.dataPin);
+    free(ringOutput.buffer); ringOutput.buffer = nullptr;
+    fail(ringReady ? "logo-rmt-unavailable" : "rmt-unavailable"); return;
   }
-  rmtSetEOT(activeHardware.dataPin, LOW);
+  if (separate) logoOutput.buffer = ringOutput.buffer + ringSymbols;
   configured = true;
 }
 
@@ -133,90 +142,108 @@ void StatusLed::prepareFrame() {
   requestedFrame.weight = (requestedFrame.color[0] | requestedFrame.color[1] | requestedFrame.color[2]) ? volumeCue.weight(millis()) : 0;
   requestedFrame.startPixel = config.frontLedStartPixel;
   requestedFrame.reverse = config.frontLedReverse;
-  dirty = !sentOnce || !FrontLedPolicy::sameFrame(requestedFrame, sentFrame);
 }
 
 void StatusLed::flush() {
   using namespace FrontLedPolicy;
   if (!configured) return;
-  if (activeHardware.type == Type::NeoPixel && transfer.inFlight) {
-    const bool completed = rmtTransmitCompleted(activeHardware.dataPin);
-    if (transfer.stalled(completed, micros())) { fail("rmt-timeout"); return; }
-    if (!transfer.ready(completed)) return; // The encoder still owns pixelSymbols.
-    transfer.inFlight = false;
+  if (!activeHardware.separateLogo()) {
+    flushOutput(ringOutput, activeHardware.dataPin, activeHardware.count, requestedFrame);
+    return;
   }
-  if (!dirty) return;
+  // Independent outputs keep separate transfer state. Changing the volume
+  // doesn't even send a new frame to the logo.
+  Frame ring = requestedFrame;
+  ring.logoCount = 0;
+  Frame logo;
+  logo.color = requestedFrame.logoColor;
+  flushOutput(ringOutput, activeHardware.dataPin, activeHardware.ringCount(), ring);
+  if (configured) flushOutput(logoOutput, activeHardware.logoDataPin, activeHardware.logoCount, logo);
+}
+
+void StatusLed::flushOutput(Output& output, int pin, int count, const FrontLedPolicy::Frame& frame) {
+  using namespace FrontLedPolicy;
+  if (output.transfer.inFlight) {
+    const bool completed = rmtTransmitCompleted(pin);
+    if (output.transfer.stalled(completed, micros())) { fail("rmt-timeout"); return; }
+    if (!output.transfer.ready(completed)) return; // The encoder still owns this output's buffer.
+    output.transfer.inFlight = false;
+  }
+  if (output.sentOnce && sameFrame(frame, output.sentFrame)) return;
   if (activeHardware.type == Type::Pwm) {
-    const auto color = pixel(requestedFrame, 0, 1);
+    const auto color = pixel(frame, 0, 1);
     writePwmPin(activeHardware.redPin, color[0]); writePwmPin(activeHardware.greenPin, color[1]); writePwmPin(activeHardware.bluePin, color[2]);
   } else {
     unsigned index = 0;
-    for (int position = 0; position < activeHardware.count; ++position) {
-      const auto rgb = pixel(requestedFrame, position, activeHardware.count);
+    for (int position = 0; position < count; ++position) {
+      const auto rgb = pixel(frame, position, count);
       const auto colors = ordered(activeHardware.order, rgb[0], rgb[1], rgb[2]);
       for (uint8_t color : colors) for (int bit = 7; bit >= 0; --bit) {
         const bool one = color & (1U << bit);
-        auto& symbol = pixelSymbols[index++];
+        auto& symbol = output.buffer[index++];
         symbol.level0 = 1; symbol.duration0 = highTicks(one);
         symbol.level1 = 0; symbol.duration1 = lowTicks(one);
       }
     }
-    auto& latch = pixelSymbols[index++];
+    auto& latch = output.buffer[index++];
     latch.level0 = 0; latch.duration0 = 3000; latch.level1 = 0; latch.duration1 = 1;
-    if (!rmtWriteAsync(activeHardware.dataPin, pixelSymbols, index)) {
-      if (++failures >= 3) fail("rmt-write");
+    if (!rmtWriteAsync(pin, output.buffer, index)) {
+      if (++output.failures >= 3) fail("rmt-write");
       return;
     }
-    transfer.started(micros());
+    output.transfer.started(micros());
   }
-  failures = 0; sentOnce = true; dirty = false;
-  sentFrame = requestedFrame;
+  output.failures = 0; output.sentOnce = true;
+  output.sentFrame = frame;
 }
 
 void StatusLed::applyConfig() {
   if (!configured) return;
 
   AppConfig& config = AppConfig::instance();
-  LedRgb rgb = config.frontLedUseTheme ? configThemeRgb(config) : parseHexColor(config.frontLedColor);
+  const LedRgb theme = configThemeRgb(config);
+  const LedRgb rgb = config.frontLedUseTheme ? theme : parseHexColor(config.frontLedColor);
   uint8_t brightness = 0;
   if (config.frontLedEnabled) {
     brightness = displayOff ? 0 : (displayStandby ? config.frontLedStandbyBrightness : config.frontLedBrightness);
   }
 
-  writeFrontLed(
-    scaleChannel(rgb.r, brightness),
-    scaleChannel(rgb.g, brightness),
-    scaleChannel(rgb.b, brightness)
-  );
+  using FrontLedPolicy::scaled;
+  const FrontLedPolicy::Color base{scaled(rgb.r, brightness), scaled(rgb.g, brightness), scaled(rgb.b, brightness)};
+  // Use only boot-time geometry until the new RMT buffer is allocated on restart.
+  requestedFrame.logoCount = activeHardware.type == FrontLedPolicy::Type::NeoPixel ? activeHardware.logoCount : 0;
+  if (requestedFrame.logoCount) {
+    // Both the standby clock and a sleeping LCD use the standby light setting.
+    const auto& light = (displayStandby || displayOff) ? config.frontLedLogoStandby : config.frontLedLogo;
+    const LedRgb custom = parseHexColor(light.color);
+    requestedFrame.logoColor = FrontLedPolicy::logoLight(config.frontLedEnabled, light.mode, base,
+      {theme.r, theme.g, theme.b}, {custom.r, custom.g, custom.b}, light.brightness);
+  }
+  writeFrontLed(base[0], base[1], base[2]);
 
-  lastEnabled = config.frontLedEnabled;
-  lastUseTheme = config.frontLedUseTheme;
-  lastBrightness = config.frontLedBrightness;
-  lastStandbyBrightness = config.frontLedStandbyBrightness;
-  lastTheme = config.themeAccent;
-  lastThemeCustomColor = config.themeCustomColor;
-  lastColor = config.frontLedColor;
+  lastConfigRevision = config.revision();
 }
 
-void StatusLed::setDisplayBacklight(uint8_t brightness, bool standby, bool screenOff) {
-  if (displayBrightness == brightness &&
-      displayStandby == standby &&
-      displayOff == screenOff) {
-    return;
-  }
-
-  displayBrightness = brightness;
-  displayStandby = standby;
-  displayOff = screenOff;
-  applyConfig();
+void StatusLed::setDisplayBacklight(uint8_t, bool standby, bool screenOff) {
+  // The LCD task only publishes its mode. Keep both zones and the RMT frame
+  // on the main loop, including when standby changes during a volume fade.
+  requestedDisplay.store(screenOff ? DisplayMode::Off : standby ? DisplayMode::Standby : DisplayMode::Active,
+                         std::memory_order_relaxed);
 }
 
 void StatusLed::loop() {
   if (!configured) return;
+  const DisplayMode mode = requestedDisplay.load(std::memory_order_relaxed);
+  if (displayStandby != (mode == DisplayMode::Standby) || displayOff != (mode == DisplayMode::Off)) {
+    displayStandby = mode == DisplayMode::Standby;
+    displayOff = mode == DisplayMode::Off;
+    applyConfig();
+  }
   const uint32_t now = millis();
   if (uint32_t(now - lastVolumeCheckMs) >= 20) {
     lastVolumeCheckMs = now;
     const auto& config = AppConfig::instance();
+    if (config.revision() != lastConfigRevision) applyConfig();
     uint8_t volume = 0;
     if (config.frontLedVolumeEnabled && config.frontLedEnabled && !displayOff) {
       if (PlayerState::instance().tryVolume(volume)) volumeCue.observe(volume, true, now);
@@ -227,17 +254,4 @@ void StatusLed::loop() {
     prepareFrame();
   }
   flush();
-  if (!configured || millis() - lastCheckMs < 250) return;
-  lastCheckMs = millis();
-
-  AppConfig& config = AppConfig::instance();
-  if (config.frontLedEnabled != lastEnabled ||
-      config.frontLedUseTheme != lastUseTheme ||
-      config.frontLedBrightness != lastBrightness ||
-      config.frontLedStandbyBrightness != lastStandbyBrightness ||
-      config.themeAccent != lastTheme ||
-      config.themeCustomColor != lastThemeCustomColor ||
-      config.frontLedColor != lastColor) {
-    applyConfig();
-  }
 }

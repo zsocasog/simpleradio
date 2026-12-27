@@ -19,7 +19,7 @@ function body(source, marker) {
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 
 test('busy or allocation failure preserves real playback and HTTP status until a control can be read', () => {
-  const c = vm.createContext({ playing: true, streamUrl: 'first', station: 'station A', volume: 13,
+  const c = vm.createContext({ playing: true, streamUrl: 'first', station: 'station A', volume: 13, restoreVolume:30,
     eqLow: -2, eqMid: 0, eqHigh: 3, graphicEq:{enabled:true,gains:[1,0,0,0,0,0,0,0,0,-1]}, balance: -15, streamConnectionState: 'connected', streamConnectFailures: 0,
     busy: false, oom: false, allocations: 0 });
   c.take = ticks => { assert.equal(ticks, 0); return { ok: () => !c.busy }; };
@@ -76,16 +76,16 @@ test('a busy status endpoint preserves its response shape after the first valid 
 });
 
 test('deferred encoder turns use the latest volume and preserve both end stops and mute order', () => {
-  const c = vm.createContext({ constrain: clamp, busy: true, volume: 13, volumeFromPlayerSwipe:false, saves: 0 });
+  const c = vm.createContext({ constrain: clamp, busy: true, volume: 13, restoreVolume:30, volumeFromTouch:false, saves: 0 });
   c.take = wait => { if (!wait) assert.equal(wait, 0); return { ok: () => !c.busy }; };
   c.markPlayerStateDirty = () => { c.saves++; };
   vm.runInContext('function add(step)' + body(header, 'void add(int step)'), c);
   vm.runInContext('function apply(value)' + body(header, 'int apply(int value)'), c);
   const adjust = body(state, 'bool PlayerState::applyLocalVolume(')
-    .replace('PlayerStateLock lock(muteRestore ? pdMS_TO_TICKS(1000) : 0);', 'const lock = take(muteRestore ? 1000 : 0);')
+    .replace('PlayerStateLock lock(mute ? pdMS_TO_TICKS(1000) : 0);', 'const lock = take(mute ? 1000 : 0);')
     .replace('int next', 'let next').replace('turns.apply(volume)', 'apply(volume)')
-    .replaceAll('*muteRestore', 'muteRestore.value').replace(/\bchanged\b/g, 'result.changed');
-  vm.runInContext('function commit(result, muteRestore, playerSwipe = false)' + adjust, c);
+    .replace(/\bchanged\b/g, 'result.changed');
+  vm.runInContext('function commit(result, mute = false, fromTouch = false)' + adjust, c);
   const clear = () => Object.assign(c, { offset: 0, minimum: 0, maximum: 100 });
   for (const sequence of [[6,-10], [-12,6], [90,40,-80,200,-3], [-30,20,-100,200,-100,17]]) {
     clear(); sequence.forEach(step => c.add(step));
@@ -97,16 +97,16 @@ test('deferred encoder turns use the latest volume and preserve both end stops a
   const result = {};
   assert.equal(c.commit(result), false); assert.equal(c.saves, 0); assert.equal(c.volume, 13);
   c.volume = 99; c.busy = false;  // A newer web control is the real starting value.
-  const mute = { value: -1 };
-  assert.equal(c.commit(result, mute), true); assert.equal(mute.value, 90); assert.equal(c.volume, 0);
+  const mute = true;
+  assert.equal(c.commit(result, mute), true); assert.equal(c.restoreVolume, 90); assert.equal(c.volume, 0);
   clear(); assert.equal(c.commit(result, mute), true); assert.equal(c.volume, 90);
   assert.equal(c.saves, 2);
   clear(); c.add(4); c.commit(result, null, true);
-  assert.equal(c.volume,94); assert.equal(c.volumeFromPlayerSwipe,true);
-  clear(); c.add(-2); c.commit(result); assert.equal(c.volume,92); assert.equal(c.volumeFromPlayerSwipe,false);
-  clear(); c.commit(result,mute,true); assert.equal(c.volume,0); assert.equal(c.volumeFromPlayerSwipe,true);
-  c.commit(result,mute,true); assert.equal(c.volume,92); assert.equal(c.volumeFromPlayerSwipe,true);
-  c.commit(result,mute,false); assert.equal(c.volume,0); assert.equal(c.volumeFromPlayerSwipe,false);
+  assert.equal(c.volume,94); assert.equal(c.volumeFromTouch,true);
+  clear(); c.add(-2); c.commit(result); assert.equal(c.volume,92); assert.equal(c.volumeFromTouch,false);
+  clear(); c.commit(result,mute,true); assert.equal(c.volume,0); assert.equal(c.volumeFromTouch,true);
+  c.commit(result,mute,true); assert.equal(c.volume,92); assert.equal(c.volumeFromTouch,true);
+  c.commit(result,mute,false); assert.equal(c.volume,0); assert.equal(c.volumeFromTouch,false);
   const flush = body(read('src/input/input_controller.cpp'), 'static void flushVolumeTurns(');
   assert.ok(flush.indexOf('applyLocalVolume(') < flush.indexOf('pendingVolumeTurns = {};'));
 });

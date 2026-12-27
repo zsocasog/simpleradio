@@ -12,7 +12,7 @@ struct DisplayModel {
   StreamConnectionState streamConnectionState = StreamConnectionState::Idle;
   uint8_t streamConnectFailures = 0;
   uint8_t volume = 0;
-  bool volumeFromPlayerSwipe = false;
+  bool volumeFromTouch = false;
   int stationId = -1;
 
   String station;
@@ -39,7 +39,7 @@ struct DisplayModel {
            streamConnectionState == o.streamConnectionState &&
            streamConnectFailures == o.streamConnectFailures &&
            volume == o.volume &&
-           volumeFromPlayerSwipe == o.volumeFromPlayerSwipe &&
+           volumeFromTouch == o.volumeFromTouch &&
            stationId == o.stationId &&
            station == o.station &&
            artist == o.artist &&

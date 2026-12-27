@@ -96,10 +96,11 @@
 // ---------------------------------------------------------------------------
 // Built-in board RGB LED
 // ---------------------------------------------------------------------------
-// Many ESP32-S3 boards use GPIO48 for the built-in WS2812 LED.
-// Keep this enabled if you want the firmware to force it off at boot.
+// ESP32-S3-DevKitC-1 uses 48 on the original board, 38 on v1.1.
+// Reserve and clear both on this build. Set the unused pin to -1 on a known board.
 #define DISABLE_BOARD_RGB_LED  true
 #define BOARD_RGB_LED_PIN      48
+#define BOARD_RGB_LED_ALT_PIN  38
 
 // ---------------------------------------------------------------------------
 // Optional front-panel RGB LED for encoder illumination
@@ -115,7 +116,7 @@
 // PWM RGB LED pins. Only used with RGB_LED_PWM.
 #define FRONT_RGB_R_PIN 40
 #define FRONT_RGB_G_PIN 39
-#define FRONT_RGB_B_PIN 38
+#define FRONT_RGB_B_PIN 41
 #define FRONT_RGB_INVERTED 0
 // WS2812-style LED pin. Only used with RGB_LED_NEOPIXEL.
 #define FRONT_RGB_DATA_PIN -1

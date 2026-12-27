@@ -68,6 +68,54 @@ constexpr bool radioIntro(string_view note) {
   return label == "powerintro" || label == "powerintroval";
 }
 
+// Hungarian stations append the localized film name after the recording.
+// Only an explicit, final broadcaster label is disposable. Earlier groups
+// (including credits and versions) stay part of the title being matched.
+constexpr string_view withoutBroadcastFilmNote(string_view text) {
+  if (text.empty() || text.size() > MAX_BYTES || (text.back() != ')' && text.back() != ']')) return text;
+  const size_t at = text.find_last_of("([");
+  if (at == string_view::npos || !at || !ArtworkTrackParts::space(text[at - 1]) ||
+      !balanced(text) || ArtworkTrackParts::closingGroup(text, at) != text.size() - 1) return text;
+  const auto note = ArtworkTitleMatch::trim(text.substr(at + 1, text.size() - at - 2));
+  for (string_view suffix : {" c. filmbol", " c. filmből", " című filmből", " cimu filmbol"}) {
+    if (note.size() <= suffix.size() ||
+        !ArtworkTrackParts::equalAt(note, note.size() - suffix.size(), suffix)) continue;
+    const auto name = ArtworkTitleMatch::trim(note.substr(0, note.size() - suffix.size()));
+    if (name.empty()) return text;
+    char lower[MAX_BYTES] = {};
+    for (size_t i = 0; i < name.size(); ++i) lower[i] = ArtworkTrackParts::lower(name[i]);
+    const string_view film(lower, name.size());
+    if (ArtworkTitleMatch::protectedSubtitle(film)) return text;
+    for (const char* marker : {"feat", "featuring", "ft", "with"})
+      if (ArtworkTitleMatch::hasWord(film, marker)) return text;
+    const auto main = ArtworkTitleMatch::trim(text.substr(0, at));
+    return main.empty() ? text : main;
+  }
+  return text;
+}
+
+// For long movie-song titles the store can fill its first page with covers.
+// Use a single distinctive word for discovery only, never for acceptance.
+constexpr string_view filmSearchWord(string_view title) {
+  if (title.size() > MAX_BYTES) return {};
+  const auto parts = ArtworkTrackParts::parse(title);
+  if (!parts.valid) return {};
+  const auto main = ArtworkTitleMatch::splitSubtitle(parts.main).main;
+  string_view longest;
+  size_t count = 0;
+  for (size_t i = 0; i < main.size();) {
+    const size_t start = i;
+    while (i < main.size() && (static_cast<unsigned char>(main[i]) >= 128 ||
+           ArtworkTitleMatch::wordChar(ArtworkTrackParts::lower(main[i])))) ++i;
+    if (i > start) {
+      ++count;
+      if (i - start > longest.size()) longest = main.substr(start, i - start);
+    }
+    if (i < main.size()) ++i;
+  }
+  return count >= 4 && longest.size() >= 5 ? longest : string_view{};
+}
+
 constexpr void erase(Text& out, size_t first, size_t after) {
   for (size_t i = after; i < out.length; ++i) out.bytes[first + i - after] = out.bytes[i];
   out.length -= after - first;

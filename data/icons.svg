@@ -131,9 +131,6 @@
 <symbol id="brand-github" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
 <path d="M9 19c-4.3 1.4 -4.3 -2.5 -6 -3m12 5v-3.5c0 -1 .1 -1.4 -.5 -2c2.8 -.3 5.5 -1.4 5.5 -6a4.6 4.6 0 0 0 -1.3 -3.2a4.2 4.2 0 0 0 -.1 -3.2s-1.1 -.3 -3.5 1.3a12.3 12.3 0 0 0 -6.2 0c-2.4 -1.6 -3.5 -1.3 -3.5 -1.3a4.2 4.2 0 0 0 -.1 3.2a4.6 4.6 0 0 0 -1.3 3.2c0 4.6 2.7 5.7 5.5 6c-.6 .6 -.6 1.2 -.5 2v3.5" />
 </symbol>
-<symbol id="brand-lastfm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-<path d="M20 8c-.83 -1 -1.388 -1 -2 -1c-.612 0 -2 .271 -2 2s1.384 2.233 3 3c1.616 .767 2.125 1.812 2 3s-1 2 -3 2s-3 -1 -3.5 -2s-1.585 -4.78 -2.497 -6a5 5 0 1 0 -1 7" />
-</symbol>
 <symbol id="bulb" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
 <path d="M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7" />
   <path d="M9 16a5 5 0 1 1 6 0a3.5 3.5 0 0 0 -1 3a2 2 0 0 1 -4 0a3.5 3.5 0 0 0 -1 -3" />
@@ -247,5 +244,14 @@
 </symbol>
 <symbol id="photo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
   <rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8" cy="9" r="1.5"/><path d="m5 18 5-5 3 3 3-4 4 5"/>
+</symbol>
+<!-- SimpleRadio front panel, 07-spektrum-maszk.svg -->
+<symbol id="radio-wave" viewBox="0.87 1.55 11.26 6.9" fill="currentColor" stroke="none">
+  <rect rx=".63" x=".87" y="3.7925" width="1.26" height="2.415"/>
+  <rect rx=".63" x="2.87" y="2.8265" width="1.26" height="4.347"/>
+  <rect rx=".63" x="4.87" y="3.137" width="1.26" height="3.726"/>
+  <rect rx=".63" x="6.87" y="1.55" width="1.26" height="6.9"/>
+  <rect rx=".63" x="8.87" y="2.654" width="1.26" height="4.692"/>
+  <rect rx=".63" x="10.87" y="3.5855" width="1.26" height="2.829"/>
 </symbol>
 </svg>

@@ -40,7 +40,7 @@ A webes **Kezelőszervek** oldalon a rádió felszereltségétől függően az *
 
 A fogaskerékkel a témaszínt, az inverz kijelzőt és a beállított előlapi LED-et is eléred. A **Fényerő** csúszkái húzás közben előnézetet adnak és elengedéskor mentenek. A kijelzőn legalább 5% választható. **Időzített** módban a nappali és éjszakai szint külön állítható. A váltás időpontjait vagy a napkelte és napnyugta szerinti ütemezést a webfelületen adhatod meg.
 
-**Hangerő egy mozdulattal.** Húzd az ujjad felfelé a borítón vagy a számadatokon a hangosításhoz, lefelé a halkításhoz. A VU vagy a spektrum saját oszlopai jelzik a hangerőt. A cím és az előadó helyén rövid időre a **Hangerő** felirat, alatta a hangszóróikon és a százalékos érték látszik. A százalékra koppintva megnyílik a részletes hangerőnézet. Kikapcsolt alsó sávnál a borító vagy a logó a megszokott átmenettel helyet ad a hangerőnek, majd visszanő. Más alsó nézetek és a rögzített ikonsáv a beállítás után szintén visszatérnek.
+**Hangerő a lejátszón.** Húzd felfelé vagy lefelé az ujjad a borítón vagy a számadatokon, vagy koppints az ikonsáv hangszórójára. A borító a helyén marad, a cím és az előadó helyén megjelenik a százalék és a három gomb. A VU vagy a spektrum oszlopai jelzik a hangerőt, a fénycsillanás követi a változást. Kikapcsolt alsó sávnál a borító vagy a logó átmenetileg kisebb lesz.
 
 **Kétujjas gesztusok.** A lejátszón tedd le mindkét ujjad közel egyszerre, egymástól kis távolságra. Ha az ikonsáv látszik, a gombok fölött kezdd a mozdulatot.
 
@@ -52,7 +52,9 @@ A fogaskerékkel a témaszínt, az inverz kijelzőt és a beállított előlapi 
 
 Az `/api/hardware` oldalon a `touch.pairedFrames` a két érintési pontot tartalmazó mintákat számolja. A `touch.lastPair` az utolsó kétujjas mozdulat eredményét vagy az elutasítás okát mutatja. Ha a suhintás elején a második ujjad is a kijelzőre ér, a két ujj együttes mozgása már az alsó nézetet válthatja. A megkezdett hangerőállítást a második ujj letétele megszakítja.
 
-A hangszóróikon külön megnyitja a részletes hangerőnézetet. A **− / +** egy lépést állít, a sávot vízszintesen húzhatod, a kis hangszóróval pedig némíthatsz vagy visszakapcsolhatod a hangot. Az enkóder vagy az IR hangerőkijelzésére koppintva is átveheted a vezérlést. Az állomáslistát függőleges húzással lapozhatod, a sorra koppintva indul az adó. Készenlétben az első érintés ébreszt.
+A **− / +** gombokra koppintva egy lépést állíthatsz, nyomva tartva folyamatosan változik a hangerő. A hangerősávot vízszintesen is húzhatod. A középső hangszóróval némíthatsz, újabb koppintással visszaáll a halványan jelzett hangerő. Az utolsó állítás után az eredeti nézet automatikusan visszatér. Ez az enkóder, a távirányító és a web használatakor 2 másodperc, érintésnél 3, az ikonsávról megnyitva 5 másodperc. A borítóra koppintva előbb is bezárhatod. Készenlétben az első érintés ébreszt.
+
+Az **Állomások** nézet közepén a kijelölt adó látszik, felette és alatta a szomszédai. A kis spektrum jelzi, melyik szól. Húzd felfelé a listát a következő adóhoz, lefelé az előzőhöz. Bármelyik sorra koppintva elindíthatod az adót. A lejátszóhoz a vissza nyíllal térhetsz vissza, vagy várj 20 másodpercet.
 
 Az LCD ötlapos útmutatója az alsó sávban mutatja az egy- és kétujjas mozdulatokat. Amíg nyitva van, a sávon a nyilakkal vagy oldalra húzva lapozhatsz. Az **×** bezárja a súgót, a webes **Kezelőszervek → Érintés** menüből pedig újra megnyithatod.
 
@@ -62,9 +64,11 @@ Az állomás sorában válaszd a **⋯ → Logó cseréje** vagy a **Szerkeszté
 
 Válassz a nyolc gyári hangzás közül, vagy a **Mentés másként** gombbal ments el legfeljebb tíz saját hangzást a rádión. A ceruzával felülírhatod vagy törölheted a mentést. Az eredeti háromsávos EQ külön megőrzi a beállításait. A korábbi MQTT `eq` parancs erre a módra vált. A csatornákat és a hangerőgörbét a **Hangkimenet**, az indítást és az újracsatlakozást a **Lejátszás** fülön találod.
 
-**Megjelenés.** A **Lejátszó** fülön a borító, az alsó sáv és a színek, a **Fényerő** alatt a kijelző fényereje és ütemezése, a **Készenlét** alatt az inaktív kijelző és az óra állítható. Az **Állomásnév** alsó sávban a hosszú nevek lassan oda-vissza gördülnek, a két végén 1,4 másodperces szünettel.
+**Megjelenés.** A **Lejátszó** fülön a borító, az alsó sáv és a színek, a **Fényerő** alatt a kijelző fényereje és ütemezése, a **Készenlét** alatt az inaktív kijelző és az óra állítható. Az **Elrendezési előnézet** a spektrumot és mindhárom VU-stílust közös mintaritmussal mutatja be, leállított rádiónál is. Az **Állomásnév** alsó sávban a hosszú nevek lassan oda-vissza gördülnek, a két végén 1,4 másodperces szünettel.
 
 A **LED** fülön állíthatod az előlapi fény színét, fényerejét és a hangerőjelzést. Ha még nincs beállított LED, a **LED típusa és bekötése** rész nyitva vár. A bekötés módosítását külön kell menteni, és újraindítás után lép életbe.
+
+A WS2812-es világításnál külön add meg a **Forgatógomb** és a **Logó és felirat** LED-jeinek számát. A logó adatjele jöhet a gyűrű DOUT kimenetéről vagy külön GPIO-ról. Ha csak a gyűrűt használod, a logóhoz adj meg 0-t. A logó alapból a gyűrű színét és fényerejét követi, hangerőállításkor is egyenletesen világít. Készenlétre saját színt és fényerőt választhatsz, akár kikapcsolt kijelző mellett is.
 
 A webfelületen indított LittleFS-frissítés megőrzi a beállításokat, az állomáslistát és a mentett állomáslogókat.
 
@@ -87,7 +91,7 @@ A webes képek működés közben készültek a rádióról. A galériában a fi
 | LCD-lejátszó képpel | LCD-állomásválasztó |
 | --- | --- |
 | ![LCD-lejátszó képpel](.screenshots/lcd/player2.jpg) | ![LCD-állomásválasztó](.screenshots/lcd/station_picker.jpg) |
-| Hangerő | Állomáskezelő |
+| Korábbi hangerőnézet | Állomáskezelő |
 | ![LCD-hangerőnézet](.screenshots/lcd/volume.jpg) | ![Webes állomáskezelő](.screenshots/live-stations.jpg) |
 
 </details>

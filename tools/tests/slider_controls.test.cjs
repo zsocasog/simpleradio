@@ -42,7 +42,7 @@ function harness({live=true,hold=false}={}){
   setTimeout:(fn,delay)=>{const id=nextTimer++;timers.set(id,{fn,at:clock+delay});return id;},
   clearTimeout:id=>timers.delete(id),clearInterval(){},
   setConfigSaveState:state=>statuses.push(state),
-  updateLastFmDeleteButton(){},updateIrPanel(){},syncEncoderControls(){},syncDisplayFooterMode(){},
+  updateIrPanel(){},syncEncoderControls(){},syncDisplayFooterMode(){},
   syncDisplayIdleMode(){},syncFrontLedControls(){},syncThemeAccent(){},syncVolumeCurve(){},
   applyThemeAccent(){},normalizeThemeAccent:v=>v||'green',
   updatePlayButtons(){},renderStations(){},syncStationPlayButtons(){},updateCover(){},streamConnectionMessage:()=>''});
@@ -57,11 +57,13 @@ function harness({live=true,hold=false}={}){
   'let configSaveDeferred=false,sliderRevision=0,playerPreviewTimer=null,playerPreviewPending={},sliderEditAnnounced=false;',
   'const sliderGestures=new Map(),sliderDirty=new Map();',fields,
   'let currentConfig={},configLoaded=false,irPollTimer,selectedIrAction="",playing=false,currentStationId=-1;',
-  'let hardwareCapabilities={transientPlayerControls:'+live+',encoder2:{available:false}};',
+  'let hardwareCapabilities={transientPlayerControls:'+live+',encoder2:{available:false},frontRgbLed:{logoLight:true}};',
   'const $=id=>document.getElementById(id);',functions,'initSliderControls();'
  ].join('\n'),context);
  const defaults={brightness:128,dayBrightness:255,nightBrightness:16,displayIdleBrightness:16,touchDoubleTapMs:240,
   encoderSensitivity:8,irSensitivity:40,frontLedBrightness:128,frontLedStandbyBrightness:13,
+  frontLedLogoMode:'sync',frontLedLogoBrightness:128,frontLedLogoColor:'#dca84f',
+  frontLedLogoStandbyMode:'sync',frontLedLogoStandbyBrightness:13,frontLedLogoStandbyColor:'#dca84f',
   themeCustomColor:'#a9f7bf',frontLedColor:'#a9f7bf',themeAccent:'custom'};
  context.applyConfigToUI(defaults);context.updateUI({volume:50,eqLow:0,eqMid:0,eqHigh:0,balance:0,stationId:-1,playing:true});
  function fire(id,type,event={}){
@@ -80,9 +82,19 @@ function harness({live=true,hold=false}={}){
 }
 const finalValue=s=>s.type==='color'?'#123456':s.min==='-12'?3:s.id==='soundBalance'?45:s.id==='encoderSensitivity'?5:s.id==='irSensitivity'?55:s.id==='touchDoubleTapMs'?330:75;
 test('every range and native color control uses shared release handlers without input autosave',()=>{
- assert.equal(sliders.length,16);assert.equal(sliders.filter(s=>s.type==='range').length,14);
+ assert.equal(sliders.length,20);assert.equal(sliders.filter(s=>s.type==='range').length,16);
  for(const s of sliders){assert.doesNotMatch(s.oninput,/queueConfigSave|saveConfigNow/);assert.equal(s.onchange,undefined);assert.equal(s.onblur,undefined);}
  assert.match(app,/initSliderControls\(\);/);
+});
+test('logo fields require compatible firmware and never submit a wiring draft',()=>{
+ const h=harness();
+ h.nodes.get('frontLedLogoCount').value=3;
+ const data=h.context.collectConfig();
+ assert.equal(data.frontLedLogoMode,'sync');
+ assert.equal(data.frontLedLogoStandbyBrightness,'13');
+ assert.equal('frontLedLogoCount' in data,false);
+ h.run('hardwareCapabilities.frontRgbLed.logoLight=false');
+ assert.equal(Object.keys(h.context.collectConfig()).some(key=>key.startsWith('frontLedLogo')),false);
 });
 test('touch timing shows the live gap and never sends it to firmware missing the field',()=>{
  const h=harness();

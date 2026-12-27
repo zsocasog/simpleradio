@@ -31,6 +31,7 @@ static_assert(boundedParseInput() && immutableBulkRead() && cancelledBeforeFirst
 static_assert(SIMPLE_RADIO_SPECTRUM_DIAGNOSTICS == 0);
 static_assert(RadioDiagnostics::ALBUM_ART_DETAILS);
 static_assert(RadioDiagnostics::basicAlbumArtEvent("image ready: %s"));
+static_assert(RadioDiagnostics::basicAlbumArtEvent("image decode failed: %s %ux%u, %u bytes"));
 static_assert(RadioDiagnostics::basicAlbumArtEvent("search cancelled: track changed"));
 static_assert(!RadioDiagnostics::basicAlbumArtEvent("MusicBrainz exact match: %s"));
 static_assert(!RadioDiagnostics::basicAlbumArtEvent("timing RAM-decode: %lums"));

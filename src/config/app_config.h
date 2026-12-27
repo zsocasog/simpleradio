@@ -42,7 +42,6 @@ public:
   void applyTimeZone() const;
 
   String toJson() const;
-  String effectiveLastFmApiKey() const;
   bool applyJson(const JsonDocument& doc);
   static bool normalizeIrRemoteLayout(const String& source, String& normalized);
   static bool validateIrRemoteCodeMap(const String& source);
@@ -59,7 +58,6 @@ public:
   bool touchGuideSeen = false;
   uint16_t touchDoubleTapMs = 240;
   String displayArtworkMode = "album";
-  String lastFmApiKey;
   String displayVuStyle = "bars";
   String themeAccent = "amber";
   String themeCustomColor = "#a9f7bf";
@@ -142,6 +140,14 @@ public:
   String frontLedColor = "#a9f7bf";
   String frontLedType = FrontLedPolicy::name(FrontLedPolicy::defaultHardware().type);
   uint8_t frontLedCount = 1;
+  uint8_t frontLedLogoCount = 0;
+  int frontLedLogoDataPin = -1;
+  struct LogoLight {
+    uint8_t brightness;
+    FrontLedPolicy::LogoMode mode = FrontLedPolicy::LogoMode::Sync;
+    String color = "#dca84f";
+  };
+  LogoLight frontLedLogo{128}, frontLedLogoStandby{13};
   int frontLedDataPin = FrontLedPolicy::defaultHardware().dataPin;
   int frontLedRedPin = FRONT_RGB_R_PIN, frontLedGreenPin = FRONT_RGB_G_PIN, frontLedBluePin = FRONT_RGB_B_PIN;
   bool frontLedInverted = FRONT_RGB_INVERTED;
@@ -154,6 +160,7 @@ public:
 private:
   const I18n::Pack* pendingLanguage = nullptr;
   AppConfig() = default;
+  void writeLogoSettings(JsonDocument& doc) const;
   bool readFrontLedHardware(const JsonDocument& doc, FrontLedPolicy::Hardware& hardware) const;
   bool validFrontLedVolume(const JsonDocument& doc) const;
   IrRemotePolicy::Banks irRemoteCodes{};

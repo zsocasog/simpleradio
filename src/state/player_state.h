@@ -46,12 +46,12 @@ struct PlayerStatus {
   bool playing = false;
   StreamConnectionState streamConnectionState = StreamConnectionState::Idle;
   uint8_t streamConnectFailures = 0;
-  uint8_t volume = 50;
+  uint8_t volume = 50, restoreVolume = 30;
   String station;
 };
 
 struct PlayerStateSnapshot : PlayerStatus {
-  bool volumeFromPlayerSwipe = false;
+  bool volumeFromTouch = false;
   int stationId = -1;
   int8_t eqLow = 0;
   int8_t eqMid = 0;
@@ -103,8 +103,8 @@ public:
   PlayerStateSnapshot snapshot() const;
   bool tryReadStatus(PlayerStatus& lastKnown) const;
   void refreshPlaybackControls(PlaybackControls& lastKnown) const;
-  bool tryVolume(uint8_t& value) const;
-  bool applyLocalVolume(const VolumeAdjustment& turns, bool& changed, int* muteRestore = nullptr, bool playerSwipe = false);
+  bool tryVolume(uint8_t& value, uint8_t* restore = nullptr) const;
+  bool applyLocalVolume(const VolumeAdjustment& turns, bool& changed, bool mute = false, bool fromTouch = false);
   uint32_t revision() const;
   String toJson() const;
   bool applyCommand(const JsonDocument& cmd);
@@ -128,7 +128,8 @@ public:
 
 private:
   PlayerState() = default;
-  bool volumeFromPlayerSwipe = false;
+  uint8_t restoreVolume = 30;
+  bool volumeFromTouch = false;
 };
 
 extern volatile bool playerStateDirty;

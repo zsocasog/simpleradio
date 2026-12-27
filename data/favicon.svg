@@ -1,18 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox=".5 -1 12 12">
   <style>
-    :root { color: var(--icon-light, #a76512); }
-    @media (prefers-color-scheme: dark) { :root { color: var(--icon-dark, #f5ce74); } }
+    :root { color: var(--icon-light, #19201b); }
+    @media (prefers-color-scheme: dark) { :root { color: var(--icon-dark, #eff7f0); } }
   </style>
-  <defs>
-    <mask id="speaker">
-      <rect x="1" y="10" width="30" height="20" rx="5" fill="white"/>
-      <g fill="black">
-        <rect x="7" y="17" width="3.5" height="6" rx="1.75"/>
-        <rect x="14" y="14" width="4" height="12" rx="2"/>
-        <rect x="21.5" y="16" width="3.5" height="8" rx="1.75"/>
-      </g>
-    </mask>
-  </defs>
-  <path d="M7 11 24 3" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
-  <rect width="32" height="32" fill="currentColor" mask="url(#speaker)"/>
+  <!-- Standalone copy of icons.svg#radio-wave for browser tabs. -->
+  <g fill="currentColor">
+    <rect rx=".63" x=".87" y="3.7925" width="1.26" height="2.415"/>
+    <rect rx=".63" x="2.87" y="2.8265" width="1.26" height="4.347"/>
+    <rect rx=".63" x="4.87" y="3.137" width="1.26" height="3.726"/>
+    <rect rx=".63" x="6.87" y="1.55" width="1.26" height="6.9"/>
+    <rect rx=".63" x="8.87" y="2.654" width="1.26" height="4.692"/>
+    <rect rx=".63" x="10.87" y="3.5855" width="1.26" height="2.829"/>
+  </g>
 </svg>

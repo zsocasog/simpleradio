@@ -4,8 +4,8 @@ const fs=require('node:fs'),path=require('node:path');
 const source=fs.readFileSync(path.resolve(__dirname,'../../../src/artwork/artwork_credit_policy.h'),'utf8');
 const titles=require('./artwork_title_policy.cjs');
 function body(marker){const start=source.indexOf('{',source.indexOf(marker));let depth=0;for(let i=start;i<source.length;i++){if(source[i]==='{')depth++;if(source[i]==='}'&&!--depth)return source.slice(start,i+1);}throw Error(marker);}
-const Reason=Object.fromEntries(['Match','Bounds','Primary','Guest','ExtraPrimary','ShortNameEvidence'].map(x=>[x,x]));
-const verdict=(reason,shortened)=>({reason,shortened,matched:()=>reason===Reason.Match});
+const Reason=Object.fromEntries(['Match','Bounds','Primary','Guest','ExtraPrimary','ShortNameEvidence','DifferentLead'].map(x=>[x,x]));
+const verdict=(reason,shortened,swapped=false)=>({reason,shortened,swapped,matched:()=>reason===Reason.Match});
 function syntax(code){return code
  .replace(/ArtworkTitleMatch::/g,'titles.').replace(/Reason::/g,'Reason.')
  .replace(/string_view::npos/g,'-1').replace(/string_view\("([^"]*)"\)/g,'"$1"')
@@ -22,6 +22,15 @@ const makeCredits=()=>{const state={names:[],size:0,valid:true};state.add=name=>
 const splitCode=syntax(body('constexpr Credits split(')).replace('Credits result;','const result=makeCredits();');
 const split=new Function('makeCredits','MAX_CREDIT_BYTES','text',splitCode).bind(null,makeCredits,384);
 const shortenedName=new Function('titles','left','right',syntax(body('constexpr bool shortenedName('))).bind(null,titles);
+const slashSpelling=new Function('creditLetter','slashSpelling','a','b',
+  syntax(body('constexpr bool slashSpelling('))).bind(null,c=>c>='a'&&c<='z',(...args)=>slashSpelling(...args));
+const slashGuest=new Function('MAX_CREDITS','slashSpelling','fm','fg','wm','wg',
+  syntax(body('constexpr bool slashGuest(')).replace('let used[MAX_CREDITS] = {};','const used=Array(MAX_CREDITS).fill(false);')).bind(null,12,slashSpelling);
 const compareCode=syntax(body('constexpr Verdict compare(')).replace('let usedMain[MAX_CREDITS] = {};','const usedMain=Array(MAX_CREDITS).fill(false);').replace(/\(let name, let mainOnly\)/g,'(name,mainOnly)');
-const compare=new Function('Reason','verdict','MAX_CREDITS','shortenedName','foundMain','foundGuests','wantedMain','wantedGuests','sameName',compareCode).bind(null,Reason,verdict,12,shortenedName);
-module.exports={split,shortenedName,compare,label:reason=>new Function('Reason','reason',syntax(body('constexpr const char* label(')))(Reason,reason)};
+const swappedLeads=new Function('foundMain','foundGuests','wantedMain','wantedGuests',
+  syntax(body('constexpr bool swappedLeads(')).replace('const Credits& list, let name','list, name'));
+const compare=new Function('Reason','verdict','MAX_CREDITS','shortenedName','swappedLeads','foundMain','foundGuests','wantedMain','wantedGuests','sameName',compareCode).bind(null,Reason,verdict,12,shortenedName,swappedLeads);
+const creditLetter=new Function('c',body('constexpr bool creditLetter('));
+const compactPlusMatch=new Function('MAX_CREDIT_BYTES','creditLetter','left','right',
+  syntax(body('constexpr bool compactPlusMatch('))).bind(null,384,creditLetter);
+module.exports={split,shortenedName,compare,compactPlusMatch,slashGuest,label:reason=>new Function('Reason','reason',syntax(body('constexpr const char* label(')))(Reason,reason)};

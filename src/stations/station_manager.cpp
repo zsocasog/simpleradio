@@ -411,6 +411,16 @@ bool StationManager::reorderStations(const String& orderCsv) {
   return saveFile();
 }
 
+// ArduinoJson arrays are linked. Map a stable station ID to its position in one pass.
+static int stationIndexById(JsonArrayConst stations, int id) {
+  int index = 0;
+  for (JsonObjectConst station : stations) {
+    if (station["id"].as<int>() == id) return index;
+    ++index;
+  }
+  return -1;
+}
+
 bool StationManager::stationIdRelative(int currentId, int offset, int& outId) const {
   StationLock lock;
   if (!lock.ok()) return false;
@@ -418,15 +428,8 @@ bool StationManager::stationIdRelative(int currentId, int offset, int& outId) co
   JsonArrayConst stations = _doc["stations"];
   if (stations.isNull() || stations.size() == 0) return false;
 
-  int currentIndex = 0;
-  for (size_t i = 0; i < stations.size(); ++i) {
-    if (stations[i]["id"].as<int>() == currentId) {
-      currentIndex = static_cast<int>(i);
-      break;
-    }
-  }
-
-  int nextIndex = currentIndex + offset;
+  const int currentIndex = stationIndexById(stations, currentId);
+  int nextIndex = (currentIndex < 0 ? 0 : currentIndex) + offset;
   while (nextIndex < 0) nextIndex += stations.size();
   nextIndex = nextIndex % stations.size();
 
@@ -467,11 +470,7 @@ int StationManager::indexOfStation(int id) const {
   JsonArrayConst stations = _doc["stations"];
   if (stations.isNull()) return -1;
 
-  for (size_t i = 0; i < stations.size(); ++i) {
-    if (stations[i]["id"].as<int>() == id) return static_cast<int>(i);
-  }
-
-  return -1;
+  return stationIndexById(stations, id);
 }
 
 size_t StationManager::count() const {

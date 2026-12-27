@@ -8,6 +8,10 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 
 class ArtworkCreditPolicyTests(unittest.TestCase):
+    def test_provider_backoff_and_retry_headers(self):
+        self.compile_fixture('album_search_policy.cpp')
+        self.compile_fixture('artwork_http_policy.cpp')
+
     def test_cpp_title_punctuation_and_version_guards(self):
         self.compile_fixture('artwork_title_match.cpp')
 
@@ -16,6 +20,9 @@ class ArtworkCreditPolicyTests(unittest.TestCase):
 
     def test_cpp_credit_evidence_and_bounds(self):
         self.compile_fixture('artwork_credit_policy.cpp')
+
+    def test_cpp_shared_and_subtitled_singles(self):
+        self.compile_fixture('artwork_shared_single.cpp')
 
     def compile_fixture(self, filename):
         compiler = shutil.which('xtensa-esp32s3-elf-g++')

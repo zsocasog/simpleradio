@@ -66,6 +66,26 @@ constexpr bool primaryColors() {
 }
 static_assert(primaryColors());
 
+constexpr bool neighbourColors() {
+  const uint16_t src[] = {
+    0xf800,0xf800,0x07e0,0x07e0, 0xf800,0xf800,0x07e0,0x07e0,
+    0x001f,0x001f,0xffff,0x0000, 0x001f,0x001f,0x0000,0xffff};
+  uint16_t row[2] = {};
+  PickerLogoMath::neighbourRow<4,2>(src, 0, row);
+  if (row[0] != 0xf800 || row[1] != 0x07e0) return false;
+  PickerLogoMath::neighbourRow<4,2>(src, 1, row);
+  return row[0] == 0x001f && row[1] == 0x7bef;
+}
+static_assert(neighbourColors());
+
+template<int Source, int Target> constexpr bool neighbourBounds() {
+  uint16_t src[Source * Source] = {}, row[Target] = {};
+  src[Source * Source - 1] = 0xffff;
+  PickerLogoMath::neighbourRow<Source,Target>(src, Target - 1, row);
+  return row[Target - 1] == 0x39e7;
+}
+static_assert(neighbourBounds<76,44>() && neighbourBounds<51,29>());
+
 constexpr bool nonDivisibleGeometry(int source, int target) {
   size_t position = 0;
   auto read = [&](uint8_t* out, size_t bytes) constexpr {

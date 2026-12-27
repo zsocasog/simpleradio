@@ -41,9 +41,18 @@ constexpr uint8_t jpeg[] = {0xFF,0xD8, 0xFF,0xC0, 0,11, 8, 0,250, 1,44, 1, 1,0x1
 static_assert(inspect(jpeg, sizeof(jpeg)).format == Format::Jpeg);
 static_assert(inspect(jpeg, sizeof(jpeg)).width == 300);
 static_assert(inspect(jpeg, sizeof(jpeg)).height == 250);
+static_assert(!inspect(jpeg, sizeof(jpeg)).progressiveJpeg());
 constexpr uint8_t jpegApp[] = {0xFF,0xD8, 0xFF,0xE0, 0,4, 1,2, 0xFF,0xFF,0xC2, 0,11, 8, 0,250, 0,250, 1, 1,0x11,0};
 static_assert(inspect(jpegApp, sizeof(jpegApp)).format == Format::Jpeg);
 static_assert(inspect(jpegApp, sizeof(jpegApp)).width == 250);
+static_assert(inspect(jpegApp, sizeof(jpegApp)).progressiveJpeg());
+// A 250x250 SOF2 as in the Super Hits download, with an APP segment and three components.
+constexpr uint8_t superHits[] = {0xff,0xd8, 0xff,0xe0,0,4,0,0, 0xff,0xc2,0,17,8,0,250,0,250,3,1,0x22,0,2,0x11,1,3,0x11,1};
+static_assert(inspect(superHits, sizeof(superHits)).progressiveJpeg());
+static_assert(!inspect(superHits, sizeof(superHits)-1).progressiveJpeg());
+constexpr uint8_t embeddedMarker[] = {0xff,0xd8, 0xff,0xe1,0,4,0xff,0xc2, 0xff,0xc0,0,11,8,0,250,0,250,1,1,0x11,0};
+static_assert(inspect(embeddedMarker, sizeof(embeddedMarker)).valid());
+static_assert(!inspect(embeddedMarker, sizeof(embeddedMarker)).progressiveJpeg());
 constexpr uint8_t truncated[] = {0xFF,0xD8, 0xFF,0xC0, 0,11, 8, 0,250};
 static_assert(!inspect(truncated, sizeof(truncated)).valid());
 constexpr uint8_t badLength[] = {0xFF,0xD8, 0xFF,0xE0, 0,1};
@@ -59,6 +68,7 @@ constexpr uint8_t png[] = {0x89,'P','N','G',13,10,26,10, 0,0,0,13,'I','H','D','R
 static_assert(inspect(png, sizeof(png)).format == Format::Png);
 static_assert(inspect(png, sizeof(png)).width == 250);
 static_assert(inspect(png, sizeof(png)).height == 300);
+static_assert(!inspect(png, sizeof(png)).progressiveJpeg());
 static_assert(!inspect(png, 24).valid());
 static_assert(!dimensions(Format::Png, 0, 250).valid());
 static_assert(!dimensions(Format::Jpeg, 250, 0).valid());

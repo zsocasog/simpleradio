@@ -99,7 +99,7 @@ function setValue(id, value) {
 
 function sliderIsProtected(id) {
   if (id === "themeCustomColorText" || id === "themeAccent") id = "themeCustomColor";
-  if (id === "frontLedColorText") id = "frontLedColor";
+  if (id.startsWith("frontLed") && id.endsWith("ColorText")) id = id.slice(0, -4);
   return sliderGestures.has(id) || sliderDirty.has(id);
 }
 
@@ -348,7 +348,6 @@ function configSaveButtons() {
 function setConfigSaveState(state) {
   clearTimeout(configSaveStatusTimer);
   configSaveButtons().forEach(button => setButtonFeedback(button, state));
-  updateLastFmDeleteButton();
   window.SRUI?.saveState(state);
 
   if (state === "success" || state === "error") {
@@ -2014,16 +2013,16 @@ function syncThemeCustomColorFromText() {
   if (normalizeThemeAccent($("themeAccent")?.value || "green") === "custom") applyThemeAccent("custom");
 }
 
-function syncFrontLedColorFromPicker() {
-  const color = normalizeHexColor($("frontLedColor")?.value, "#a9f7bf");
-  setValue("frontLedColorText", color);
+function syncFrontLedColorFromPicker(id = "frontLedColor") {
+  const color = normalizeHexColor($(id)?.value, "#a9f7bf");
+  setValue(id + "Text", color);
 }
 
-function syncFrontLedColorFromText() {
-  const color = validHexColor($("frontLedColorText")?.value);
+function syncFrontLedColorFromText(id = "frontLedColor") {
+  const color = validHexColor($(id + "Text")?.value);
   if (!color) return;
-  setValue("frontLedColor", color);
-  setValue("frontLedColorText", color);
+  setValue(id, color);
+  setValue(id + "Text", color);
 }
 
 function syncFrontLedColorText() {
@@ -2056,6 +2055,7 @@ function syncFrontLedControls() {
   ["frontLedStartPixel", "frontLedReverse"].forEach(name => {
     const node = $(name); if (node) node.disabled = !enabled || !volume?.checked;
   });
+  window.SRLedSettings?.logoControls?.();
 }
 
 function syncIrHardwareControls() {
@@ -2185,11 +2185,16 @@ function collectConfig() {
     frontLedStartPixel: $("frontLedStartPixel").value || "1",
     frontLedReverse: $("frontLedReverse").value || "0"
   });
+  if (hardwareCapabilities.frontRgbLed?.logoLight && currentConfig.frontLedLogoMode) {
+    for (const prefix of ["frontLedLogo", "frontLedLogoStandby"]) {
+      data[prefix + "Mode"] = $(prefix + "Mode").value;
+      data[prefix + "Brightness"] = $(prefix + "Brightness").value;
+      data[prefix + "Color"] = normalizeHexColor($(prefix + "Color").value);
+    }
+  }
   if (typeof currentConfig.monoOutput === "boolean") data.monoOutput = $("monoOutput").checked ? "1" : "0";
   if (typeof currentConfig.touchDoubleTapMs === "number" && $("touchDoubleTapMs")) data.touchDoubleTapMs = $("touchDoubleTapMs").value;
   if (typeof currentConfig.solarBrightness === "boolean") data.solarBrightness = $("solarBrightness").checked ? "1" : "0";
-  const lastFmApiKey = $("lastFmApiKey").value.trim();
-  if (lastFmApiKey) data.lastFmApiKey = lastFmApiKey;
   irActions.forEach(item => {
     data[irKey(item.action)] = String(currentConfig[irKey(item.action)] || "0");
   });
@@ -2226,7 +2231,6 @@ async function postConfig(action = {}) {
     const submittedConfig = { ...changes, ...deferredConfigAction };
     deferredConfigAction = {};
     const submittedSliderRevisions = new Map([...sliderDirty].map(([id, dirty]) => [id, dirty.revision]));
-    if (submittedConfig.clearLastFmApiKey === "1") delete submittedConfig.lastFmApiKey;
     const response = await fetch("/api/config/save", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -2236,25 +2240,10 @@ async function postConfig(action = {}) {
     const savedConfig = await response.json();
     acknowledgeConfigSliders(savedConfig, submittedConfig, submittedSliderRevisions);
     applyConfigToUI(savedConfig);
-    const keyStatus = $("lastFmApiKeyStatus");
-    if (submittedConfig.lastFmApiKey) {
-      setText("lastFmApiKeyStatus", t("key.saved", "A Last.fm API-kulcs sikeresen elmentve."));
-      keyStatus?.classList.add("is-saved");
-      keyStatus?.classList.remove("is-error");
-    } else if (submittedConfig.clearLastFmApiKey === "1") {
-      setText("lastFmApiKeyStatus", savedConfig.hasLastFmApiKey
-        ? t("key.deletedOverride", "A weben mentett kulcs törölve. Az előre megadott firmware-kulcs aktív.")
-        : t("key.deleted", "A mentett Last.fm API-kulcs törölve."));
-      keyStatus?.classList.toggle("is-saved", !!savedConfig.hasLastFmApiKey);
-      keyStatus?.classList.remove("is-error");
-    }
     savedOk = true;
     return true;
   } catch (err) {
     console.warn("Config save failed", err);
-    setText("lastFmApiKeyStatus", t("key.saveFailed", "A mentés nem sikerült. Ellenőrizd a kapcsolatot, majd próbáld újra."));
-    $("lastFmApiKeyStatus")?.classList.add("is-error");
-    $("lastFmApiKeyStatus")?.classList.remove("is-saved");
     return false;
   } finally {
     configSaving = false;
@@ -2280,26 +2269,6 @@ function queueConfigSave() {
 function saveConfigNow() {
   clearTimeout(configSaveTimer);
   postConfig();
-}
-
-function updateLastFmDeleteButton() {
-  const button = $("deleteLastFmApiKey");
-  if (!button) return;
-  button.disabled = configSaving || !currentConfig.hasSavedLastFmApiKey;
-  button.setAttribute("aria-busy", configSaving ? "true" : "false");
-}
-
-function deleteSavedLastFmKey() {
-  if (configSaving || !currentConfig.hasSavedLastFmApiKey) return;
-  clearTimeout(configSaveTimer);
-  return postConfig({ clearLastFmApiKey: "1" });
-}
-
-function setLastFmKeyPending() {
-  const status = $("lastFmApiKeyStatus");
-  if (!status) return;
-  setText("lastFmApiKeyStatus", t("key.unsaved", "A kulcs még nincs elmentve — kattints az API-kulcs mentése gombra."));
-  status.classList.remove("is-saved", "is-error");
 }
 
 function syncEqLabels(low, mid, high) {
@@ -2397,17 +2366,6 @@ function applyConfigToUI(config) {
   setConfigValue("displayClockStyle", config.displayClockStyle || "digital");
   setConfigValue("displayFooterMode", config.displayFooterMode || "spectrum");
   setConfigValue("displayArtworkMode", config.displayArtworkMode || "album");
-  setConfigValue("lastFmApiKey", "");
-  $("lastFmApiKey").placeholder = config.hasSavedLastFmApiKey
-    ? t("key.savedPlaceholder", "Van mentett kulcs — üresen hagyva megmarad")
-    : config.hasLastFmApiKey ? t("key.firmwarePlaceholder", "Előre megadott kulcs aktív — új kulcs beillesztése") : t("key.placeholder", "API-kulcs beillesztése");
-  setText("lastFmApiKeyStatus", config.hasSavedLastFmApiKey
-    ? t("key.savedHidden", "API-kulcs elmentve. A mező biztonsági okból nem jeleníti meg.")
-    : config.hasLastFmApiKey ? t("key.firmwareActive", "A firmware-ben előre megadott API-kulcs aktív.")
-      : t("key.absent", "A kulcs nincs megadva."));
-  updateLastFmDeleteButton();
-  $("lastFmApiKeyStatus")?.classList.toggle("is-saved", !!config.hasLastFmApiKey);
-  $("lastFmApiKeyStatus")?.classList.remove("is-error");
   setConfigValue("displayVuStyle", config.displayVuStyle || "bars");
   const themeColor = normalizeHexColor(config.themeCustomColor || "#a9f7bf");
   setConfigValue("themeCustomColor", themeColor);
@@ -2475,6 +2433,16 @@ function applyConfigToUI(config) {
   const ledColor = normalizeHexColor(config.frontLedColor || "#a9f7bf");
   setConfigValue("frontLedColor", ledColor);
   setConfigValue("frontLedColorText", ledColor);
+  if (config.frontLedLogoMode) {
+    for (const prefix of ["frontLedLogo", "frontLedLogoStandby"]) {
+      setConfigValue(prefix + "Mode", config[prefix + "Mode"]);
+      setConfigValue(prefix + "Brightness", config[prefix + "Brightness"]);
+      setPercentLabel(prefix + "Brightness");
+      const color = normalizeHexColor(config[prefix + "Color"], "#dca84f");
+      setConfigValue(prefix + "Color", color);
+      setConfigValue(prefix + "ColorText", color);
+    }
+  }
   syncFrontLedControls();
   // The initial WebSocket state can precede /api/config. A settings reply
   // does not cause another player event, even when a cover is already ready.

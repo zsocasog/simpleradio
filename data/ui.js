@@ -11,7 +11,7 @@
   const scriptSource = document.currentScript?.getAttribute("src") || "";
   const assetQuery = scriptSource.includes("?") ? "?" + scriptSource.split("?")[1].split("#")[0] : "";
   const signatureShape = [92,142,204,126,232,166,108,190,248,154,212,116,132,226,172,104,198,244,150,214,122,184,236,138];
-  U.icon = name => '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="' + esc("icons.svg" + assetQuery + "#" + name) + '"></use></svg>';
+  U.icon = (name, viewBox = "0 0 24 24") => '<svg class="ui-icon" viewBox="' + esc(viewBox) + '" aria-hidden="true" focusable="false"><use href="' + esc("icons.svg" + assetQuery + "#" + name) + '"></use></svg>';
   const disclosureLabel = (node, label) => { node.innerHTML = U.icon("chevron-right") + '<span>' + esc(label) + '</span>'; };
   const button = (label, iconName, action, className = "quiet-button") => {
     const n = make("button", className); n.type = "button"; n.setAttribute("aria-label", label); n.title = label;
@@ -583,17 +583,16 @@
       const row = make("div", "integration-row");
       row.dataset.integration = kind;
       const name = make("strong", "service-name");
-      name.innerHTML = U.icon(kind === "mqtt" ? "broadcast" : "brand-lastfm") + '<span>' + esc(title) + '</span>';
+      name.innerHTML = U.icon("broadcast") + '<span>' + esc(title) + '</span>';
       row.appendChild(name);
       const statusText = make("span", "muted"); statusText.id = infoId;
-      const settings = serviceButton(kind, tr(kind === "lastfm" ? "ui.modify" : "ui.settings", kind === "lastfm" ? "Módosítás" : "Beállítások"));
+      const settings = serviceButton(kind, tr("ui.settings", "Beállítások"));
       row.append(statusText, settings); return row;
     };
     const shortcuts = make("div", "system-service-shortcuts");
     shortcuts.setAttribute("role", "group");
     shortcuts.setAttribute("aria-label", tr("ui.services", "Kapcsolatok és szolgáltatások"));
-    shortcuts.append(serviceButton("mqtt", tr("ui.mqttSettings", "MQTT beállításai")),
-      serviceButton("lastfm", tr("ui.lastfmSettings", "Last.fm API-kulcs")));
+    shortcuts.append(serviceButton("mqtt", tr("ui.mqttSettings", "MQTT beállításai")));
     sections.overview.appendChild(shortcuts);
     const overviewTools = make("div", "overview-tools");
     const github = about.querySelector(".status-about-link")?.cloneNode(true);
@@ -615,9 +614,9 @@
     startup.appendChild(retry.querySelector(".settings-fields")); retry.remove();
     id("soundView").querySelector(".settings-column:last-child").append(startup);
     U.connectionDialog = dialog("connectionDialog", "");
-    const lastfm = root.querySelector(".lastfm-settings-panel"), mqtt = id("mqttSettingsForm");
-    U.connectionPanels = { mqtt, lastfm };
-    U.connectionDialog.querySelector(".dialog-body").append(mqtt, lastfm);
+    const mqtt = id("mqttSettingsForm");
+    U.connectionPanels = { mqtt };
+    U.connectionDialog.querySelector(".dialog-body").append(mqtt);
     const connectionStatus = make("p", "connection-save-status"); connectionStatus.id = "connectionSaveStatus";
     connectionStatus.setAttribute("role", "status"); connectionStatus.setAttribute("aria-live", "polite");
     U.connectionDialog.querySelector(".dialog-body").appendChild(connectionStatus);
@@ -626,13 +625,9 @@
     mqttSave.type = "submit"; mqttSave.onclick = null;
     mqtt.onsubmit = e => { e.preventDefault(); U.saveConnection("mqtt"); };
     const mqttActions = make("div", "button-row"); mqttActions.append(mqttSave, mqttCancel); mqtt.appendChild(mqttActions);
-    U.connectionSave = { mqtt: mqttSave, lastfm: lastfm.querySelector("[data-config-save]") };
-    U.connectionSave.lastfm.onclick = () => U.saveConnection("lastfm");
-    const keyHelp = lastfm.querySelector("ol"); if (keyHelp) { const d = make("details", "disclosure"); d.append(make("summary", "", tr("ui.keyHelp", "Hogyan készíthetek API-kulcsot?")), keyHelp); lastfm.appendChild(d); }
+    U.connectionSave = { mqtt: mqttSave };
     U.mqttFields = ["mqttEnabled", "mqttHost", "mqttPort", "mqttUser", "mqttPassword", "mqttRootTopic"];
     U.mqttFields.forEach(name => { id(name).onchange = null; id(name).addEventListener("input", captureConnectionDraft); id(name).addEventListener("change", captureConnectionDraft); });
-    id("lastFmApiKey").addEventListener("input", captureConnectionDraft);
-    id("lastFmApiKey").addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); U.saveConnection("lastfm"); } });
     U.connectionDialog.addEventListener("close", () => {
       U.connectionKind = ""; U.draft = {}; document.body.classList.remove("has-dialog");
       id("connectionSaveStatus").textContent = "";
@@ -640,16 +635,16 @@
     });
     const connections = sections.connections;
     connections.append(make("h2", "", tr("ui.services", "Kapcsolatok és szolgáltatások")));
-    connections.append(service("mqtt", "MQTT", "connectionMqtt"), service("lastfm", "Last.fm", "connectionLastfm"));
-    const hint = make("p", "muted", tr("ui.connectionsHelp", "A szolgáltatás beállításai a Módosítás gombbal nyithatók meg.")); connections.appendChild(hint);
+    connections.append(service("mqtt", "MQTT", "connectionMqtt"));
+    connections.append(make("h3", "", tr("ui.artworkSources", "Borítóforrások")),
+      make("p", "muted", tr("ui.artworkProviders", "MusicBrainz / Cover Art Archive · iTunes · Deezer · Wikipédia")));
     const ota = root.querySelector(".ota-panel"); sections.update.appendChild(ota);
     const oldSurface = root.querySelector(":scope > .settings-surface"); oldSurface?.remove();
     buildUpdater(ota); U.systemTab(U.localTab);
   }
   function captureConnectionDraft() {
     if (!U.connectionKind) return;
-    const names = U.connectionKind === "mqtt" ? U.mqttFields : ["lastFmApiKey"];
-    names.forEach(name => { const n = id(name); U.draft[name] = n.type === "checkbox" ? n.checked : n.value; });
+    U.mqttFields.forEach(name => { const n = id(name); U.draft[name] = n.type === "checkbox" ? n.checked : n.value; });
     U.syncConditional();
   }
   U.openConnection = async kind => {
@@ -657,16 +652,15 @@
     if (!configLoaded) return;
     showView("system"); U.connectionKind = kind;
     Object.entries(U.connectionPanels).forEach(([key, n]) => visible(n, key === kind));
-    id("connectionDialogTitle").textContent = kind === "mqtt" ? tr("ui.mqttSettings", "MQTT beállításai") : tr("ui.lastfmSettings", "Last.fm API-kulcs");
+    id("connectionDialogTitle").textContent = tr("ui.mqttSettings", "MQTT beállításai");
     captureConnectionDraft(); openDialog(U.connectionDialog);
-    setTimeout(() => id(kind === "mqtt" ? "mqttHost" : "lastFmApiKey")?.focus(), 0);
+    setTimeout(() => id("mqttHost")?.focus(), 0);
   };
   U.protectsConfig = name => U.ready && !!U.connectionKind && !U.committing && Object.prototype.hasOwnProperty.call(U.draft, name);
   U.configData = data => {
     if (U.committing !== "mqtt") {
       for (const name of U.mqttFields) data[name] = name === "mqttEnabled" ? (currentConfig[name] ? "1" : "0") : String(currentConfig[name] ?? (name === "mqttPort" ? 1883 : name === "mqttRootTopic" ? "simpleradio" : ""));
     }
-    if (U.committing !== "lastfm") delete data.lastFmApiKey;
     return data;
   };
   U.saveConnection = async kind => {
@@ -1130,10 +1124,10 @@
     preview.innerHTML = '<small id="layoutPreviewLabel">' + esc(tr("ui.preview", "Elrendezési előnézet")) + '</small>' +
       '<div id="layoutPreviewScreen" class="lcd-preview" role="img" aria-labelledby="layoutPreviewLabel layoutPreviewMode">' +
       '<div id="layoutPreviewArt" class="preview-art" aria-hidden="true"></div>' +
-      '<div id="layoutPreviewInfo" class="preview-info" data-user-content><strong id="layoutPreviewTitle" class="preview-title"></strong><span id="layoutPreviewArtist" class="preview-artist"></span></div>' +
+      '<div id="layoutPreviewInfo" class="preview-info" data-user-content><strong id="layoutPreviewTitle" class="preview-title"></strong><span id="layoutPreviewArtist" class="preview-artist"></span><span id="layoutPreviewGuest" class="preview-guest" hidden></span></div>' +
       '<svg id="layoutPreviewFooter" class="preview-footer" viewBox="0 242 480 78" aria-hidden="true"></svg></div>' +
       '<span id="layoutPreviewMode" class="visually-hidden"></span>';
-    // Reuse displayed artwork; the static preview needs no audio samples or artwork search.
+    // Reuse displayed artwork. The meter runs entirely in the browser.
     preview.setAttribute("data-user-content", "");
     id("displayView").addEventListener("input", () => U.updateLayoutPreview());
     id("displayView").addEventListener("change", () => U.updateLayoutPreview());
@@ -1164,7 +1158,57 @@
     }
     document.querySelectorAll("#displayView select,#displayView input[type=checkbox],#encoderAutoPlayStation,#streamRetryEnabled,#mqttEnabled").forEach(n => n.addEventListener("change", U.syncConditional));
   }
+  // Only explicit credits belong on the third line. Keep "with" in song
+  // titles and keep recording versions next to the title, as on the LCD.
+  function splitPlayerCredit(value) {
+    const marker = /(?:\s|[([]\s*)(?:featuring|feat\.?|ft\.?)\s+/i.exec(value);
+    if (!marker) return null;
+    const main = value.slice(0, marker.index).trim();
+    let rest = value.slice(marker.index + marker[0].length).trim(), tail = "";
+    if (!main || !rest) return null;
+    const open = marker[0][0];
+    if (open === "(" || open === "[") {
+      const end = rest.indexOf(open === "(" ? ")" : "]");
+      if (end < 0 || /[()[\]]/.test(rest.slice(0, end))) return null;
+      tail = rest.slice(end + 1).trim();
+      rest = rest.slice(0, end).trim();
+    }
+    const version = rest.search(/[([]|\s[-–—]\s(?=.*\b(?:remix|mix|edit|version|live|acoustic|demo|instrumental|karaoke|cover|tribute|extended|remaster(?:ed)?|sped|slowed|dub|mono|stereo|session|unplugged)\b)/i);
+    const name = version < 0 ? rest : rest.slice(0, version).trim();
+    if (!name) return null;
+    const suffix = version < 0 ? "" : rest.slice(version).trim();
+    return { main: [main, suffix, tail].filter(Boolean).join(" "), guest: "feat. " + name };
+  }
+
+  function playerCaption(title, artist) {
+    const song = splitPlayerCredit(title);
+    if (song) return { title: song.main, artist, guest: song.guest };
+    const byline = splitPlayerCredit(artist);
+    if (byline) return { title, artist: byline.main, guest: byline.guest };
+    return { title, artist, guest: "" };
+  }
+
+  // Measure only when the text or the available width changes. A long
+  // title can still grow vertically after one step down in type size.
+  let lastHeading, lastWidth;
+  function fitPlayerTitle() {
+    const heading = id("current-station");
+    const width = heading.clientWidth;
+    if (!width || (lastHeading === heading.textContent && lastWidth === width)) return;
+    lastHeading = heading.textContent;
+    lastWidth = width;
+    heading.style.removeProperty("font-size");
+    const computed = getComputedStyle(heading);
+    if (heading.scrollHeight > 2 * parseFloat(computed.lineHeight) + 1) {
+      heading.style.fontSize = Math.max(20, Math.round(parseFloat(computed.fontSize) * .84)) + "px";
+    }
+  }
+
   function buildPlayer() {
+    const wave = U.icon("radio-wave", "0 0 11.26 6.9");
+    document.querySelector(".brand-name").insertAdjacentHTML("afterbegin", wave);
+    document.querySelectorAll(".led-logo-sample").forEach(node => node.insertAdjacentHTML("afterbegin", wave));
+    document.querySelector(".app-footer a").insertAdjacentHTML("afterbegin", wave);
     const copy = document.querySelector(".now-copy");
     const controls = make("div", "player-controls");
     const transport = copy.querySelector(".transport"), rail = copy.querySelector(".volume-rail");
@@ -1238,8 +1282,12 @@
     const metadata = make("div", "player-metadata"), detail = make("div", "player-detail");
     const station = make("small", "player-station-name"); station.id = "playerStationName"; station.setAttribute("data-user-content", "");
     const artist = make("p", "player-artist"); artist.id = "playerArtist"; artist.setAttribute("data-user-content", "");
+    const guest = make("p", "player-guest"); guest.id = "playerGuest"; guest.setAttribute("data-user-content", ""); guest.hidden = true;
     const title = id("current-station"); title.setAttribute("data-user-content", "");
-    copy.prepend(metadata); metadata.append(station, title, detail); detail.append(artist, id("meta"));
+    copy.prepend(metadata); metadata.append(station, title, detail); detail.append(artist, guest, id("meta"));
+    if ("ResizeObserver" in window) new ResizeObserver(fitPlayerTitle).observe(metadata);
+    else window.addEventListener("resize", fitPlayerTitle);
+    document.fonts?.ready.then(() => { lastWidth = 0; fitPlayerTitle(); });
     const volume = document.querySelector(".volume-label");
     U.muteButton = button(tr("ui.mute", "Némítás"), "volume", () => U.toggleMute(), "mute-button");
     volume.replaceWith(U.muteButton);
@@ -1394,10 +1442,6 @@
     if (U.connectionKind && !U.committing) {
       Object.entries(U.draft).forEach(([name, value]) => { const n = id(name); if (n.type === "checkbox") n.checked = value; else n.value = value; });
     }
-    const source = config.hasSavedLastFmApiKey ? tr("ui.webKeyActive", "Weben mentett kulcs aktív") : config.hasLastFmApiKey ? tr("ui.firmwareKeyActive", "Firmware-kulcs aktív") : tr("ui.notConfigured", "Nincs megadva");
-    id("connectionLastfm").textContent = source;
-    visible(id("deleteLastFmApiKey"), !!config.hasSavedLastFmApiKey);
-    visible(id("lastFmKeyDeleteHelp"), !!config.hasSavedLastFmApiKey);
     (U.secondFields || []).forEach(([source, target]) => { if (document.activeElement !== id(target)) id(target).value = String(Number(id(source).value) / 1000); });
     const activeMappings = activeIrActions();
     const learned = activeMappings.filter(item => String(config[irKey(item.action)] || "0") !== "0").length;
@@ -1414,6 +1458,91 @@
     });
     U.syncConditional(); U.transport(); U.updateLayoutPreview();
   };
+  // Same 480x320 grid as display.cpp, shared with the volume preview.
+  const meterTop = 246, meterBaseline = 311, meterHeight = meterBaseline - meterTop;
+  const meterHalfHeight = Math.floor(meterHeight / 2), meterAxis = meterTop + meterHalfHeight;
+  function createPreviewMeter(footer) {
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    let inView = !window.IntersectionObserver, style = "", frame = null, lastDraw = -Infinity;
+    const heights = new Int16Array(signatureShape.length);
+    const bars = signatureShape.map((_, i) => {
+      const bar = document.createElementNS(footer.namespaceURI, "rect");
+      bar.setAttribute("x", 51 + i * 16);
+      bar.setAttribute("width", 9);
+      bar.setAttribute("rx", 3);
+      bar.setAttribute("fill", "currentColor");
+      return bar;
+    });
+
+    // One synthetic rhythm with a quick attack and a longer release. The
+    // spectrum responds by frequency, the VUs by left/right channel level.
+    function pulse(time) {
+      const phase = time % 1;
+      return phase < .14 ? phase / .14 : ((1 - phase) / .86) ** 2;
+    }
+    function draw(beat) {
+      const kick = pulse(beat), snare = pulse(beat / 2 + .5), hat = pulse(beat * 2);
+      const melody = 10 + 3.8 * Math.sin(beat * 1.24);
+      const level = .25 + .47 * kick + .16 * snare + .14 * hat;
+      const pan = .11 * Math.sin(beat * 2.7) + .05 * Math.sin(beat * 5.2);
+      const centered = style !== "bars", classic = style === "classic";
+      const axis = centered ? meterAxis : meterBaseline;
+      const half = bars.length / 2;
+      for (let i = 0; i < bars.length; ++i) {
+        let height;
+        if (style === "spectrum") {
+          const bass = Math.max(0, 1 - i / 8);
+          const mid = Math.max(0, 1 - Math.abs(i - melody) / 5);
+          const treble = Math.max(0, (i - 13) / 10);
+          const texture = .7 + .28 * Math.sin(i * 2.4 + beat * (3 + i * .19));
+          const energy = .18 + bass * (.36 + .6 * kick) + mid * (.35 + .5 * snare) + treble * (.12 + .56 * hat);
+          height = Math.round(meterHalfHeight * Math.min(1, energy * texture));
+        } else {
+          const left = i < half, distance = left ? half - 1 - i : i - half;
+          const channel = Math.min(1, level + (left ? pan : -pan));
+          const shape = signatureShape[classic && left ? distance : i];
+          height = Math.max(2, Math.round(channel * shape * (centered ? meterHalfHeight : meterHeight) / 255));
+          if (classic) {
+            // Same centre-out activation curve as classicVuActiveBars().
+            const signal = Math.max(0, (channel * 127 - 5) / 122);
+            if (distance >= Math.round((signal + Math.sqrt(signal)) * half / 2)) height = 0;
+          }
+        }
+        if (heights[i] === height) continue;
+        heights[i] = height;
+        bars[i].setAttribute("y", axis - height);
+        bars[i].setAttribute("height", centered && height ? height * 2 + 1 : height);
+      }
+    }
+    function tick(now) {
+      if (now - lastDraw >= 32) {
+        lastDraw = now;
+        draw(now / 550);
+      }
+      frame = requestAnimationFrame(tick);
+    }
+    function sync() {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+      if (!style) return;
+      if (reduced?.matches) draw(.14);
+      else if (inView && !document.hidden) frame = requestAnimationFrame(tick);
+    }
+    if (window.IntersectionObserver) {
+      new IntersectionObserver(([entry]) => { inView = entry.isIntersecting; sync(); }).observe(footer);
+    }
+    reduced?.addEventListener?.("change", sync);
+    document.addEventListener("visibilitychange", sync);
+    return nextStyle => {
+      if (style === nextStyle) return;
+      if (!style) footer.replaceChildren(...bars);
+      style = nextStyle;
+      heights.fill(-1);
+      if (style) draw(.14);
+      sync();
+    };
+  }
+  let setPreviewMeter;
   U.updateLayoutPreview = () => {
     if (!U.ready) return;
     const state = U.lastPlayer || {};
@@ -1423,10 +1552,11 @@
     const cover = id("webCoverArt");
     const title = id("current-station").textContent || state.station || "SimpleRadio";
     const artist = id("playerArtist").textContent || id("meta").textContent;
+    const guest = id("playerGuest").textContent || "";
     const volume = numberValue("volume", state.volume || 0);
     const label = [mode !== savedMode ? tr("display.footer.spectrum", "Spektrum") : id("displayFooterMode").selectedOptions[0]?.textContent,
       mode === "vu" ? id("displayVuStyle").selectedOptions[0]?.textContent : ""].filter(Boolean).join(" · ");
-    const key = JSON.stringify([mode, style, source, invert, cover.style.backgroundImage, title, artist, volume, label, mode === "controls" && state.playing]);
+    const key = JSON.stringify([mode, style, source, invert, cover.style.backgroundImage, title, artist, guest, volume, label, mode === "controls" && state.playing]);
     if (U.layoutPreviewKey === key) return;
     U.layoutPreviewKey = key;
     id("layoutPreviewScreen").classList.toggle("is-inverted", invert);
@@ -1437,12 +1567,15 @@
     id("layoutPreviewTitle").textContent = title;
     id("layoutPreviewArtist").textContent = artist;
     visible(id("layoutPreviewArtist"), !!artist);
+    id("layoutPreviewGuest").textContent = guest;
+    visible(id("layoutPreviewGuest"), !!guest);
+    id("layoutPreviewInfo").classList.toggle("has-guest", !!guest);
     id("layoutPreviewMode").textContent = label;
-    // Coordinates mirror display.cpp's 480x320 player and 24-column meter grid.
-    const meterTop = 246, meterBottom = 311;
-    const meterAxis = Math.floor((meterTop + meterBottom) / 2);
-    const meterHalfHeight = Math.floor((meterBottom - meterTop) / 2);
-    const meterBaseline = meterBottom, meterHeight = meterBaseline - meterTop;
+    const footer = id("layoutPreviewFooter");
+    const meter = mode === "spectrum" ? mode : mode === "vu" ? style : "";
+    if (meter && !setPreviewMeter) setPreviewMeter = createPreviewMeter(footer);
+    setPreviewMeter?.(meter);
+    if (meter) return;
     const rect = (x, y, width, height, color = "currentColor", radius = 3) =>
       `<rect x="${x}" y="${y}" width="${width}" height="${height}" rx="${radius}" fill="${color}"/>`;
     const text = (value, x, y, size, color = "currentColor", anchor = "middle", maxWidth = 436) => {
@@ -1451,22 +1584,7 @@
       return `<text x="${x}" y="${y}" font-size="${size}" fill="${color}" text-anchor="${anchor}">${esc(caption)}</text>`;
     };
     let drawing = "";
-    if (mode === "vu" || mode === "spectrum") {
-      const spectrum = mode === "spectrum", symmetric = spectrum || style !== "bars";
-      const heights = spectrum ? [19,24,13,7,18,11,6,16,23,12,8,17,10,5,13,21,9,14,7,17,11,6,10,4] :
-        [10,17,26,14,34,21,12,29,40,24,36,17,20,32,27,13,31,38,22,35,15,28,37,19];
-      for (let i = 0; i < 24; i++) {
-        const classic = !spectrum && style === "classic";
-        const distance = i < 12 ? 11 - i : i - 12;
-        const shapeIndex = i < 12 ? 11 - i : i;
-        const classicMin = Math.max(4, Math.floor(meterHalfHeight / 4));
-        const height = classic ? classicMin + Math.floor(signatureShape[shapeIndex] * (meterHalfHeight - classicMin) / 255) :
-          Math.round(heights[i] * (spectrum ? meterHalfHeight / 25 : symmetric ? meterHalfHeight / 42 : meterHeight / 42));
-        const axis = symmetric ? meterAxis : meterBaseline;
-        if (classic && distance >= (i < 12 ? 8 : 9)) continue;
-        drawing += rect(51 + i * 16, axis - height, 9, symmetric ? height * 2 + 1 : height);
-      }
-    } else if (mode === "controls") {
+    if (mode === "controls") {
       drawing = '<rect x="12" y="254" width="456" height="56" rx="20" fill="var(--rail)" stroke="var(--line)"/>' +
         '<rect x="102" y="261" width="48" height="42" rx="14" fill="var(--accent)" opacity=".16"/>' +
         rect(240, 269, 1, 26, "var(--line)", 0);
@@ -1492,7 +1610,7 @@
       const date = [now.getFullYear(), pad(now.getMonth() + 1), pad(now.getDate())].join(separator) + (separator === "." ? "." : "");
       drawing = '<g font-weight="700">' + text(date + "  " + pad(now.getHours()) + ":" + pad(now.getMinutes()), 240, 296, 32) + '</g>';
     }
-    id("layoutPreviewFooter").innerHTML = drawing;
+    footer.innerHTML = drawing;
   };
   U.systemStatus = status => {
     U.lastStatus = status; if (!U.ready) return;
@@ -1513,16 +1631,22 @@
     U.eqState(state);
     const connection = streamConnectionMessage(state);
     const hasSong = state.playing && !connection && (state.title || state.artist);
+    const caption = hasSong ? playerCaption(state.title || "", state.artist || "") : { title: "", artist: "", guest: "" };
     id("headerTrack").textContent = hasSong ? state.title || state.artist : "";
+    id("headerTrack").title = id("headerTrack").textContent;
     id("playerStationName").textContent = hasSong ? state.station || "" : "";
     id("playerStationName").title = id("playerStationName").textContent;
-    id("current-station").textContent = hasSong ? state.title || state.station || tr("state.noStation", "Nincs állomás") : state.station || tr("state.chooseStation", "Állomás kiválasztása");
-    id("playerArtist").textContent = hasSong ? state.artist || "" : ""; visible(id("playerArtist"), !!id("playerArtist").textContent);
-    id("current-station").title = id("current-station").textContent;
-    id("playerArtist").title = id("playerArtist").textContent;
+    id("current-station").textContent = hasSong ? caption.title || state.station || tr("state.noStation", "Nincs állomás") : state.station || tr("state.chooseStation", "Állomás kiválasztása");
+    id("playerArtist").textContent = caption.artist; visible(id("playerArtist"), !!caption.artist);
+    id("playerGuest").textContent = caption.guest; visible(id("playerGuest"), !!caption.guest);
+    id("current-station").title = (hasSong && state.title) || id("current-station").textContent;
+    id("playerArtist").title = (hasSong && state.artist) || "";
+    if (id("current-station").textContent !== lastHeading) fitPlayerTitle();
     id("meta").textContent = connection || (!state.playing ? tr("state.playbackPaused", "Lejátszás megállítva") : hasSong ? "" : tr("state.noMetadata", "Nincs számadat"));
     visible(id("meta"), !!id("meta").textContent);
     id("playState").textContent = !state.playing ? tr("status.stopped", "Megállítva") : connection ? tr("status.connecting", "Kapcsolódás…") : tr("status.playing", "Lejátszás");
+    if (state.volume === 0 && state.restoreVolume > 0 && state.restoreVolume <= 100)
+      U.restoreVolume = state.restoreVolume;
     U.volume(numberValue("volume", state.volume)); U.transport(); U.updateLayoutPreview();
   };
   U.view = view => {

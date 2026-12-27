@@ -17,10 +17,12 @@ function harness(initial = 'Spectrum') {
     View:names, Action:names, DisplayFooterMode:names, AppConfig:{instance:()=>cfg},
     TouchSettings:{Save:names, Field:names, takeResult:()=>c.result, ledAvailable:()=>true, acknowledgeGuide:()=>c.acknowledgements++,
       selectedFooter:()=>c.footerIndex,submit:(field, value)=>{saves.push([field,value]);return true;}},
-    TouchControls:{target:(view)=>['Disabled','InlineVolume'].includes(view) ? 'None' : c.action, choiceAt:()=>c.choice,
+    TouchControls:{target:(view)=>view==='Disabled' ? 'None' : view==='InlineVolume' &&
+      !['Louder','Quieter','Mute','VolumeDrag','Dismiss'].includes(c.action) ? 'None' : c.action,
+      volumeButtonAction:a=>['Louder','Quieter','Mute'].includes(a), choiceAt:()=>c.choice,
       footerGroupAt:()=>c.choice,footerGroupFor:i=>[2,3,4].includes(i)?1:0,brightnessModeAt:()=>c.choice,
       dragBrightness:(initial,dy)=>initial-dy,cycleFooter:(_,dir)=>dir===1?2:8,
-      brightnessRowAt:()=>c.choice,brightnessValue:x=>x,playerLevelValue:{contains:()=>c.onValue},
+      brightnessRowAt:()=>c.choice,brightnessValue:x=>x,
       guideTarget:()=>c.overClose?'DismissGuide':c.action,inGuide:a=>['GuideNext','GuidePrevious','DismissGuide'].includes(a),
       turnGuide:(page,a)=>(page+(a==='GuideNext'?1:4))%5},
     pairReports:[],TouchPanel:{Contact:names,retry:()=>c.panelResponds,read:()=>({contact:'Single',id:1,x:50,y:100}),
@@ -39,8 +41,12 @@ function harness(initial = 'Spectrum') {
     now:10000, lastPoll:0, TOUCH_TIMEOUT_MS:8500, SCREEN_W:480, SCREEN_H:320,
     millis:()=>c.now, touchReady:true, hasRenderedModel:true, lastModel:{apMode:false,volume:35},
     touchStandby:false,idleBlanked:false,idleClockActive:false,idleGuardBlanked:false,panelSleeping:false,
-    stationPickerActive:false, touchVolumeOpen:false, volumePopupUntil:0, popupVolume:0,
-    isVolumeScreenActive:()=>c.volumePopupUntil>c.now, dismissVolumePopupNow(){c.volumePopupUntil=0;c.touchVolumeOpen=false;},
+    stationPickerActive:false,
+    showVolumeFeedback(now,previous,touch,toolbar=false){
+      c.footerVolume.active=true;c.footerVolume.toolbar ||= toolbar;c.footerVolume.previous=previous;
+      c.footerVolume.holdMs=c.footerVolume.toolbar?5000:touch?3000:2000;
+      c.footerVolume.touchedAt=now;
+    },
     temporaryToolbar:false,toolbarBaseKey:initial,touchActivityMs:0,lastActivityMs:0,
     playerVolumeDragging:()=>Boolean(c.dragging),footerVolume:{active:false,touch(){this.active=true;}},paintedVolumeMix:-1,
     pendingGuide:false,touchGuideVisible:false,touchGuidePage:0,acknowledgements:0,enqueue:true,
@@ -164,11 +170,14 @@ test('temporary controls expire, pinned controls survive taps and inactivity, an
   assert.equal(p.c.footerMode(),'Controls'); p.c.touchReady=false;
   assert.equal(p.c.footerMode(),'Spectrum'); assert.equal(p.cfg.displayFooterModeId,'Controls');
 });
-test('volume opens without an audio command, returns to the bar and an IR/Web footer choice takes effect',()=>{
+test('the speaker opens on the player without an audio command and restores the underlying footer',()=>{
   const h=harness(); h.poll('Reveal'); h.paint(); h.poll('Volume');
-  assert.equal(h.c.popupVolume,35); assert.deepEqual(h.posted,[]);
-  assert.equal(h.poll('Louder',1000),'Volume'); assert.deepEqual(h.posted,['Louder']);
-  h.poll('Back'); assert.equal(h.poll(),'Toolbar');
+  assert.equal(h.c.footerVolume.previous,35);assert.deepEqual(h.posted,[]);
+  assert.equal(h.c.footerMode(),'Spectrum');assert.deepEqual(h.painted,[]);
+  h.c.paintedVolumeMix=255;
+  assert.equal(h.poll('Louder',1000),'InlineVolume'); assert.deepEqual(h.posted,['Louder']);
+  assert.equal(h.c.footerVolume.holdMs,5000);
+  h.poll('Dismiss');assert.equal(h.c.now-h.c.footerVolume.touchedAt,5000);
   h.cfg.displayFooterModeId='Off'; h.poll(); assert.equal(h.c.footerMode(),'Off');
 });
 test('gear opens explicit choices, Off returns via the small artwork and failed writes stay on the chooser',()=>{
@@ -237,13 +246,13 @@ test('cancelled and stale paired brightness edits discard their preview without 
     h.poll('CommitBrightness');assert.equal(h.c.playerLight.held,false);assert.deepEqual(h.saves,[]);
   }
 });
-test('only the visible metadata percentage opens volume, and covered controls take no taps',()=>{
+test('only the visible volume strip accepts the three buttons and the old toolbar remains covered',()=>{
   const h=harness('Controls'); h.c.footerVolume.active=true;
-  assert.equal(h.poll('Next'),'InlineVolume'); assert.deepEqual(h.posted,[]);
-  h.c.onValue=true;
-  h.poll(); assert.equal(h.c.volumePopupUntil,0);
-  h.c.paintedVolumeMix=128; assert.equal(h.poll(),'InlineVolume');
-  assert.equal(h.c.touchVolumeOpen,true); assert.equal(h.c.popupVolume,35); assert.deepEqual(h.posted,[]);
+  assert.equal(h.poll('Next'),'InlineVolume'); h.poll('Mute'); assert.deepEqual(h.posted,[]);
+  h.c.paintedVolumeMix=128; assert.equal(h.poll('Mute'),'InlineVolume');
+  h.poll('Quieter');h.poll('Louder');h.poll('Next');
+  assert.deepEqual(h.posted,['Mute','Quieter','Louder']);
+  assert.equal(h.c.footerVolume.holdMs,3000);
 });
 
 test('a volume drag from Off keeps its original player target while artwork is shrinking',()=>{
@@ -321,12 +330,14 @@ test('volume strips use the live grid and update only changed columns during a d
 function volumeFrames(mode) {
   const paints=[],restores=[];
   const c=vm.createContext({
-    mode, DisplayFooterMode:names, millis:()=>1000,
+    mode, DisplayFooterMode:names, now:1000, millis:()=>c.now, FooterVolume:{Glint:{FadeMs:260}},
     playerLayout:{position:0,active:()=>c.moving},
     footerVolume:{active:true,frame(){if (c.finished) this.active=false; return c.mix;}},
     footerMode:()=>c.mode, audioFooterMode:()=>['Spectrum','Vu'].includes(c.mode),
     PlayerState:{instance:()=>({tryVolume:()=>!c.busy})},
-    paintedVolumeMix:-1, paintedVolumeLevel:-1, mix:255,
+    paintedVolumeMix:-1, paintedVolumeLevel:-1, mix:255, volumeRestoreLevel:30,
+    volumeFeedbackVisible:{store(){}},volumeGlint:{tracking:false,since:1000,update(){}},
+    playerVolumeDragging:()=>false,lastWaveMs:0,
     paintFooterVolume:(_model,value,mix)=>paints.push([value,mix]),levels:[],title:'Original',
     paintPlayerLevel:(_model,value,mix)=>c.levels.push([value,mix]),drawInfoRegion:m=>c.restored=m.title,
     drawFooterRegion:()=>restores.push(c.mode),
@@ -335,7 +346,8 @@ function volumeFrames(mode) {
     currentVuLayout:()=>c.mode, rememberVuLayout:style=>restores.push(style), resetRenderedVuMeter(){}
   });
   const render=body('static void renderInlineVolume(const DisplayModel& m)')
-    .replaceAll('::','.').replace('const int mix','const mix').replace('uint8_t level','let level');
+    .replaceAll('::','.').replace(/const (int|bool|uint32_t) /g,'const ').replace('uint8_t level','let level')
+    .replace('static uint32_t lastWaveMs = 0;','').replace('&volumeRestoreLevel','volumeRestoreLevel');
   vm.runInContext('function frame(m){'+render+'\n}',c);
   return {c,paints,restores,tick:(volume=48)=>c.frame({volume,playing:true,title:c.title})};
 }
@@ -349,6 +361,14 @@ test('the footer waits for the artwork, keeps the painted level on contention an
   assert.deepEqual(c.levels,paints);c.title='Updated while dragging';
   c.finished=true; c.mix=0; tick(); assert.deepEqual(restores,[]); assert.equal(c.paintedVolumeMix,-1);
   assert.equal(c.restored,c.title);
+});
+
+test('mute sends one last dark frame even if the LCD missed the end of the fade',()=>{
+  const {c,paints,tick}=volumeFrames('Spectrum');
+  tick(0); c.now=1140; tick(0); c.now=1700; tick(0);
+  assert.deepEqual(paints,[[0,255],[0,255],[0,255]]);
+  c.now=1760; tick(0); assert.equal(paints.length,3);
+  tick(28); assert.deepEqual(paints.at(-1),[28,255]);
 });
 
 test('release hands live heights back to the audio renderer and restores the current non-audio footer',()=>{

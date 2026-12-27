@@ -9,6 +9,15 @@ namespace FrontLedPolicy {
 constexpr uint8_t MAX_PIXELS = 64;
 enum class Type : uint8_t { None, Pwm, NeoPixel, Invalid };
 enum class Order : uint8_t { RGB, RBG, GRB, GBR, BRG, BGR, Invalid };
+enum class LogoMode : uint8_t { Sync, Theme, Custom, Off, Invalid };
+constexpr LogoMode parseLogoMode(std::string_view value) {
+  return value == "sync" ? LogoMode::Sync : value == "theme" ? LogoMode::Theme :
+         value == "custom" ? LogoMode::Custom : value == "off" ? LogoMode::Off : LogoMode::Invalid;
+}
+constexpr const char* name(LogoMode mode) {
+  return mode == LogoMode::Sync ? "sync" : mode == LogoMode::Theme ? "theme" :
+         mode == LogoMode::Custom ? "custom" : "off";
+}
 constexpr Type parseType(std::string_view value) {
   return value == "none" ? Type::None : value == "pwm" ? Type::Pwm :
          value == "neopixel" ? Type::NeoPixel : Type::Invalid;
@@ -38,18 +47,26 @@ constexpr bool primaryPin(int pin) {
          (HAS_ENCODER1 && (pin == ENC1_A_PIN || pin == ENC1_B_PIN || pin == ENC1_SW_PIN)) ||
          (HAS_ENCODER2 && (pin == ENC2_A_PIN || pin == ENC2_B_PIN || pin == ENC2_SW_PIN));
 }
+constexpr bool boardLedPin(int pin) {
+  return DISABLE_BOARD_RGB_LED && pin >= 0 && (pin == BOARD_RGB_LED_PIN || pin == BOARD_RGB_LED_ALT_PIN);
+}
 constexpr bool allowedPin(int pin) {
-  if (primaryPin(pin) || pin < 0) return false;
+  if (primaryPin(pin) || boardLedPin(pin) || pin < 0) return false;
   for (int candidate : CANDIDATE_PINS) if (pin == candidate) return true;
   return false;
 }
 struct Hardware {
   Type type = Type::None;
   int count = 1;
-  int dataPin = BOARD_RGB_LED_PIN;
+  int dataPin = -1;
   int redPin = FRONT_RGB_R_PIN, greenPin = FRONT_RGB_G_PIN, bluePin = FRONT_RGB_B_PIN;
   bool inverted = FRONT_RGB_INVERTED;
   Order order = Order::GRB;
+  // Keep the stored count as the total for compatibility with single-chain setups.
+  int logoCount = 0;
+  int logoDataPin = -1; // -1 routes the logo after the ring's DOUT.
+  constexpr int ringCount() const { return count - logoCount; }
+  constexpr bool separateLogo() const { return type == Type::NeoPixel && logoCount > 0 && logoDataPin >= 0; }
 };
 constexpr Hardware defaultHardware() {
   Hardware result;
@@ -60,14 +77,18 @@ constexpr Hardware defaultHardware() {
 }
 constexpr bool valid(const Hardware& hw) {
   if (hw.type == Type::Invalid || hw.order == Order::Invalid || hw.count < 1 || hw.count > MAX_PIXELS) return false;
-  for (int pin : {hw.dataPin, hw.redPin, hw.greenPin, hw.bluePin}) if (pin < -1 || pin > 48) return false;
+  if (hw.logoCount < 0 || hw.logoCount >= hw.count) return false;
+  for (int pin : {hw.dataPin, hw.logoDataPin, hw.redPin, hw.greenPin, hw.bluePin})
+    if (pin < -1 || pin > 48 || boardLedPin(pin)) return false;
+  if (hw.logoDataPin >= 0 && (!hw.logoCount || !allowedPin(hw.logoDataPin) || hw.logoDataPin == hw.dataPin)) return false;
   if (hw.type == Type::NeoPixel) return allowedPin(hw.dataPin);
   if (hw.type == Type::Pwm) return allowedPin(hw.redPin) && allowedPin(hw.greenPin) && allowedPin(hw.bluePin) &&
     hw.redPin != hw.greenPin && hw.redPin != hw.bluePin && hw.greenPin != hw.bluePin;
   return true;
 }
 constexpr bool same(const Hardware& a, const Hardware& b) {
-  return a.type == b.type && a.count == b.count && a.dataPin == b.dataPin && a.redPin == b.redPin &&
+  return a.type == b.type && a.count == b.count && a.logoCount == b.logoCount && a.logoDataPin == b.logoDataPin &&
+         a.dataPin == b.dataPin && a.redPin == b.redPin &&
          a.greenPin == b.greenPin && a.bluePin == b.bluePin && a.inverted == b.inverted && a.order == b.order;
 }
 constexpr std::array<uint8_t, 3> ordered(Order order, uint8_t r, uint8_t g, uint8_t b) {
@@ -78,6 +99,14 @@ constexpr std::array<uint8_t, 3> ordered(Order order, uint8_t r, uint8_t g, uint
   }
 }
 constexpr uint8_t scaled(uint8_t color, uint8_t brightness) { return uint16_t(color) * brightness / 255; }
+using Color = std::array<uint8_t, 3>;
+constexpr Color logoLight(bool enabled, LogoMode mode, Color ringBase, Color theme, Color custom, uint8_t brightness) {
+  if (!enabled) return {};
+  if (mode == LogoMode::Sync) return ringBase;
+  if (mode != LogoMode::Theme && mode != LogoMode::Custom) return {};
+  const Color rgb = mode == LogoMode::Theme ? theme : custom;
+  return {scaled(rgb[0], brightness), scaled(rgb[1], brightness), scaled(rgb[2], brightness)};
+}
 constexpr uint8_t pwm(uint8_t value, bool inverted) { return inverted ? 255 - value : value; }
 constexpr uint16_t highTicks(bool bit) { return bit ? 8 : 4; }
 constexpr uint16_t lowTicks(bool bit) { return bit ? 4 : 8; }
@@ -104,9 +133,13 @@ struct Frame {
   std::array<uint8_t, 3> color{};
   uint8_t volume = 0, weight = 0, startPixel = 1;
   bool reverse = false;
+  uint8_t logoCount = 0;
+  Color logoColor{};
 };
 constexpr bool sameFrame(const Frame& a, const Frame& b) {
   return a.color[0] == b.color[0] && a.color[1] == b.color[1] && a.color[2] == b.color[2] && a.weight == b.weight &&
+    a.logoCount == b.logoCount && (!a.logoCount || (a.logoColor[0] == b.logoColor[0] &&
+    a.logoColor[1] == b.logoColor[1] && a.logoColor[2] == b.logoColor[2])) &&
     (!a.weight || (a.volume == b.volume && a.startPixel == b.startPixel && a.reverse == b.reverse));
 }
 constexpr bool validStart(int start) { return start >= 1 && start <= MAX_PIXELS; }
@@ -117,6 +150,11 @@ constexpr unsigned logicalPixel(unsigned physical, unsigned count, unsigned star
   return reverse ? (first + count - physical % count) % count : (physical + count - first) % count;
 }
 constexpr std::array<uint8_t, 3> pixel(const Frame& frame, unsigned physical, unsigned count) {
+  // Split before computing the cue so wrap, direction and fade stay on the ring.
+  if (frame.logoCount && frame.logoCount < count) {
+    count -= frame.logoCount;
+    if (physical >= count) return frame.logoColor;
+  }
   auto result = frame.color;
   if (!frame.weight) return result;
   const bool lit = logicalPixel(physical, count, frame.startPixel, frame.reverse) < filledPixels(count, frame.volume);

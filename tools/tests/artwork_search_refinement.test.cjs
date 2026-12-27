@@ -102,13 +102,23 @@ test('exact title matches rank ahead of minor typos and provider order stays int
   assert.equal(rank((_a, _t, _wa, _wt, studio) => !!studio, () => true), 2);
   assert.equal(rank(() => false, () => true), 1);
   assert.match(cache, /if \(!artworkMatchNeedsVerifiedAlbum\(quality\)\) addCandidate\(cover, AlbumArtworkKind::Compilation/);
-  assert.match(cache, /MusicBrainz,\s*AlbumArtworkProvider::LastFm,\s*AlbumArtworkProvider::ITunes,\s*AlbumArtworkProvider::Deezer/);
+  assert.match(cache, /MusicBrainz,\s*AlbumArtworkProvider::ITunes,\s*AlbumArtworkProvider::Deezer/);
 });
-test('Last.fm correction is checked locally and missing album/image fields get distinct logs', () => {
-  const lastfm = cache.slice(cache.indexOf('String lastFmUrl ='), cache.indexOf('if (provider == AlbumArtworkProvider::Deezer)'));
-  assert.match(lastfm, /&autocorrect=1&artist=/);
-  assert.ok(lastfm.indexOf('matchQuality(foundArtist, foundTitle)') < lastfm.indexOf('addCandidate(cdnCover'));
-  assert.match(lastfm, /matched track has no album data/);
-  assert.match(lastfm, /matched track has no usable album image or release MBID/);
-  assert.match(lastfm, /https:\/\/ws.audioscrobbler.com/);
+test('a song page requires the complete recording credit even if its title and cover are plausible', () => {
+  const m = require('./helpers/artwork_credit_match.cjs');
+  const wiki = cache.slice(cache.indexOf('if (provider == AlbumArtworkProvider::Wikipedia)'), cache.indexOf('if (provider == AlbumArtworkProvider::Deezer)'));
+  assert.match(wiki, /if \(!exactTrackMatch\(foundArtist, foundTitle, artist, lookupTitle, false, false, &search.artistAliases\)\) continue/);
+  assert.match(wiki, /filename.indexOf\(label\) < 0\) continue/);
+  assert.match(wiki, /page\["missing"\] == true\) continue/);
+  for (const [credit,title,artist,wanted,ok] of [
+    ["Guns N' Roses","Paradise City","Guns N' Roses","Paradise City",true],
+    ["+44","When Your Heart Stops Beating","+44","When Your Heart Stops Beating",true],
+    ["C+C Music Factory","Gonna Make You Sweat (Everybody Dance Now)","C & C Music Factory","Gonna Make You Sweat (Everybody Dance Now)",true],
+    ["Ofenbach vs. Nick Waterhouse","Katchi","Ofenbach","Katchi feat. Nick Waterhouse",true],
+    ["Timbaland","Morning After Dark","Timbaland","Morning After Dark",true],
+    ["Timbaland","Morning After Dark","Nelly Furtado","Morning After Dark feat. Timbaland, Soshy",false],
+    ["OneRepublic","Dear Santa","Jason McCoy","Dear Santa",false],
+    ["Mariah Carey","All I Want for Christmas Is You","Olivia Olson","All I Want For Christmas Is You",false],
+    ["Guns N' Roses","Paradise City","Guns N' Roses","Paradise City (Live)",false],
+  ]) assert.equal(m.exact(credit,title,artist,wanted),ok,artist);
 });

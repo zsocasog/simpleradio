@@ -17,7 +17,7 @@ function strings(code){return code
  .replace(/\bconst (?:bool|int|size_t|auto) /g,'const ').replace(/\b(?:bool|int|size_t|auto) /g,'let ')
  .replace(/for \(const (\w+) : ([^)]+)\)/g,'for (const $1 of $2)')
  .replace(/for \((\w+) : ([^)]+)\)/g,'for (const $1 of $2)');}
-const normalizeArtworkText=value=>value.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').replace(/[^a-z0-9&,]+/g,' ').trim().replace(/ +/g,' ');
+const normalizeArtworkText=(value,keepSlash=false)=>value.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').replace(keepSlash?/[^a-z0-9&,\/]+/g:/[^a-z0-9&,]+/g,' ').trim().replace(/ +/g,' ');
 let artistsCode=body('static bool artworkArtistsMatch(')
  .replace('const char* separators[] = {','const separators = [').replace(/" and ", "&", ","\s*\};/,'" and ", "&", ","\n    ];')
  .replace('for (const char* separator : separators)','for (const separator of separators)')
@@ -27,8 +27,12 @@ let artistsCode=body('static bool artworkArtistsMatch(')
  .replace('std::sort(words.begin(), words.end());','words.sort();')
  .replace(/\bconst String (\w+) =/g,'const $1 =').replace(/\bString (\w+) =/g,'let $1 =')
  .replace('joined.setCharAt(at + i, \' \');',"joined=joined.substring(0,at+i)+' '+joined.substring(at+i+1);");
-artistsCode=strings(artistsCode);
-const artistBody=new Function('normalizeArtworkText','artworkArtistsMatch','foundArtist','wantedArtist','verifiedAliases','allowSubset',artistsCode);
+artistsCode=strings(artistsCode)
+ .replace('ArtworkCreditPolicy::compactPlusMatch','compactPlusMatch')
+ .replace('value.toLowerCase();','value=value.toLowerCase();')
+ .replace(/value\.replace\(("[^"]+"), "&"\);/g,'value=value.split($1).join("&");');
+const artistBody=new Function('compactPlusMatch','normalizeArtworkText','artworkArtistsMatch','foundArtist','wantedArtist','verifiedAliases','allowSubset',artistsCode)
+ .bind(null,require('./artwork_credit_policy.cjs').compactPlusMatch);
 const artistsMatch=(found,wanted,aliases=null,subset=false)=>artistBody(normalizeArtworkText,artistsMatch,found,wanted,aliases,subset);
 
 let prepareCode=body('static bool prepareArtworkTitles(')
@@ -95,7 +99,8 @@ const query=new Function('parse','title',queryCode).bind(null,parts.parse);
 
 const creditPolicy=require('./artwork_credit_policy.cjs');
 let contextCode=body('static bool contextualCreditTrackMatch(')
- .replace(/\*reason/g,'reason.value').replace(/parts->/g,'parts.')
+ .replace(/\*reason/g,'reason.value').replace(/parts->/g,'parts.').replace(/evidence->/g,'evidence.')
+ .replace('bool keepSlash = false','keepSlash = false').replace(/\.main, \{\}, true/g,'.main, "", true')
  .replace(/ArtworkTrackParts::parse/g,'parse').replace(/ArtworkTrackParts::versionText/g,'versionText')
  .replace(/ArtworkCreditPolicy::/g,'creditPolicy.')
  .replace('String(value.data(), value.size())','value')
@@ -104,7 +109,7 @@ let contextCode=body('static bool contextualCreditTrackMatch(')
  .replace(/for \(const auto piece : \{parts.version, parts.tail\}\)/g,'for (const piece of [parts.version,parts.tail])')
  .replace(/const auto /g,'const ').replace(/const char\* /g,'');
 contextCode=strings(contextCode).replace(/\[&\]\(([^)]*)\)/g,'($1) =>');
-const contextual=new Function('parse','versionText','artworkArtistsMatch','normalizeArtworkText','exactTrackMatch','creditPolicy','foundArtist','foundTitle','wantedArtist','wantedTitle','verifiedAliases=null','reason=null',contextCode)
+const contextual=new Function('parse','versionText','artworkArtistsMatch','normalizeArtworkText','exactTrackMatch','creditPolicy','foundArtist','foundTitle','wantedArtist','wantedTitle','verifiedAliases=null','reason=null','evidence=null',contextCode)
  .bind(null,parts.parse,parts.versionText,artistsMatch,normalizeArtworkText,build('static bool exactTrackMatch('),creditPolicy);
 const soundtrackPolicy=require('./artwork_soundtrack_policy.cjs');
 const noteCode=trackCode('static String soundtrackAnnotation(')

@@ -118,6 +118,9 @@ struct Gesture {
   bool down = false, consumed = true, travelled = false, playerVolume = false;
   bool shortcuts = false, stationSwipe = false, footerSwipe = false, pendingTap = false, secondTap = false;
   uint32_t pressedAt = 0, releasedAt = 0;
+  static constexpr uint32_t RepeatDelayMs = 430, RepeatMs = 105;
+  uint32_t repeatedAt = 0;
+  bool repeating = false;
   Target start, last;
   PairGesture pair;
   int id = -1, startX = 0, startY = 0, dx = 0, dy = 0, sentSteps = 0;
@@ -144,7 +147,7 @@ struct Gesture {
   }
 
   constexpr Command onRelease(const Target& screen, uint32_t now) {
-    if (!down || consumed || !start.sameScreen(screen)) return {Action::None};
+    if (!down || consumed || repeating || !start.sameScreen(screen)) return {Action::None};
     if (start.action == Action::BrightnessDrag)
       return {Action::BrightnessDrag, brightnessValue(startX + confirmedX)};
     const int horizontal = PairGesture::magnitude(confirmedX);
@@ -197,7 +200,7 @@ struct Gesture {
       const bool expired = pair.incomplete && now - pair.gapAt > PairGesture::GapMs;
       pair = {};
       pair.active = true;
-      if (consumed || (down && playerVolume)) rejectPair("already_claimed");
+      if (consumed || (down && (playerVolume || repeating || (start.action == Action::VolumeDrag && travelled)))) rejectPair("already_claimed");
       else if (expired) rejectPair("bad_report");
       else if (!allowed || !PairGesture::onPlayer(hit.view, p.y) || !PairGesture::onPlayer(hit.view, q.y) ||
                (down && (inGuide(start.action) || !start.sameScreen(hit) || !PairGesture::onPlayer(start.view, startY))))
@@ -312,6 +315,7 @@ struct Gesture {
       secondTap = pendingTap && shortcuts && offsetX * offsetX + offsetY * offsetY <= TapRadius * TapRadius;
       pendingTap = stationSwipe = footerSwipe = false;
       pressedAt = now;
+      repeating = false;
       down = true;
       start = last = hit;
       id = finger;
@@ -348,6 +352,32 @@ struct Gesture {
       return {Action::None};
     }
     if (stationSwipe || footerSwipe) return {Action::None};
+    if (volumeButtonAction(start.action)) {
+      // Capture the pressed button. Sliding out cancels it, and lifting
+      // after a repeat must never send a final extra step.
+      if (hit.action != start.action || moved(dx, dy)) consumed = true;
+      if (!consumed && volumeStep(start.action) &&
+          (repeating ? now - repeatedAt >= RepeatMs : now - pressedAt >= RepeatDelayMs)) {
+        repeating = true;
+        repeatedAt = now;
+        return {start.action};
+      }
+      return {Action::None};
+    }
+    if (start.action == Action::VolumeDrag && !playerVolume) {
+      // A horizontal stroke on the visible level adjusts it. A vertical
+      // stroke can still join the ordinary one-finger volume gesture.
+      const int h = PairGesture::magnitude(dx), v = PairGesture::magnitude(dy);
+      if (!travelled && moved(dx, dy)) {
+        if (h > v) travelled = true;
+        else if (v >= 16) playerVolume = true;
+        else return {Action::None};
+      }
+      if (travelled) {
+        const int steps = dragSteps(confirmedX);
+        return steps == sentSteps ? Command{Action::None} : Command{Action::VolumeDrag, steps - sentSteps};
+      }
+    }
     // Choose the destination from the original contact, even across a
     // button or the top of the strip. A footer swipe cannot step a station.
     if (footerArea() && !playerVolume && moved(dx, dy)) {
@@ -377,15 +407,8 @@ struct Gesture {
       const int steps = playerVolumeSteps(confirmedY);
       return steps == sentSteps ? Command{Action::None} : Command{Action::PlayerVolume, steps - sentSteps};
     }
-    if (start.action == Action::VolumeDrag && !travelled && moved(dx, dy) &&
-        (dy < 0 ? -dy : dy) > (dx < 0 ? -dx : dx)) {
-      consumed = true;
-      return {Action::None};
-    }
     travelled |= moved(dx, dy);
     last = hit;
-    if (start.action == Action::VolumeDrag && travelled && dragSteps(confirmedX) != sentSteps)
-      return {Action::VolumeDrag, dragSteps(confirmedX) - sentSteps};
     return {Action::None};
   }
 };

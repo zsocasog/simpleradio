@@ -66,7 +66,7 @@ test('production collection verification binds the same ID and requires release 
     .replace(/const (?:String|int|bool) /g,'const ').replace(/\.c_str\(\)/g,'').replace(/\.length\(\)/g,'.length')
     .replace(/ArtworkReleaseRank::collectionMetadata/g,'collectionMetadata').replace(/AlbumArtworkKind::/g,'kinds.');
   const verify=new Function('album','lookupResults','soundtrackReleaseMatches','lookupTitle','kinds',
-    'const search={artistAliases:[]},collectionMetadata=()=>false,albumArtworkKind=()=>kinds.Compilation,albumArtTrace=()=>{}; for(const result of lookupResults) '+code+';return album;');
+    'const artist=album.trackArtist,search={artistAliases:[]},collectionMetadata=()=>false,storeArtworkKind=()=>kinds.Compilation,albumArtTrace=()=>{}; for(const result of lookupResults) '+code+';return album;');
   const pending=()=>({id:String(fixture.search[0].collectionId),quality:-2,kind:'Unverified',title:fixture.search[0].collectionName,trackArtist:artist});
   assert.equal(verify(pending(),fixture.albums,m.soundtrackRelease,title,kinds).kind,'Soundtrack');
   for(const rows of [[],[{...fixture.albums[0],collectionId:123}],
@@ -76,7 +76,7 @@ test('production collection verification binds the same ID and requires release 
     assert.notEqual(verify(pending(),rows,m.soundtrackRelease,title,kinds).kind,'Soundtrack');
 });
 test('real provider rows run through the production pending-candidate block; ordinary successes skip it',()=>{
-  const marker='if (albums.empty() && urls.empty())';
+  const marker='if (!alternate && albums.empty() && urls.empty())';
   const code=block(marker)
     .replace(/for \(JsonObject result : results\)/g,'for (const result of results)')
     .replace(/for \(const StoreArtworkAlbum& existing : albums\)/g,'for (const existing of albums)')
@@ -87,15 +87,16 @@ test('real provider rows run through the production pending-candidate block; ord
     .replace('cover.replace("100x100bb", "250x250bb");','cover=cover.replace("100x100bb", "250x250bb");')
     .replace(/albums.push_back\(\{id, albumTitle, cover, foundArtist, -2, ([^}]+)\}\);/,'albums.push({id,title:albumTitle,cover,trackArtist:foundArtist,quality:-2,releaseDate:$1});')
     .replace(/\.c_str\(\)/g,'');
-  const select=new Function('albums','urls','results','soundtrackTrackMatch','artist','lookupTitle',
-    'const search={artistAliases:[]},cancelled=()=>false,deadlineReached=()=>false,deadlineMs=0,albumArtTrace=()=>{},isStoreAlbumId=id=>/^[1-9][0-9]{0,19}$/.test(id); if(!albums.length&&!urls.length) '+code+'; return albums;');
+  const select=new Function('albums','urls','results','soundtrackTrackMatch','artist','lookupTitle','alternate=false',
+    'const search={artistAliases:[]},cancelled=()=>false,deadlineReached=()=>false,deadlineMs=0,albumArtTrace=()=>{},isStoreAlbumId=id=>/^[1-9][0-9]{0,19}$/.test(id); if(!alternate&&!albums.length&&!urls.length) '+code+'; return albums;');
   const selected=select([],[],fixture.search,m.soundtrack,artist,title);
   assert.deepEqual(selected.map(x=>x.id),fixture.search.map(x=>String(x.collectionId)));
   for(const row of selected){assert.equal(row.quality,-2);assert.match(row.cover,/250x250bb/);}
   let calls=0;select([{id:'existing'}],[],fixture.search,()=>{calls++;return true;},artist,title);
   select([],['existing.jpg'],fixture.search,()=>{calls++;return true;},artist,title);
+  select([],[],fixture.search,()=>{calls++;return true;},artist,title,true);
   assert.equal(calls,0);
-  const itunes=cpp.slice(cpp.indexOf('if (provider == AlbumArtworkProvider::ITunes)'));
+  const itunes=cpp.slice(cpp.indexOf('const bool alternate = provider == AlbumArtworkProvider::ITunesAlternate'));
   const pending=itunes.slice(itunes.indexOf(marker),itunes.indexOf('doc.clear();',itunes.indexOf(marker)));
   assert.doesNotMatch(pending,/fetchArtworkJson|loadArtistAliases|https?:/);
   assert.equal((itunes.match(/https:\/\/itunes.apple.com\/lookup\?id=/g)||[]).length,1);

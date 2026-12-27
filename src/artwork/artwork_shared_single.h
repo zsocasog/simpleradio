@@ -21,6 +21,48 @@ constexpr bool releaseMatches(string_view artist, string_view title, string_view
   return same(trim(artist), trim(owner)) && same(trim(title), trim(release));
 }
 
+// Unlike the shared-version rule, this proof needs the same full track and
+// single title. Stores spell apostrophes differently, even within a release.
+constexpr bool sameTitle(string_view left, string_view right) {
+  auto take = [](string_view& text) {
+    if (text.substr(0, 3) == "\xe2\x80\x99" || text.substr(0, 3) == "\xe2\x80\x98") {
+      text.remove_prefix(3);
+      return '\'';
+    }
+    const char c = ArtworkReleaseRank::lowerAscii(text.front());
+    text.remove_prefix(1);
+    return c;
+  };
+  if (left.empty()) return false;
+  while (!left.empty() && !right.empty()) if (take(left) != take(right)) return false;
+  return left.empty() && right.empty();
+}
+
+constexpr string_view singleTitle(string_view release) {
+  release = trim(release);
+  if (endsWith(release, " - single")) release.remove_suffix(9);
+  return trim(release);
+}
+
+// Called only for a safe, optional subtitle match (quality 1). Do not
+// combine a possible typo, shortened artist or another version with it.
+constexpr bool subtitleEvidence(string_view artist, string_view title, string_view performer,
+                                string_view track, string_view release) {
+  if (!same(trim(artist), trim(performer)) || track.size() > 384 ||
+      !sameTitle(trim(track), singleTitle(release))) return false;
+  const auto parts = ArtworkTitleMatch::splitSubtitle(track);
+  return parts.valid && !parts.subtitle.empty() && sameTitle(trim(title), parts.main) &&
+         !ArtworkTrackParts::versionText(parts.subtitle);
+}
+
+constexpr bool confirmsSingle(string_view artist, string_view release, string_view owner,
+                              string_view verifiedTitle, string_view type) {
+  // iTunes supplies its Single marker in the name. Never infer one from
+  // the number of tracks alone, a missing lookup field or an EP.
+  return (type.empty() ? endsWith(trim(verifiedTitle), " - single") : same(type, "single")) &&
+         same(trim(artist), trim(owner)) && sameTitle(singleTitle(release), singleTitle(verifiedTitle));
+}
+
 constexpr string_view variant(string_view title, string_view track) {
   title = trim(title);
   track = trim(track);

@@ -18,159 +18,136 @@ function body(signature, text = source) {
 const translate = text => text.replace(/\bconst (?:int|size_t) /g, 'const ')
   .replace(/\bint /g, 'let ').replace(/static_cast<(?:size_t|int)>\(/g, 'Number(');
 const view = vm.runInNewContext(`
-  function windowStart(current, selected, count, visible) ${translate(body('inline int windowStart('))}
-  function rowParts(x,width,height,logoX,logoY,logoSize,parts) ${translate(body('inline void rowParts('))
-    .replace(/parts\[(\d)\] = \{([^}]+)\};/g, 'parts[$1] = rect($2);')}
-  function rect(x,y,w,h) { return {x,y,w,h}; }
-  function shiftRows(pixels,width,height,rows,delta) ${translate(body('inline bool shiftRows('))
-    .replace('memmove(pixels + dst, pixels + src, count * sizeof(uint16_t));', 'pixels.copyWithin(dst, src, src + count);')}
-  ({windowStart,rowParts,shiftRows});
+  const ROWS=3, FOCUS=1;
+  function rowIndex(focus,count,row) ${translate(body('constexpr int rowIndex('))}
+  function layout(height) {
+    function y(base) ${body('constexpr int y(').replace('return (base * height + 160) / 320;', 'return Math.floor((base * height + 160) / 320);')}
+    function top(row) ${body('constexpr int top(')}
+    function center(row) ${body('constexpr int center(')}
+    function bandHeight(row) ${body('constexpr int bandHeight(')}
+    function rowAt(py) ${body('constexpr int rowAt(')}
+    return { top, center, bandHeight, rowAt };
+  }
+  ({rowIndex,layout});
 `);
 
-test('list edges scroll by one row, with correct ends, wraparound and short lists', () => {
-  assert.equal(view.windowStart(0, 4, 20, 5), 0);
-  assert.equal(view.windowStart(0, 5, 20, 5), 1);
-  assert.equal(view.windowStart(1, 0, 20, 5), 0);
-  assert.equal(view.windowStart(1, 19, 20, 5), 15);
-  assert.equal(view.windowStart(15, 0, 20, 5), 0);
-  assert.equal(view.windowStart(15, 3, 4, 5), 0);
-  for (let count = 1; count <= 30; count++) {
-    let start = 0;
-    for (const selected of [...Array(count).keys(), ...Array(count).keys()].reverse()) {
-      start = view.windowStart(start, selected, count, 5);
-      assert.ok(start >= 0 && start <= Math.max(0, count-5));
-      assert.ok(selected >= start && selected < start+5);
+test('focus stays centered at both ends, with no duplicate or phantom rows for short lists', () => {
+  const rows=(focus,count)=>[0,1,2].map(r=>view.rowIndex(focus,count,r));
+  assert.deepEqual(rows(0,0),[-1,-1,-1]);
+  assert.deepEqual(rows(0,1),[-1,0,-1]);
+  assert.deepEqual(rows(0,2),[-1,0,1]);
+  assert.deepEqual(rows(1,2),[0,1,-1]);
+  assert.deepEqual(rows(-1,5),[-1,-1,-1]);
+  assert.deepEqual(rows(5,5),[-1,-1,-1]);
+  for(let n=3;n<=100;n++) for(let i=0;i<n;++i)
+    assert.deepEqual(rows(i,n),[(i+n-1)%n,i,(i+1)%n]);
+});
+
+test('each LCD pixel in the three drawn bands hits its own row, including compact screens', () => {
+  for (const height of [320,240]) {
+    const l=view.layout(height);
+    assert.deepEqual([0,1,2,3].map(l.top),height===320?[54,123,245,320]:[41,92,184,240]);
+    assert.deepEqual([0,1,2].map(l.center),height===320?[87,184,281]:[65,138,211]);
+    for(let y=-1;y<l.top(0);y++)assert.equal(l.rowAt(y),-1);
+    assert.equal(l.rowAt(height),-1);
+    for(let row=0;row<3;row++) {
+      const radius = (height===320 ? [22,38,22] : [15,26,15])[row];
+      assert.ok(l.bandHeight(row)<=l.bandHeight(1));
+      assert.ok(l.center(row)-radius>=l.top(row));
+      assert.ok(l.center(row)+radius<=l.top(row+1));
+      for(let y=l.top(row);y<l.top(row+1);y++)assert.equal(l.rowAt(y),row);
     }
   }
 });
 
-test('selection dirty areas cover the row once while leaving every logo pixel untouched', () => {
-  for (const [x,width,height,logoX,logoY,size] of [[26,428,42,34,5,32],[17,286,32,23,4,24]]) {
-    const parts = []; view.rowParts(x,width,height,logoX,logoY,size,parts);
-    const painted = new Uint8Array(width*height);
-    for (const r of parts) {
-      assert.ok(r.w >= 0 && r.h >= 0);
-      for (let y = r.y; y < r.y+r.h; y++) for (let px = r.x; px < r.x+r.w; px++) {
-        assert.ok(px >= x && px < x+width && y >= 0 && y < height);
-        painted[y*width+px-x]++;
-      }
-    }
-    for (let y=0; y<height; y++) for (let px=x; px<x+width; px++) {
-      const logo = px >= logoX && px < logoX+size && y >= logoY && y < logoY+size;
-      assert.equal(painted[y*width+px-x], logo ? 0 : 1);
-    }
-  }
-});
-
-test('both scroll directions retain exact cached pixels for every overlapping row', () => {
-  const width = 7, height = 3, rows = 5, stride = width*height;
-  for (const delta of [-4,-3,-2,-1,1,2,3,4]) {
-    const original = Uint16Array.from({length:stride*rows}, (_, i) => i+100);
-    const pixels = original.slice();
-    assert.equal(view.shiftRows(pixels,width,height,rows,delta), true);
-    for (let row=0; row<rows; row++) {
-      const sourceRow = row+delta;
-      if (sourceRow < 0 || sourceRow >= rows) continue;
-      assert.deepEqual(pixels.slice(row*stride,(row+1)*stride),
-        original.slice(sourceRow*stride,(sourceRow+1)*stride));
-    }
-  }
-});
-
-test('nonoverlapping jumps and unavailable buffers request fresh composition without changing pixels', () => {
-  for (const delta of [-10,-5,0,5,10]) {
-    const pixels = Uint16Array.from({length:15}, (_, i) => i);
-    const original = pixels.slice();
-    assert.equal(view.shiftRows(pixels,3,1,5,delta), false);
-    assert.deepEqual(pixels, original);
-  }
-  assert.equal(view.shiftRows(null,3,1,5,1), false);
-});
-
-function compositorHarness({cached = true} = {}) {
-  const width=7, height=2, rows=5, stride=width*height;
-  const pixels = new Uint16Array(stride*rows), paints=[], transfers=[];
-  const stations = Array.from({length:20}, (_, id) => ({id, logo:'logo-'+id}));
-  const frame = {getBuffer:()=>pixels, fillSprite:color=>pixels.fill(color)};
-  const manager = {
-    count:()=>stations.length, indexOfStation:id=>id,
-    stationAtIndex:(i,out)=>{if(!stations[i])return false; Object.assign(out,stations[i]); return true;},
-    idAtIndex:i=>stations[i]?.id ?? -1
-  };
-  const draw = (row,index,selected,_offset,logo,present) => {
-    paints.push({row,index,logo,present});
-    const base=row*stride, tile=pixels[base+2];
-    for(let i=0;i<stride;i++)pixels[base+i]=index*20+i;
-    pixels[base+2]=logo ? 0x1000+index : tile;
-    if(index===selected)pixels[base]=0xffff;
-  };
-  for(let row=0;row<rows;row++)draw(row,row,4,0,true,false);
-  paints.length=0;
-  const context = vm.createContext({SCREEN_W:width,PICKER_ROW_H:height,PICKER_VISIBLE_ROWS:rows,
-    PICKER_ROW_Y:54,PICKER_VIEWPORT_H:rows*height,cBg:0,pickerViewportValid:cached,
-    stationManager:manager,pickerCanvas:()=>frame,StationPickerPolicy:view,
-    pickerLogoReady:()=>{},drawStationPickerPagedRow:draw,
-    presentPickerCanvas:(_frame,y,h)=>transfers.push({y,h,pixels:pixels.slice()})
-  });
-  const code = translate(body('static void drawStationPickerViewport(',display))
-    .replace('StationManager& manager = StationManager::instance();','const manager = stationManager;')
-    .replace('lgfx::LGFX_Sprite* frame','const frame').replace(/\bconst bool /g,'const ')
-    .replace('Station station;','const station={};')
-    .replace('static_cast<uint16_t*>(frame->getBuffer())','frame.getBuffer()')
-    .replace(/frame->/g,'frame.').replace(/StationPickerPolicy::/g,'StationPickerPolicy.')
-    .replace(/\*frame/g,'frame').replace(/nullptr/g,'null')
-    .replace('manager.stationIdAtIndex(index, stationId)','((stationId=manager.idAtIndex(index))>=0)');
-  vm.runInContext('function compose(selectedId,start,previousStart,previousSelected) '+code,context);
-  function expected(start,selected) {
-    const result=new Uint16Array(pixels.length);
-    for(let row=0;row<rows;row++) {
-      const index=start+row,base=row*stride;
-      for(let i=0;i<stride;i++)result[base+i]=index*20+i;
-      result[base+2]=0x1000+index;
-      if(index===selected)result[base]=0xffff;
-    }
-    return result;
-  }
-  return {context,pixels,paints,transfers,expected};
+function compositor() {
+  const ids=[92,10,75,404,17,88], paints=[], headers=[];
+  const manager={version:1, revision(){return this.version;},count:()=>ids.length,
+    indexOfStation:id=>ids.indexOf(id),
+    stationAtIndex(i,out){if(ids[i]===undefined)return false;out.id=ids[i];return true;}};
+  const c=vm.createContext({manager,StationPickerPolicy:view,PICKER_VISIBLE_ROWS:3,
+    lastModel:{playing:true,stationId:10},stationPickerSelectedId:10,stationPickerRenderedSelectedId:-1,
+    pickerRenderedRevision:0,pickerPlayingId:-1,pickerLabels:[{},{},{}],
+    drawPickerRow(row,index,station,full){
+      const id=station?.id??-1;
+      paints.push({row,index,id,full,live:id!==-1 && id===c.pickerPlayingId});
+      c.pickerLabels[row]={stationId:id};
+    },drawPickerHeader:(i,n)=>headers.push([i,n])});
+  const code=translate(body('void Display::drawStationPicker(',display))
+    .replace('auto& manager = StationManager::instance();','')
+    .replace(/const (?:bool|uint32_t) /g,'const ').replaceAll('StationPickerPolicy::','StationPickerPolicy.')
+    .replace('Station station;','const station={};').replace('nullptr : &station','null : station');
+  vm.runInContext('function paint(full=false) '+code,c);
+  return {c,ids,manager,paints,headers};
 }
 
-test('viewport composition scrolls cached rows coherently and rasterizes only the entering row logo', () => {
-  const h=compositorHarness();
-  h.context.compose(5,1,0,4);
-  assert.deepEqual(h.pixels,h.expected(1,5));
-  assert.deepEqual(h.paints.filter(p=>p.logo).map(p=>p.index),[5]);
-  assert.ok(h.paints.every(p=>p.present===false));
-  assert.equal(h.transfers.length,1);
-  assert.equal(h.transfers[0].y,54);
-  assert.equal(h.transfers[0].h,10);
-  h.paints.length=0; h.transfers.length=0;
-  h.context.compose(0,0,1,5);
-  assert.deepEqual(h.pixels,h.expected(0,0));
-  assert.deepEqual(h.paints.filter(p=>p.logo).map(p=>p.index),[0]);
-  assert.equal(h.transfers.length,1);
+test('carousel follows station IDs, reports position, and never marks browsing as playback', () => {
+  const {c,paints,headers}=compositor();
+  c.paint(true);
+  assert.deepEqual(paints.map(p=>p.id),[92,10,75]);
+  assert.deepEqual(paints.map(p=>p.live),[false,true,false]);
+  assert.deepEqual(headers,[[1,6]]);
+  paints.length=0;
+  c.stationPickerSelectedId=92;
+  c.paint();
+  assert.deepEqual(paints.map(p=>p.id),[88,92,10]);
+  assert.deepEqual(paints.map(p=>p.live),[false,false,true]);
+  assert.ok(paints.every(p=>!p.full));
+  assert.deepEqual(headers.at(-1),[0,6]);
+  paints.length=0;
+  c.stationPickerSelectedId=88;
+  c.paint();
+  assert.deepEqual(paints.map(p=>p.id),[17,88,92]);
+  assert.deepEqual(headers.at(-1),[5,6]);
 });
 
-test('a large jump or invalidated viewport composes a complete new list before one LCD transfer', () => {
-  for(const cached of [true,false]) {
-    const h=compositorHarness({cached});
-    h.context.compose(19,15,0,4);
-    assert.deepEqual(h.pixels,h.expected(15,19));
-    assert.equal(h.paints.filter(p=>p.logo).length,5);
-    assert.equal(h.transfers.length,1);
-  }
+test('only old and new live rows change on external playback commands, with no repeated header', () => {
+  const {c,paints,headers}=compositor();
+  c.paint(true);
+  paints.length=0;
+  c.paint();
+  assert.equal(paints.length,0);
+  c.lastModel.stationId=75;
+  c.paint();
+  assert.deepEqual(paints.map(p=>[p.id,p.live]),[[10,false],[75,true]]);
+  paints.length=0;
+  c.lastModel.playing=false;
+  c.paint();
+  assert.deepEqual(paints.map(p=>[p.id,p.live]),[[75,false]]);
+  assert.equal(headers.length,1);
 });
 
-test('viewport cache refuses low or fragmented PSRAM and never allocates internal RAM', () => {
+test('web edits repaint all bands, clearing old neighbours and never substituting a deleted focus', () => {
+  const {c,paints,headers,manager,ids}=compositor();
+  c.paint(true);
+  ids.splice(0,ids.length,10,404);
+  manager.version++;
+  paints.length=0;
+  c.paint();
+  assert.deepEqual(paints.map(p=>p.id),[-1,10,404]);
+  assert.ok(paints.every(p=>p.full));
+  assert.deepEqual(headers.at(-1),[0,2]);
+  ids.shift();
+  manager.version++;
+  paints.length=0;
+  c.paint();
+  assert.equal(paints.length,0);
+  assert.notEqual(c.pickerRenderedRevision,manager.version);
+});
+
+
+test('one reusable band refuses low or fragmented PSRAM and never allocates internal RAM', () => {
   const code=body('static lgfx::LGFX_Sprite* pickerCanvas(',display)
     .replace('static lgfx::LGFX_Sprite frame(&lcd);','')
     .replace(/static (?:bool|unsigned long) (?:ready|attempted|lastAttempt) = [^;]+;/g,'')
     .replace(/\bconst (?:size_t|uint32_t) /g,'const ')
     .replace('sizeof(uint16_t)','2').replace('void* buffer','const buffer')
     .replace(/frame->/g,'frame.').replace(/&frame/g,'frame').replace(/nullptr/g,'null');
-  for(const [free,largest,expected] of [[700000,230400,false],[900000,200000,false],[900000,230400,true]]) {
+  const bytes=480*view.layout(320).bandHeight(1)*2;
+  for(const [free,largest,expected] of [[600000,bytes,false],[900000,bytes-1,false],[900000,bytes,true]]) {
     const allocations=[];
-    const h=vm.createContext({ready:false,attempted:false,lastAttempt:0,pickerViewportValid:true,
-      SCREEN_W:480,PICKER_VIEWPORT_H:240,MALLOC_CAP_SPIRAM:4,MALLOC_CAP_8BIT:8,
+    const h=vm.createContext({ready:false,attempted:false,lastAttempt:0,
+      SCREEN_W:480,PICKER_VIEWPORT_H:view.layout(320).bandHeight(1),MALLOC_CAP_SPIRAM:4,MALLOC_CAP_8BIT:8,
       millis:()=>10000,heap_caps_get_free_size:()=>free,heap_caps_get_largest_free_block:()=>largest,
       heap_caps_malloc:(bytes,caps)=>{allocations.push({bytes,caps});return {};},heap_caps_free:()=>{},
       frame:{buffer:null,setBuffer(buffer){this.buffer=buffer;},getBuffer(){return this.buffer;}}
@@ -178,7 +155,7 @@ test('viewport cache refuses low or fragmented PSRAM and never allocates interna
     vm.runInContext('function canvas() '+code,h);
     assert.equal(Boolean(h.canvas()),expected);
     assert.equal(allocations.length,expected ? 1 : 0);
-    if(expected)assert.deepEqual(allocations[0],{bytes:230400,caps:12});
+    if(expected)assert.deepEqual(allocations[0],{bytes,caps:12});
   }
 });
 

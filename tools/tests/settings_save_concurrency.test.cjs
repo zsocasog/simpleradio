@@ -63,9 +63,9 @@ function harness() {
   for(const method of ['pause','_send','abort'])request[method]=new Function(memberCode(libraryFixture.methods[method])).bind(request);
   const sendObject=new Function('response',memberCode(libraryFixture.methods.send));
   request.send=(reply,type,text)=>sendObject.call(request,typeof reply==='number'?request.beginResponse(reply,type,text):reply);
-  const cfg = { lastFmApiKey:'old-key', brightness:200,
+  const cfg = { brightness:200,
     applyJson(doc) { calls.push('apply'); assert.equal(gate.backgroundActive(),false);
-      if (!c.valid) return false; this.brightness=doc.brightness; if (doc.key) this.lastFmApiKey=doc.key; return true; },
+      if (!c.valid) return false; this.brightness=doc.brightness; return true; },
     save() { calls.push('save'); assert.equal(gate.backgroundActive(),false); return c.saveOk; },
     toJson() { calls.push('serialize'); return JSON.stringify({ brightness:this.brightness }); },
     applyTimeZone() { calls.push('timezone'); } };
@@ -74,7 +74,7 @@ function harness() {
     millis:()=>c.now, dispose:job=>calls.push('dispose'),
     ArtworkHttp:{ reserveSettingsSave:()=>gate.reserveSettingsSave(), releaseSettingsSave:()=>gate.releaseSettingsSave(),
       backgroundNetworkActive:()=>gate.backgroundActive() },
-    AppConfig:{ instance:()=>cfg }, ArtworkCache:{ instance:()=>({retryCurrentAlbumLookup:()=>calls.push('retry-album')}) },
+    AppConfig:{ instance:()=>cfg },
     StatusLed:{ instance:()=>({applyConfig:()=>calls.push('led')}) }, requestDisplayConfigRefresh:()=>calls.push('display') });
   c.sendDeferredReply=(r,response)=>r.sendDeferred(response);
   vm.runInContext(`function queueSettingsSave(request,job) ${queueCode}
@@ -128,9 +128,9 @@ test('an OTA that begins while queued cancels persistence and does not strand th
   const h=harness();h.queue();h.c.otaUploadActive=true;h.process();assert.equal(h.replies[0].status,503);
   assert.ok(!h.calls.includes('apply'));h.disconnect();h.process();assert.equal(h.gate.settingsSaveReserved(),false);
 });
-test('API-key retry and timezone/display changes still follow successful settings commit', () => {
-  const h=harness();h.job.doc.key='new-key';h.queue();h.process();
-  for(const effect of ['retry-album','timezone','led','display'])assert.ok(h.calls.indexOf(effect)>h.calls.indexOf('save'));
+test('Timezone, LED and display changes still follow successful settings commit', () => {
+  const h=harness();h.queue();h.process();
+  for(const effect of ['timezone','led','display'])assert.ok(h.calls.indexOf(effect)>h.calls.indexOf('save'));
 });
 test('both gate orderings exclude new background sockets, while an existing request drains normally', () => {
   const a=new Gate();a.reserveSettingsSave();assert.equal(a.beginBackground(),false);

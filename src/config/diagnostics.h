@@ -14,7 +14,7 @@ constexpr bool ALBUM_ART_DETAILS = SIMPLE_RADIO_ALBUM_ART_DETAILS != 0;
 // With details disabled later, retain only the start, result or reason for
 // stopping a search. No provider lists, per-candidate traces or phase timings.
 constexpr bool basicAlbumArtEvent(const char* format) {
-  const char* prefixes[] = {"search start:", "image ready:", "no cover found",
+  const char* prefixes[] = {"search start:", "image ready:", "image decode failed:", "no cover found",
                             "search cancelled:", "search stopped:", "search budget reached",
                             "metadata budget reached"};
   for (const char* prefix : prefixes) {

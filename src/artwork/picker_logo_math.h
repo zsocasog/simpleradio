@@ -25,6 +25,26 @@ constexpr uint16_t thumbnailRgb565(const uint8_t* row, int column) {
   return (static_cast<uint16_t>(row[column * 2]) << 8) | row[column * 2 + 1];
 }
 
+// Make a smaller neighbour from the focused thumbnail, sampling each quadrant
+// in native RGB565. A station changing rows needs no new file access or buffer.
+template<int Source, int Target>
+constexpr void neighbourRow(const uint16_t* pixels, int y, uint16_t* out) {
+  static_assert(Target > 0 && Target < Source && Source <= MAX_TARGET_SIDE);
+  const auto sample = [](int pos, int quarter) {
+    return ((4 * pos + quarter) * Source) / (4 * Target);
+  };
+  const auto* top = pixels + sample(y, 1) * Source;
+  const auto* bottom = pixels + sample(y, 3) * Source;
+  for (int x = 0; x < Target; ++x) {
+    const int l = sample(x, 1), r = sample(x, 3);
+    const unsigned a = top[l], b = top[r], c = bottom[l], d = bottom[r];
+    const auto channel = [=](unsigned mask) {
+      return (((a & mask) + (b & mask) + (c & mask) + (d & mask)) >> 2) & mask;
+    };
+    out[x] = channel(0xf800) | channel(0x07e0) | channel(0x001f);
+  }
+}
+
 template<class Read> constexpr bool readRow(Read read, uint16_t* pixels, int y,
                                            int sourceSide, int targetSide) {
   if (!pixels || !validGeometry(sourceSide, targetSide) || y < 0 || y >= targetSide) return false;
