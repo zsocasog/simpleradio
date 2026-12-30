@@ -34,7 +34,7 @@ void noteSkip() {
 void writeMessage(const Message& message) {
   // USB can remain "connected" after the monitor closes. Both this check and
   // availableForWrite are advisory: a later write can STILL block inside the
-  // core driver. That is why only this independent idle-priority task does IO.
+  // core driver. That is why only this independent writer task does IO.
   if (!Serial) { noteSkip(); return; }
   const size_t length = strnlen(message.text, sizeof(message.text));
   for (size_t offset = 0; offset < length;) {
@@ -70,7 +70,17 @@ void writerEntry(void*) {
       received = true;
       writeMessage(message);
     }
-    if (!received) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    if (received) continue;
+#if CONFIG_IDF_TARGET_ESP32S3 && ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
+    // Sample the latched host polls even between log lines. The driver's
+    // 20 ms recency window and 100 ms open test then work before the first
+    // message. A queued log wakes us immediately, without a polling delay.
+    if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10))) {
+      (void)static_cast<bool>(Serial);
+    }
+#else
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+#endif
   }
 }
 } // namespace
@@ -83,8 +93,10 @@ bool begin() {
   mailbox = xQueueCreateStatic(1, sizeof(Message), mailboxStorage, &mailboxControl);
   events = xQueueCreateStatic(EVENT_COUNT, sizeof(Event), eventStorage, &eventControl);
   if (!mailbox || !events) return false;
+  // Share the UI's time slice. An idle-only writer can starve for seconds
+  // during playback, even with a fully responsive host.
   if (xTaskCreatePinnedToCore(writerEntry, "spectrum-log", 3072, nullptr,
-                              tskIDLE_PRIORITY, &writerTask, 1) != pdPASS) {
+                              tskIDLE_PRIORITY + 1, &writerTask, 1) != pdPASS) {
     mailbox = nullptr;
     events = nullptr;
     writerTask = nullptr;

@@ -62,7 +62,7 @@ function harness() {
     DisplayFooterMode: { Station: 1, Volume: 2 },
     xSemaphoreTake: () => true, xSemaphoreGive() {}, pdTRUE: true, pdMS_TO_TICKS: ms => ms,
     displayModelsDifferForPlaybackInteraction: (a, b) => a.stationId !== b.stationId,
-    clearVuBars() {}, resetVuAutoScale() {}, tickNow() {}, applyConfigNow() {}, notifyActivityNow() {},
+    clearVuBars() {}, resetVuAutoScale() {}, tickNow() {}, applyConfigNow() {}, notifyActivityNow() {}, restoreAfterUpdate() {},
     drawPlayerSurface() {}, drawInfoRegion() {}, drawFooterRegion() {},
     playerSlide: { running: false, invalidateCaptions() {} }, playerLayout: { active: () => false, snap() {} },
     growthForFooter: () => 0, renderFooterConfigFrame() {},

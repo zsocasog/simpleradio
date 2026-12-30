@@ -3,8 +3,12 @@ from pathlib import Path
 import shutil
 import subprocess
 import unittest
+import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from hardware import generate_hardware
 
 
 class TouchControlsTests(unittest.TestCase):
@@ -17,7 +21,10 @@ class TouchControlsTests(unittest.TestCase):
                              if (path := folder / name).is_file()), None)
         if not compiler:
             raise unittest.SkipTest('Install the ESP32-S3 toolchain to run the panel tests')
-        cls.compiler = [compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-fsyntax-only']
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        generate_hardware(ROOT, folder.name)
+        cls.compiler = [compiler, '-I', folder.name, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-fsyntax-only']
 
     def test_contacts_and_input_handover(self):
         result = subprocess.run([*self.compiler, '-DHAS_TOUCH=1', 'tools/tests/touch_controls.cpp'],

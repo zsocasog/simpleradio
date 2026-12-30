@@ -1,4 +1,6 @@
 #include "input_controller.h"
+#include "../storage/ota_access.h"
+#include "../storage/ota_progress.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -7,7 +9,6 @@
 
 #include "../config/app_config.h"
 #include "../config/hardware_capabilities.h"
-#include "../config/pins.h"
 #include "../artwork/artwork_cache.h"
 #include "../display/display.h"
 #include "../display/display_presenter.h"
@@ -97,7 +98,10 @@ InputController& InputController::instance() {
 
 static void inputTaskEntry(void*) {
   for (;;) {
-    InputController::instance().loop();
+    {
+      OtaAccess::Session storage;
+      if (storage && !OtaProgress::holding()) InputController::instance().loop();
+    }
     vTaskDelay(INPUT_TASK_DELAY);
   }
 }

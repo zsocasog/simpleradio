@@ -5,7 +5,6 @@
 #include <Wire.h>
 #include <driver/gpio.h>
 #include <atomic>
-#include "../config/pins.h"
 #include "../config/logging.h"
 
 namespace TouchPanel {
@@ -31,7 +30,7 @@ constexpr bool availablePin(int pin) {
          (!DISABLE_BOARD_RGB_LED || pin != BOARD_RGB_LED_PIN);
 }
 static_assert(availablePin(TOUCH_SDA_PIN) && availablePin(TOUCH_SCL_PIN) && TOUCH_SDA_PIN != TOUCH_SCL_PIN,
-              "Configure two distinct, free touch I2C GPIOs in hardware_config.h");
+              "Configure two distinct, free touch I2C GPIOs in hardware.ini");
 static_assert(TOUCH_OFFSET_ROTATION >= 0 && TOUCH_OFFSET_ROTATION <= 7, "Invalid touch orientation");
 static_assert(TOUCH_RST_PIN == -1 || (availablePin(TOUCH_RST_PIN) && TOUCH_RST_PIN != TOUCH_SDA_PIN &&
               TOUCH_RST_PIN != TOUCH_SCL_PIN), "Configure a free GPIO for the optional touch reset");

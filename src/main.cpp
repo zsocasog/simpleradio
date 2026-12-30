@@ -3,6 +3,8 @@
 
 #include "state/player_state.h"
 #include "state/state_storage.h"
+#include "storage/ota_access.h"
+#include "storage/ota_progress.h"
 #include "audio/audio_player.h"
 #include "artwork/artwork_cache.h"
 #include "config/app_config.h"
@@ -124,6 +126,16 @@ static void startRadioServices() {
 }
 
 void loop() {
+ if (OtaProgress::holding()) {
+   // Keep the task-creation fallbacks working even while LittleFS is unmounted.
+   audioPlayer.serviceUpdate();
+   Display::instance().serviceUpdate();
+   if (OtaProgress::current() == OtaProgress::Complete) processRebootRequest();
+   vTaskDelay(pdMS_TO_TICKS(10));
+   return;
+ }
+ OtaAccess::Session storage;
+ if (!storage) { vTaskDelay(pdMS_TO_TICKS(10)); return; }
  SR_PERF_SPAN(MainLoop);
  WifiManager& wifi = WifiManager::instance();
  const bool configuring = wifi.mode() == WifiRunMode::AP_CONFIG;

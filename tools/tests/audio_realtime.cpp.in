@@ -1,0 +1,147 @@
+// Exercise the installed ESP32-audioI2S code on a fake socket, clock and PCM.
+// No network, hardware, FreeRTOS scheduler or external audio needed.
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+using std::min;
+using TickType_t = uint32_t;
+#define pdMS_TO_TICKS(t) (t)
+#define AUDIO_LOG_ERROR(...) assert(false)
+#define AUDIO_LOG_DEBUG(...) ((void)0)
+
+struct Pump {
+    static constexpr uint32_t packet = 188;
+    struct {
+        const uint32_t ts_packetsize = packet;
+        uint32_t ts_packetStart = 0, ts_packetLength = 0, ts_packetPtr = 0;
+        uint32_t byteCounter = 0, chunkSize = 0;
+        bool f_chunkFinished = false, f_firstPacket = false, f_nextRound = false;
+        struct {
+            uint8_t bytes[packet]{};
+            uint8_t* get() { return bytes; }
+            bool valid() { return true; }
+            void alloc_array(int, const char*) { assert(false); }
+        } ts_packet;
+    } m_pwsst;
+    struct {
+        uint8_t data[packet * 32];
+        uint32_t n = 0;
+        uint8_t* getWritePtr() { return data + n; }
+        uint32_t writeSpace() { return sizeof(data) - n; }
+        void bytesWritten(size_t count) { n += count; }
+        uint32_t bufferFilled() { return n; }
+    } InBuff;
+    struct { uint32_t BUFFER_TRESHOLD_HLS = 4096; } settings;
+    Pump* m_client = this;
+    bool m_f_firstCall = true, m_f_m3u8data = false, m_decoder = true;
+    bool m_f_chunked = false, m_f_stream = true, m_f_continue = false;
+    int m_audioFilePosition = 0, m_t0 = 0, evt_info = 0;
+    uint32_t m_audioFileSize = 0, left = 0, pos = 0, polls = 0, chunks = 0;
+    bool stall = false;
+    uint32_t available() { ++polls; assert(polls < 50); return left; }
+    int audioFileRead(uint8_t* dst, uint32_t n) {
+        if (stall && pos) return 0;
+        assert(n <= left);
+        left -= n;
+        for (uint32_t i = 0; i < n; ++i) *dst++ = static_cast<uint8_t>(pos++);
+        return n;
+    }
+    bool ts_parsePacket(uint8_t*, uint32_t* start, uint32_t* n) {
+        *start = 4;
+        *n = packet - 4;
+        return true;
+    }
+    int getChunkSize(uint16_t*, bool = false) { return chunks++ == 0 ? packet : 0; }
+    int process_m3u8_ID3_Header(uint8_t*) { return 0; }
+    int millis() { return 1; }
+    void vTaskDelay(int) { assert(false); }
+    void stopSong() { assert(false); }
+    void streamDetection(uint32_t) {}
+    void info(Pump&, int, const char*, ...) {}
+    bool initializeDecoder() { return true; }
+    uint32_t min3(uint32_t a, uint32_t b, uint32_t c) { return min(a, min(b, c)); }
+
+    @TS@
+};
+
+struct Scheduler {
+    bool m_f_audioTaskIsRunning = true, m_f_I2S_init = true;
+    uint32_t ticks = UINT32_MAX - 110, cost = 39, iterations = 0, breaks = 0;
+    int CODEC_AAC = 2, m_codec = CODEC_AAC;
+    TickType_t xTaskGetTickCount() { return ticks; }
+    void vTaskDelay(uint32_t n) {
+        assert(n == 1 || n == 2);
+        ticks += n;
+        if (n == 2) ++breaks;
+    }
+    void vTaskDelete(void*) {}
+    void performAudioTask() {
+        ticks += cost;
+        if (++iterations == 40) m_f_audioTaskIsRunning = false;
+    }
+    @TASK@
+};
+
+static void checkPcm() {
+    struct {
+        int16_t data[4096];
+        int16_t* get() { return data; }
+    } m_out16;
+    int32_t outbuf[4096 + 2];
+    for (int i = 0; i < 4096; ++i) m_out16.data[i] = static_cast<int16_t>(i * 17);
+    m_out16.data[0] = INT16_MIN;
+    m_out16.data[1] = INT16_MAX;
+    for (size_t m_validSamples : {0, 2, 2048, 4096}) {
+        std::fill_n(outbuf, 4098, 77);
+        @COPY@
+        for (size_t i = 0; i < m_validSamples; ++i)
+            assert(outbuf[i] == static_cast<int32_t>(m_out16.data[i]) * 65536);
+        assert(outbuf[m_validSamples] == 77 && outbuf[m_validSamples + 1] == 77);
+    }
+}
+
+int main() {
+    checkPcm();
+    Scheduler heavy, light, other;
+    heavy.audioTask();
+    light.cost = 7;
+    light.audioTask();
+    other.m_codec = 1;
+    other.audioTask();
+    assert(heavy.breaks >= 9 && heavy.breaks <= 12);
+    assert(light.breaks == 0 && other.breaks == 0);
+
+    Pump gap, burst, stalled, chunked;
+    gap.left = Pump::packet;
+    gap.processWebStreamTS();
+    assert(gap.polls == 2 && gap.InBuff.n == 184);
+    gap.processWebStreamTS();
+    assert(gap.polls == 3 && gap.InBuff.n == 184);
+    stalled.left = 2 * Pump::packet;
+    stalled.stall = true;
+    stalled.processWebStreamTS();
+    assert(stalled.polls == 2 && stalled.InBuff.n == 184);
+
+    burst.m_audioFileSize = 20 * Pump::packet;
+    burst.left = 57;
+    burst.processWebStreamTS();
+    assert(burst.InBuff.n == 0 && burst.m_pwsst.ts_packetPtr == 57);
+    burst.left = burst.m_audioFileSize - 57;
+    burst.processWebStreamTS();
+    assert(burst.InBuff.n == 8 * 184 && !burst.m_f_continue);
+    burst.processWebStreamTS();
+    burst.processWebStreamTS();
+    assert(burst.InBuff.n == 20 * 184 && burst.m_f_continue);
+    for (uint32_t i = 0; i < burst.InBuff.n; ++i)
+        assert(burst.InBuff.data[i] == uint8_t(i / 184 * 188 + 4 + i % 184));
+
+    chunked.m_f_chunked = true;
+    chunked.left = Pump::packet + 1;
+    chunked.processWebStreamTS();
+    assert(chunked.chunks == 2 && chunked.InBuff.n == 184 && chunked.m_f_continue);
+    puts("AAC stereo, watchdog scheduling, TS burst, partial packet, empty socket, stalled read and chunk end OK");
+}

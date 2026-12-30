@@ -21,14 +21,16 @@ test('boot tries fixed and saved networks, then actually opens setup if all atte
   ]) {
     const calls = [];
     const context = vm.createContext({ creds:saved.map(([ssid,pass])=>({ssid,pass})),credCount:saved.length,
-      loadCredentials(){}, hostname:()=>'', WiFi:{setHostname(){},persistent(){},mode(){},setSleep(){},setAutoReconnect(){}},
+      loadCredentials(){}, hostname:()=>'', WiFi:{setHostname(){},persistent(){},onEvent(cb){context.onWifi=cb;},mode(){},setSleep(){},setAutoReconnect(){}},
       FIXED_WIFI_SSID:fixed[0], FIXED_WIFI_PASS:fixed[1], WIFI_STA:1, WifiRunMode:{STA_OK:'sta',AP_CONFIG:'ap'},
       tryNetwork(ssid,pass){const key=ssid+'/'+pass;calls.push(key);return key===available;},
       startConfigPortal(){assert.equal(context._mode,'ap');calls.push('setup');}
     });
     const code = body.replace(/#if defined\(SIMPLE_RADIO_FIXED_WIFI\)\r?\n([^]*?)#endif/g, (_, fixedCode)=>withFixed?fixedCode:'')
+      .replace('[](arduino_event_id_t event)', '(event) =>')
       .replaceAll('.c_str()','').replaceAll('WifiRunMode::','WifiRunMode.').replace(/\b(?:bool|size_t) /g,'let ');
     vm.runInContext('(function(){'+code+'})()',context);
+    assert.equal(typeof context.onWifi,'function');
     assert.deepEqual(calls,expected);assert.equal(context._mode,available?'sta':'ap');
     assert.deepEqual(context.creds.map(n=>[n.ssid,n.pass]),saved);
   }

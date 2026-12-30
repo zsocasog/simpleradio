@@ -28,6 +28,7 @@
 #include "../audio/spectrum_log.h"
 #include <ArduinoJson.h>
 #include <LittleFS.h>
+#include "../storage/ota_access.h"
 #include <LovyanGFX.hpp>
 #include <esp_heap_caps.h>
 #include <freertos/queue.h>
@@ -1190,6 +1191,7 @@ void ArtworkCache::notifyAudioConnectResult(bool connected) {
 }
 
 bool ArtworkCache::idlePrewarmCancellationRequested() {
+  if (OtaAccess::paused()) return true;
   if (!downloadMutex) return false;
   bool requested = false;
   if (xSemaphoreTake(downloadMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
@@ -1257,14 +1259,19 @@ bool ArtworkCache::takeDownloadResult(String& url, String& path, bool& success, 
 
 void ArtworkCache::downloadTask(void* param) {
   ArtworkCache* cache = static_cast<ArtworkCache*>(param);
+  ArtworkDownloadJob* job = nullptr;
   for (;;) {
-    ArtworkDownloadJob* job = nullptr;
-    if (xQueueReceive(artworkJobQueue, &job, portMAX_DELAY) != pdTRUE) continue;
+    if (!job && xQueueReceive(artworkJobQueue, &job, portMAX_DELAY) != pdTRUE) continue;
+    // Don't count a sleeping queue consumer as a reader. Retain the job if
+    // the filesystem was reserved between enqueue and dequeue.
+    OtaAccess::Session storage;
+    if (!storage) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
     const bool diskJob = job && job->kind != ArtworkJobKind::AlbumSearch && job->kind != ArtworkJobKind::PickerLogo;
     const bool thumbnailJob = job && job->kind == ArtworkJobKind::Thumbnail;
     const bool statsJob = job && job->kind == ArtworkJobKind::CacheStats;
     const uint32_t diskWritesBefore = cache->lcdDiskWrites.load();
     runDownloadJob(job);
+    job = nullptr;
     // runDownloadJob has returned: its Strings, vectors, HTTP clients and image
     // leases are gone before another caller may enter the image pipeline.
     // Metadata scanning stays below audio/network priority, on the existing
@@ -1276,7 +1283,7 @@ void ArtworkCache::downloadTask(void* param) {
     // stops. Budget enforcement before disk writes still measures real usage.
     const bool unchangedThumbnail = thumbnailJob && cache->lcdDiskWrites.load() == diskWritesBefore;
     if (diskJob && !statsJob && !unchangedThumbnail) cache->cacheStatsPending.store(true);
-    if (cache->cacheStatsPending.load() && !PlayerState::instance().snapshot().playing) cache->refreshCacheStats();
+    if (!OtaAccess::paused() && cache->cacheStatsPending.load() && !PlayerState::instance().snapshot().playing) cache->refreshCacheStats();
     cache->markDownloadFinished();
   }
 }
@@ -1895,7 +1902,7 @@ static bool artistCreditTitleMatch(const String& foundArtist, String foundTitle,
 // Only evidence from this result row can qualify its own release for recovery.
 struct CreditEvidence {
   bool swapped = false;
-  bool slash = false;
+  bool recoveryOnly = false;
 };
 
 // Reconcile explicit featured credits across artist/title fields only after
@@ -1952,15 +1959,23 @@ static bool contextualCreditTrackMatch(const String& foundArtist, const String& 
       });
   if (evidence) {
     evidence->swapped = verdict.swapped;
+    if (!verdict.matched() && (fa.feature || ft.feature) && (wa.feature || wt.feature) &&
+        normalizeArtworkText(cleanFound) == normalizeArtworkText(cleanWanted) &&
+        ArtworkCreditPolicy::reciprocalDuo(
+            ArtworkCreditPolicy::split(foundMain.c_str()), ArtworkCreditPolicy::split(foundGuests.c_str()),
+            ArtworkCreditPolicy::split(wantedMain.c_str()), ArtworkCreditPolicy::split(wantedGuests.c_str()))) {
+      evidence->recoveryOnly = true;
+      return true;
+    }
     // Keep literal slashes only on a second pass after the ordinary checks.
     if (!verdict.matched() && (foundArtist.indexOf('/') >= 0 || foundTitle.indexOf('/') >= 0 ||
                                wantedArtist.indexOf('/') >= 0 || wantedTitle.indexOf('/') >= 0)) {
-      evidence->slash = ArtworkCreditPolicy::slashGuest(
+      evidence->recoveryOnly = ArtworkCreditPolicy::slashGuest(
           ArtworkCreditPolicy::split(credits(fa.main, {}, true).c_str()),
           ArtworkCreditPolicy::split(credits(fa.guest, ft.guest, true).c_str()),
           ArtworkCreditPolicy::split(credits(wa.main, {}, true).c_str()),
           ArtworkCreditPolicy::split(credits(wa.guest, wt.guest, true).c_str()));
-      if (evidence->slash) return true;
+      if (evidence->recoveryOnly) return true;
     }
   }
   if (reason) *reason = ArtworkCreditPolicy::label(verdict.reason);
@@ -2187,7 +2202,7 @@ static AlbumArtworkKind storeArtworkKind(const StoreArtworkAlbum& album, const S
     if (!name.length() || normalizeArtworkText(owner) != name) return kind;
     // Keep the release-type, compilation, VA and collection checks intact.
     kind = albumArtworkKind(owner, owner, title, type, collection);
-  } else if (!album.evidence.slash) return kind;
+  } else if (!album.evidence.recoveryOnly) return kind;
   if (kind == AlbumArtworkKind::Album || kind == AlbumArtworkKind::Single)
     return AlbumArtworkKind::CreditRecovery;
   return kind;
@@ -2309,6 +2324,7 @@ std::vector<String> ArtworkCache::resolveAlbumArtworkUrls(const String& artist, 
   ArtworkJson::Allocator jsonAllocator;
   JsonDocument doc(&jsonAllocator);
   auto cancelled = [&]() {
+    if (OtaAccess::paused()) return true;
     PlayerStateSnapshot current = PlayerState::instance().snapshot();
     return !audioConnectionReady || !current.playing || current.artist != artist || current.title != title;
   };
@@ -2419,7 +2435,7 @@ std::vector<String> ArtworkCache::resolveAlbumArtworkUrls(const String& artist, 
     ArtworkPhaseTrace phase("artist-alias-verification");
     // Keep the current provider's result list intact while checking identity.
     JsonDocument identity(doc.allocator());
-    if (!fetchMusicBrainz("http://musicbrainz.org/ws/2/artist/" + search.artistMbid +
+    if (!fetchMusicBrainz("https://musicbrainz.org/ws/2/artist/" + search.artistMbid +
                           "?fmt=json&inc=aliases", &identity) ||
         identity["id"].as<String>() != search.artistMbid) return;
     const String canonical = identity["name"] | "";
@@ -2523,7 +2539,7 @@ std::vector<String> ArtworkCache::resolveAlbumArtworkUrls(const String& artist, 
     String ownTitle = albumTitleForSearch(lookupTitle);
     ownTitle.replace('"', ' ');
     const String recordingQuery = "recording:\"" + ownTitle + "\" AND artist:(" + primaryArtist + ")";
-    const String mbUrl = "http://musicbrainz.org/ws/2/recording/?fmt=json&limit=16&query=" +
+    const String mbUrl = "https://musicbrainz.org/ws/2/recording/?fmt=json&limit=16&query=" +
                          encodeArtworkQuery(recordingQuery);
     bool mbOk = false;
     if (!search.musicBrainz.retrying() || !search.retryReleaseGroup) {
@@ -2631,7 +2647,7 @@ std::vector<String> ArtworkCache::resolveAlbumArtworkUrls(const String& artist, 
     // providers a chance to identify the original album before downloading it.
     if (search.musicBrainz.canRequest() && (fallbacks.singles.empty() || search.musicBrainz.retrying())) {
       const String groupQuery = "releasegroup:\"" + ownTitle + "\" AND artist:(" + primaryArtist + ")";
-      if (fetchMusicBrainz("http://musicbrainz.org/ws/2/release-group/?fmt=json&limit=8&query=" +
+      if (fetchMusicBrainz("https://musicbrainz.org/ws/2/release-group/?fmt=json&limit=8&query=" +
                            encodeArtworkQuery(groupQuery))) {
         JsonArray groups = doc["release-groups"].as<JsonArray>();
         for (JsonObject group : groups) {
@@ -2711,8 +2727,8 @@ std::vector<String> ArtworkCache::resolveAlbumArtworkUrls(const String& artist, 
     albumArtTrace("Deezer response: %s (%lums)", deezerOk ? "ok" : "failed",
                   static_cast<unsigned long>(millis() - requestStartedMs));
     if (deezerOk) {
-      // A spelling recovery must never consume a regular album verification slot.
-      std::vector<StoreArtworkAlbum> albums, slashAlbums;
+      // Recovery rows must never consume a regular album verification slot.
+      std::vector<StoreArtworkAlbum> albums, recoveryAlbums;
       JsonObject incompleteTrack, creditHint;
       JsonArray tracks = doc["data"].as<JsonArray>();
       albumArtTrace("Deezer returned %u track(s)", static_cast<unsigned>(tracks.size()));
@@ -2743,8 +2759,8 @@ std::vector<String> ArtworkCache::resolveAlbumArtworkUrls(const String& artist, 
           albumArtTrace("Deezer %s match: %s - %s", artworkMatchLabel(quality),
                         foundArtist.c_str(), foundTitle.c_str());
           const String id = track["album"]["id"].as<String>();
-          if (evidence.slash && (!albums.empty() || !fallbacks.empty() || !search.creditCovers.empty())) continue;
-          auto& target = evidence.slash ? slashAlbums : albums;
+          if (evidence.recoveryOnly && (!albums.empty() || !fallbacks.empty() || !search.creditCovers.empty())) continue;
+          auto& target = evidence.recoveryOnly ? recoveryAlbums : albums;
           bool duplicate = false;
           for (StoreArtworkAlbum& existing : target) {
             if (existing.id == id) {
@@ -2775,7 +2791,7 @@ std::vector<String> ArtworkCache::resolveAlbumArtworkUrls(const String& artist, 
           const int quality = credits.length() ? matchCandidate(credits, foundTitle, &evidence) : 0;
           if (quality) {
             albumArtTrace("Deezer detailed recording credits: %s", credits.c_str());
-            auto& target = evidence.slash ? slashAlbums : albums;
+            auto& target = evidence.recoveryOnly ? recoveryAlbums : albums;
             target.push_back({incompleteTrack["album"]["id"].as<String>(),
                               incompleteTrack["album"]["title"] | "", incompleteTrack["album"]["cover_medium"] | "",
                               credits, quality, detail["release_date"] | ""});
@@ -2785,7 +2801,7 @@ std::vector<String> ArtworkCache::resolveAlbumArtworkUrls(const String& artist, 
         }
       }
       findSharedSingle(tracks, false, artist, lookupTitle, albums);
-      if (albums.empty() && fallbacks.empty() && search.creditCovers.empty()) albums.swap(slashAlbums);
+      if (albums.empty() && fallbacks.empty() && search.creditCovers.empty()) albums.swap(recoveryAlbums);
       doc.clear();
       rankStoreArtworkAlbums(albums);
       // Search results normally omit album.artist. Verify ownership once on
@@ -2859,8 +2875,8 @@ std::vector<String> ArtworkCache::resolveAlbumArtworkUrls(const String& artist, 
     albumArtTrace("iTunes response: %s (%lums)", itunesOk ? "ok" : "failed",
                   static_cast<unsigned long>(millis() - requestStartedMs));
     if (itunesOk && doc["results"].is<JsonArray>()) {
-      // A spelling recovery must never consume a regular album verification slot.
-      std::vector<StoreArtworkAlbum> albums, slashAlbums;
+      // Recovery rows must never consume a regular album verification slot.
+      std::vector<StoreArtworkAlbum> albums, recoveryAlbums;
       JsonArray results = doc["results"].as<JsonArray>();
       albumArtTrace("iTunes returned %u result(s)", static_cast<unsigned>(results.size()));
       for (JsonObject result : results) {
@@ -2870,9 +2886,18 @@ std::vector<String> ArtworkCache::resolveAlbumArtworkUrls(const String& artist, 
         // A shorter query or a different storefront must never relax the
         // recording check or start further alias/context searches.
         CreditEvidence evidence;
-        const int quality = alternate
+        int quality = alternate
             ? (exactTrackMatch(foundArtist, foundTitle, artist, lookupTitle, false, false, &search.artistAliases) ? 4 : 0)
             : matchCandidate(foundArtist, foundTitle, &evidence);
+        if (!quality && !alternate && !search.artistIdentityAmbiguous && result["artistId"] == ArtworkCreditPolicy::ATC_ITUNES_ID &&
+            ArtworkCreditPolicy::itunesArtistAlias(result["artistId"].as<unsigned long>(),
+                normalizeArtworkText(foundArtist).c_str(), normalizeArtworkText(artist).c_str()) &&
+            normalizeArtworkText(foundTitle) == normalizeArtworkText(lookupTitle) &&
+            exactTrackMatch(foundArtist, foundTitle, foundArtist, lookupTitle)) {
+          evidence.recoveryOnly = true;
+          quality = -1;
+          albumArtTrace("iTunes artist identity confirmed by catalogue ID: %s", foundArtist.c_str());
+        }
         if (quality) {
           albumArtTrace("iTunes %s match: %s - %s", artworkMatchLabel(quality),
                         foundArtist.c_str(), foundTitle.c_str());
@@ -2886,8 +2911,8 @@ std::vector<String> ArtworkCache::resolveAlbumArtworkUrls(const String& artist, 
               if (!artworkMatchNeedsVerifiedAlbum(quality)) addCandidate(cover, AlbumArtworkKind::Compilation, albumTitle);
               continue;
             }
-            if (evidence.slash && (!albums.empty() || !fallbacks.empty())) continue;
-            auto& target = evidence.slash ? slashAlbums : albums;
+            if (evidence.recoveryOnly && (!albums.empty() || !fallbacks.empty())) continue;
+            auto& target = evidence.recoveryOnly ? recoveryAlbums : albums;
             bool duplicate = false;
             for (StoreArtworkAlbum& existing : target) {
               if (existing.id == id) {
@@ -2928,7 +2953,7 @@ std::vector<String> ArtworkCache::resolveAlbumArtworkUrls(const String& artist, 
         }
       }
       if (!alternate) findSharedSingle(results, true, artist, lookupTitle, albums);
-      if (albums.empty() && urls.empty() && fallbacks.empty()) albums.swap(slashAlbums);
+      if (albums.empty() && urls.empty() && fallbacks.empty()) albums.swap(recoveryAlbums);
       doc.clear();
       rankStoreArtworkAlbums(albums);
       // A single batched lookup provides the real album artists. A missing

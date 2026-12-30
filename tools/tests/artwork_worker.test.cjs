@@ -23,6 +23,8 @@ const initCode = body('bool ArtworkCache::startWorker()')
   .replace(/ArtworkCache::downloadTask/g, 'downloadTask');
 const submitCode = body('bool ArtworkCache::queueDownloadJob(').replace('&job', 'job');
 const loopCode = body('void ArtworkCache::downloadTask(')
+  .replace('OtaAccess::Session storage;', 'const storage = !paused();')
+  .replaceAll('OtaAccess::paused()', 'paused()')
   .replace('ArtworkCache* cache = static_cast<ArtworkCache*>(param);', 'const cache = param;')
   .replace('ArtworkDownloadJob* job = nullptr;', 'let job = null;')
   .replace('const bool diskJob = job && job->kind != ArtworkJobKind::AlbumSearch && job->kind != ArtworkJobKind::PickerLogo;',
@@ -38,6 +40,7 @@ function harness() {
     artworkQueueStorage: {}, artworkWorkerStack: { bytes: 12288, internal: true },
     ARTWORK_TASK_STACK_BYTES: 12288, ARTWORK_TASK_PRIORITY: 0, ARTWORK_TASK_CORE: -1,
     portMAX_DELAY: Infinity, pdTRUE: 1, nullptr: null,
+    paused:()=>false,pdMS_TO_TICKS:n=>n,vTaskDelay(){throw Error('unexpected sleep');},
     queueCreates: 0, taskCreates: 0, pending: [], received: [], done: 0, stats: 0, traces: [],
     heap: { total: 44744, largest: 12276 },
     queueFailure: false, taskFailure: false, allocations: 0, heldResources: 0,
@@ -79,6 +82,16 @@ function harness() {
   };
   return c;
 }
+
+test('a job dequeued during filesystem OTA waits for remount and runs exactly once',()=>{
+  const c=harness(),job={kind:'logo'};
+  c.startWorker();c.queueDownloadJob(job);
+  let waits=0;
+  c.paused=()=>waits<3;
+  c.vTaskDelay=()=>{assert.equal(c.received.length,0);assert.equal(c.done,0);++waits;};
+  c.run();
+  assert.equal(waits,3);assert.equal(c.received.length,1);assert.equal(c.received[0],job);assert.equal(c.done,1);
+});
 
 test('the reported 44744 total/12276 largest heap cannot allocate the old stack, but starts the static worker', () => {
   const c = harness();

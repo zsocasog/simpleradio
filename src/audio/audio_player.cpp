@@ -9,8 +9,9 @@
 #include "../state/player_state.h"
 #include "../config/app_config.h"
 #include "../config/logging.h"
-#include "../config/pins.h"
+#include "../config/hardware_config.h"
 #include "../web/tx_budget.h"
+#include "../storage/ota_progress.h"
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -483,6 +484,7 @@ void AudioPlayer::streamFailed() {
 }
 
 bool AudioPlayer::networkStillRequested() {
+  if (OtaProgress::holding()) return false;
   PlayerState::instance().refreshPlaybackControls(controls);
   return controls.playing && controls.streamUrl == lastStreamUrl && WiFi.isConnected();
 }
@@ -568,7 +570,35 @@ void AudioPlayer::loop() {
   }
 }
 
+void AudioPlayer::stopStream() {
+  SimpleRadioAudio::setHlsOwner(false);
+  ArtworkCache::instance().notifyAudioConnectResult(false);
+  audio.stopSong();
+  resetQueuedAudioEventCache();
+  lastStreamUrl = "";
+  lastCodecName[0] = '\0';
+  PlayerState::instance().setStreamConnectionState(StreamConnectionState::Idle, 0);
+  audioLoopStallCount = 0;
+}
+
+void AudioPlayer::serviceUpdate() {
+  // Main owns the pump only if task creation failed. Never call stopSong()
+  // from AsyncTCP or concurrently with the library's stream operations.
+  if (taskStarted && xTaskGetCurrentTaskHandle() != taskHandle) return;
+  if (OtaProgress::current() != OtaProgress::Stopping) return;
+  AudioSpectrum::instance().setEnabled(false, 0);
+  if (lastPlaying || audio.isRunning()) stopStream();
+  lastPlaying = false;
+  retry = {};
+  if (audioEventQueue) xQueueReset(audioEventQueue);
+  OtaProgress::audioStopped();
+}
+
 void AudioPlayer::service() {
+  if (OtaProgress::holding()) {
+    serviceUpdate();
+    return;
+  }
 #if SIMPLE_RADIO_RUNTIME_DIAGNOSTICS
   RuntimeProbe::setPumpStage(1);
   struct PumpStageExit { ~PumpStageExit() { RuntimeProbe::setPumpStage(0); } } pumpStageExit;
@@ -607,14 +637,7 @@ void AudioPlayer::service() {
       }
     } else {
       streamControlOperation = true;
-      SimpleRadioAudio::setHlsOwner(false);
-      ArtworkCache::instance().notifyAudioConnectResult(false);
-      audio.stopSong();
-      resetQueuedAudioEventCache();
-      lastStreamUrl = "";
-      lastCodecName[0] = '\0';
-      PlayerState::instance().setStreamConnectionState(StreamConnectionState::Idle, 0);
-      audioLoopStallCount = 0;
+      stopStream();
       delay(50);
     }
   }

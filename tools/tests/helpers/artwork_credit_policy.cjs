@@ -26,6 +26,9 @@ const slashSpelling=new Function('creditLetter','slashSpelling','a','b',
   syntax(body('constexpr bool slashSpelling('))).bind(null,c=>c>='a'&&c<='z',(...args)=>slashSpelling(...args));
 const slashGuest=new Function('MAX_CREDITS','slashSpelling','fm','fg','wm','wg',
   syntax(body('constexpr bool slashGuest(')).replace('let used[MAX_CREDITS] = {};','const used=Array(MAX_CREDITS).fill(false);')).bind(null,12,slashSpelling);
+const reciprocalDuo=new Function('fm','fg','wm','wg',syntax(body('constexpr bool reciprocalDuo(')));
+const itunesArtistAlias=new Function('ATC_ITUNES_ID','artistId','found','wanted',syntax(body('constexpr bool itunesArtistAlias(')))
+  .bind(null,Number(source.match(/ATC_ITUNES_ID = (\d+);/)[1]));
 const compareCode=syntax(body('constexpr Verdict compare(')).replace('let usedMain[MAX_CREDITS] = {};','const usedMain=Array(MAX_CREDITS).fill(false);').replace(/\(let name, let mainOnly\)/g,'(name,mainOnly)');
 const swappedLeads=new Function('foundMain','foundGuests','wantedMain','wantedGuests',
   syntax(body('constexpr bool swappedLeads(')).replace('const Credits& list, let name','list, name'));
@@ -33,4 +36,4 @@ const compare=new Function('Reason','verdict','MAX_CREDITS','shortenedName','swa
 const creditLetter=new Function('c',body('constexpr bool creditLetter('));
 const compactPlusMatch=new Function('MAX_CREDIT_BYTES','creditLetter','left','right',
   syntax(body('constexpr bool compactPlusMatch('))).bind(null,384,creditLetter);
-module.exports={split,shortenedName,compare,compactPlusMatch,slashGuest,label:reason=>new Function('Reason','reason',syntax(body('constexpr const char* label(')))(Reason,reason)};
+module.exports={split,shortenedName,compare,compactPlusMatch,slashGuest,reciprocalDuo,itunesArtistAlias,label:reason=>new Function('Reason','reason',syntax(body('constexpr const char* label(')))(Reason,reason)};

@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 namespace TouchControls {
-enum class View { Player, Toolbar, InlineVolume, Settings, FooterChoices, ThemeChoices, Brightness, Stations, Standby, Disabled };
+enum class View { Player, Toolbar, InlineVolume, Settings, FooterChoices, ThemeChoices, Brightness, Equalizer, EqPresets, Stations, Standby, Disabled };
 // Incomplete FT6x36 reports can occur between valid points at lift-off.
 // Keep them separate from a bus failure or an unsupported third finger.
 enum class Contact { Released, Single, Pair, Unstable, Cancel };
@@ -11,6 +11,8 @@ struct Point { int x = 0, y = 0, id = -1; };
 enum class Action {
   None, Reveal, Dismiss, DismissGuide, GuidePrevious, GuideNext, Back, Previous, TogglePlay, Next, Stations, Volume, Settings,
   FooterChoices, FooterGroup, ThemeChoices, SelectChoice, ToggleLed, ToggleInvert, Brightness, BrightnessMode, BrightnessDrag,
+  Equalizer, EqClassic, EqGraphic, EqPresets, EqReset, EqSelect, EqDrag, EqCommit, EqLess, EqMore,
+  EqPreset, EqPrevious, EqNext,
   Quieter, Louder, Mute, VolumeDrag, PlayerVolume, PlayerMute, PreviewBrightness, CommitBrightness, CycleFooter,
   StationRow, HoldList, Browse, Wake
 };
@@ -33,6 +35,42 @@ constexpr Button settingsRows[] = {
   {Action::ToggleLed, {18, 262, 444, 46}}
 };
 constexpr Rect backButton{4, 4, 64, 54};
+namespace Eq {
+constexpr Rect shortcut{288, 7, 174, 48};
+constexpr Rect classic{72, 7, 82, 48}, graphic{156, 7, 96, 48}, presets{262, 7, 206, 48};
+constexpr Rect less{14, 262, 92, 54}, more{374, 262, 92, 54};
+constexpr Rect previous{342, 4, 62, 54}, next{410, 4, 62, 54};
+constexpr int top = 80, bottom = 212, perPage = 8;
+constexpr Rect preset(int index) { return {14 + 230 * (index % 2), 64 + 63 * (index / 2), 222, 56}; }
+constexpr int presetAt(int x, int y) {
+  for (int i = 0; i < perPage; ++i) if (preset(i).contains(x, y)) return i;
+  return -1;
+}
+constexpr int count(bool ten) { return ten ? 10 : 3; }
+constexpr int left(int band, bool ten) { return 15 + band * (450 / count(ten)); }
+constexpr int bandAt(int x, bool ten) {
+  return x < 15 || x >= 465 ? -1 : (x - 15) / (450 / count(ten));
+}
+constexpr int maximum(bool ten) { return ten ? 12 : 6; }
+constexpr int gain(int y, bool ten) {
+  return y <= top ? maximum(ten) : y >= bottom ? -12 :
+      maximum(ten) - ((y - top) * (maximum(ten) + 12) + (bottom - top) / 2) / (bottom - top);
+}
+constexpr int thumb(int db, bool ten) {
+  const int range = maximum(ten) + 12;
+  return top + ((maximum(ten) - db) * (bottom - top) + range / 2) / range;
+}
+constexpr Action target(int x, int y, bool ten) {
+  if (backButton.contains(x,y)) return Action::Back;
+  if (classic.contains(x,y)) return Action::EqClassic;
+  if (graphic.contains(x,y)) return Action::EqGraphic;
+  if (presets.contains(x,y)) return ten ? Action::EqPresets : Action::EqReset;
+  if (less.contains(x,y)) return Action::EqLess;
+  if (more.contains(x,y)) return Action::EqMore;
+  if (y < 62 || y >= 258 || bandAt(x,ten) < 0) return Action::None;
+  return y < 227 ? Action::EqDrag : Action::EqSelect;
+}
+}
 constexpr Rect themeRect(int i) {
   return {18 + (i % 2) * 226, 64 + (i / 2) * 79, 218, 69};
 }
@@ -128,7 +166,14 @@ constexpr Action target(View view, int x, int y, int group = 0, bool scheduled =
   switch (view) {
     case View::Player: return Action::Reveal;
     case View::Toolbar: return y < 246 ? Action::Dismiss : buttonAt(toolbarButtons, x, y);
-    case View::Settings: return backButton.contains(x, y) ? Action::Back : buttonAt(settingsRows, x, y);
+    case View::Settings:
+      if (Eq::shortcut.contains(x,y)) return Action::Equalizer;
+      return backButton.contains(x, y) ? Action::Back : buttonAt(settingsRows, x, y);
+    case View::EqPresets:
+      if (backButton.contains(x,y)) return Action::Back;
+      if (Eq::previous.contains(x,y)) return Action::EqPrevious;
+      if (Eq::next.contains(x,y)) return Action::EqNext;
+      return Eq::presetAt(x,y) >= 0 ? Action::EqPreset : Action::None;
     case View::Brightness:
       if (backButton.contains(x, y)) return Action::Back;
       if (brightnessModeAt(x, y) >= 0) return Action::BrightnessMode;

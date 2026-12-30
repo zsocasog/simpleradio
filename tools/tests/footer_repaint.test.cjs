@@ -41,7 +41,7 @@ function harness() {
     taskStarted: true, pendingMutex: {}, pendingConfigApply: atomic(), pendingActivity: atomic(), pendingArtworkRefresh: atomic(),
     pdTRUE: 1, pdMS_TO_TICKS: v => v, xSemaphoreTake: () => 0, xSemaphoreGive() { throw Error('Unowned mutex'); },
     applyConfigNow: () => requests.push('config'), notifyActivityNow: () => requests.push('activity'),
-    refreshArtworkNow: () => requests.push('artwork'), tickNow() {},
+    refreshArtworkNow: () => requests.push('artwork'), tickNow() {}, restoreAfterUpdate() {},
   });
   const growth = cpp.match(/static int growthForFooter\(uint8_t key\) (\{[^]*?\n\})/)[1];
   vm.runInContext('function growthForFooter(key) '+js(growth).replace(/^#.*$/gm,'').replaceAll('DisplayFooterMode::','DisplayFooterMode.'),c);

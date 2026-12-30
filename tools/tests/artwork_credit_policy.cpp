@@ -74,6 +74,15 @@ static_assert(!darkside("alan walker", "au/ra & tomine harket", "aura, tomine ha
 static_assert(match("timbaland", "nelly furtado & soshy", "nelly furtado", "timbaland, soshy").matched());
 static_assert(match("a", "b & c & d", "b", "d, a, c").matched());
 static_assert(!match("a", "b", "b", "a").matched());
+static_assert(!match("kygo", "kodaline", "kodaline", "kygo").matched());
+static_assert(reciprocalDuo(split("kygo"), split("kodaline"), split("kodaline"), split("kygo")));
+static_assert(reciprocalDuo(split("martin solveig"), split("alma"), split("alma"), split("martin solveig")));
+static_assert(!reciprocalDuo(split("a"), split("b"), split("b"), split("a")));
+static_assert(!reciprocalDuo(split("kygo"), split("kodaline & other"), split("kodaline"), split("kygo")));
+static_assert(!reciprocalDuo(split("kygo"), split("kygo"), split("kygo"), split("kygo")));
+static_assert(itunesArtistAlias(1451667444, "a touch of class", "atc"));
+static_assert(!itunesArtistAlias(1, "a touch of class", "atc"));
+static_assert(!itunesArtistAlias(1451667444, "a tribute concert", "atc"));
 static_assert(!match("a", "b & c", "b", "a & d").matched());
 static_assert(!match("a", "b & c & extra", "b", "a & c").matched());
 static_assert(!match("a", "a & b", "b", "a & b").matched());

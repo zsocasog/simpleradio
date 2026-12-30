@@ -5,6 +5,14 @@ dependencies are downloaded during the build from the sources and versions
 listed in `platformio.ini`; their original copyright and license terms remain
 unchanged.
 
+## Arduino-ESP32 USB Serial/JTAG
+
+The ESP32-S3 build uses the Apache-2.0 licensed
+[HWCDC.cpp from Arduino-ESP32 3.3.13](https://github.com/espressif/arduino-esp32/blob/3.3.13/cores/esp32/HWCDC.cpp).
+`tools/hwcdc_poll.py` generates a project-local copy that samples the latched
+host polling bit during monitor detection and clears it on a USB bus reset.
+The installed framework is unchanged.
+
 ## ESP32-audioI2S
 
 - Source: [schreibfaul1/ESP32-audioI2S](https://github.com/schreibfaul1/ESP32-audioI2S)
@@ -15,34 +23,41 @@ This is the main audio dependency and includes the decoder and audio
 processing functionality used by the firmware. Its license is also the reason
 SimpleRadio is distributed under GPLv3.
 
-The build applies version-guarded patches for HLS URL resolution, bounded
-TCP/TLS connection waits and cooperative, cancellable HTTP header polling.
-The patches live in `tools/patch_audio_hls.py` and `tools/patch_audio_network.py`;
-upstream decoder and PCM processing remain unchanged.
+The build applies version-guarded patches in `tools/patch_audio_*.py` for HLS,
+bounded network waits, I²S output monitoring and FLAC decoding. Local changes
+also bound MPEG-TS polling and allow periodic idle time during long AAC decodes.
+On the ESP32-S3 the FAAD build uses optimized floating-point code and hardware
+rounding for clipped 16-bit PCM. The stereo output loop copies only valid
+interleaved words. The decoder memory patch adapts three upstream fixes to
+the pinned revision:
+
+- [Bound FLAC output to the stereo buffer](https://github.com/schreibfaul1/ESP32-audioI2S/commit/bb6ca07a67b5e57775944c2e23ba0ae7d2de5317)
+- [Release floating-point AAC FFT tables](https://github.com/schreibfaul1/ESP32-audioI2S/commit/63e44bd39b9b9bc665fd5ec0ae416057d2e645fd)
+- [Compare FLAC workspace sizes in bytes](https://github.com/schreibfaul1/ESP32-audioI2S/commit/8d0b6932668696aa9233ed5fcc538229d2be6858)
 
 ## LovyanGFX
 
 - Source: [lovyan03/LovyanGFX](https://github.com/lovyan03/LovyanGFX)
-- Version: `1.2.25`
+- Version: `1.3.2`
 - License: FreeBSD license for the main library; bundled components and fonts
   retain their own notices.
 
 ## AsyncTCP
 
 - Source: [ESP32Async/AsyncTCP](https://github.com/ESP32Async/AsyncTCP)
-- Version: `3.4.10`
+- Version: `3.6.1`
 - License: GNU Lesser General Public License v3.0
 
 ## ESPAsyncWebServer
 
 - Source: [ESP32Async/ESPAsyncWebServer](https://github.com/ESP32Async/ESPAsyncWebServer)
-- Version: `3.9.6`
+- Version: `3.12.1`
 - License: GNU Lesser General Public License v3.0
 
 ## ArduinoJson
 
 - Source: [bblanchon/ArduinoJson](https://github.com/bblanchon/ArduinoJson)
-- Version: `7.4.2`
+- Version: `7.4.3`
 - License: MIT
 
 ## PubSubClient

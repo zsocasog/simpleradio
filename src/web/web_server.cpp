@@ -1,5 +1,6 @@
 #include "web_server.h"
 #include "../wifi/wifi_manager.h"
+#include "../wifi/discovery_link.h"
 #include <LittleFS.h>
 #include <ArduinoJson.h>
 #include <Update.h>
@@ -7,6 +8,7 @@
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 #include <esp_heap_caps.h>
+#include <esp_partition.h>
 #include <esp_app_desc.h>
 #include <sys/stat.h>
 #include <freertos/FreeRTOS.h>
@@ -17,10 +19,13 @@
 #include "../state/equalizer_json.h"
 #include "../state/state_storage.h"
 #include "../storage/ota_backup.h"
+#include "../storage/ota_access.h"
+#include "../storage/ota_progress.h"
 #include "../storage/write_only_file.h"
 #include "../storage/atomic_file.h"
 #include "../storage/job_ptr.h"
 #include "stored_file_response.h"
+#include "web_asset_policy.h"
 #include "../config/app_config.h"
 #include "../config/hardware_capabilities.h"
 #include "../stations/station_manager.h"
@@ -177,7 +182,7 @@ static void setWebControlEditing(uint32_t clientId, bool editing) {
 }
 static volatile bool displayActivityPending = false;
 static volatile bool displayConfigRefreshPending = false;
-static volatile bool rebootPending = false;
+static std::atomic<bool> rebootPending{false};
 static unsigned long rebootAt = 0;
 static std::atomic<bool> otaUploadActive{false};
 static std::atomic<bool> storedReadInProgress{false};
@@ -189,6 +194,12 @@ static size_t otaUploadedBytes = 0;
 static uint32_t otaUploadGeneration = 0;
 static unsigned long otaUploadLastMs = 0;
 static String otaUploadError;
+static bool stationStorageBusy();
+static bool settingsSavePending();
+// These legacy HTTP routes keep a file open across AsyncTCP callbacks.
+// The client must finish first, never wait on the same TCP event loop.
+static unsigned staticFileClients = 0;
+static File bulkLogoFile, browserArtworkFile;
 
 static String htmlEscape(String value) {
   value.replace("&", "&amp;");
@@ -256,15 +267,57 @@ static void processDisplayRequests() {
 }
 
 static void requestReboot() {
-  rebootPending = true;
   rebootAt = millis() + 700;
+  rebootPending = true;
 }
 
-static void stopPlaybackForMaintenance() {
-  JsonDocument stopCmd;
-  stopCmd["play"] = false;
-  PlayerState::instance().applyCommand(stopCmd);
-  broadcastState(true);
+static void sendOtaSuccess(AsyncWebServerRequest* request) {
+  const auto& timing = OtaProgress::timing;
+  char result[180];
+  snprintf(result, sizeof(result),
+           "{\"ok\":true,\"rebooting\":true,\"lcd\":{\"frames\":%u,\"spanMs\":%u,\"maxGapMs\":%u,\"gapsOver100Ms\":%u}}",
+           unsigned(timing.frames.load()), unsigned(timing.spanMs.load()),
+           unsigned(timing.maxGapMs.load()), unsigned(timing.gapsOver100Ms.load()));
+  request->send(200, "application/json", result);
+  requestReboot();
+}
+
+static bool otaResumePlayback = false;
+
+static bool stopPlaybackForMaintenance() {
+  const bool retry = OtaProgress::current() == OtaProgress::Recovery;
+  OtaProgress::requestStop();
+  const uint32_t started = millis();
+  while (OtaProgress::current() == OtaProgress::Stopping) {
+    if (millis() - started >= 3000U) return false;
+    vTaskDelay(1);
+  }
+  if (!retry) {
+    auto& player = PlayerState::instance();
+    otaResumePlayback = player.snapshot().playing;
+    if (otaResumePlayback) {
+      JsonDocument stop;
+      stop["play"] = false;
+      player.applyCommand(stop);
+      // The display owns its update screen. Building a player model here
+      // could open an artwork file after the storage barrier has closed.
+      const String status = player.toJson();
+      if (updateCachedStateJson(status) && ws.count()) ws.textAll(status);
+    }
+  }
+  return true;
+}
+
+static void cancelMaintenance() {
+  if (!OtaProgress::holding()) return; // Rejected before the audio handshake.
+  const bool recovery = OtaAccess::paused();
+  if (!recovery && otaResumePlayback) {
+    JsonDocument resume;
+    resume["play"] = true;
+    PlayerState::instance().applyCommand(resume);
+    otaResumePlayback = false;
+  }
+  OtaProgress::fail(recovery);
 }
 
 static void clearOtaRuntimeBackups() {
@@ -348,7 +401,47 @@ static void remountLittleFsAfterFailedOta() {
     if (!LittleFS.begin(false)) return;
     otaFilesystemUnmounted = false;
   }
-  if (!otaFilesystemUnmounted && restoreOtaRuntimeFiles()) clearOtaRuntimeBackups();
+  if (restoreOtaRuntimeFiles()) {
+    clearOtaRuntimeBackups();
+    OtaAccess::resume();
+  }
+}
+
+static bool validFilesystemSize(size_t total) {
+  const auto* part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
+  return part && part->size == total;
+}
+
+static bool reserveOtaFilesystem() {
+  if (otaRuntimeBackupReady && OtaAccess::drained()) return true; // Retry after a failed remount/restore.
+  if (staticFileClients || bulkLogoFile || browserArtworkFile || stationStorageBusy() || settingsSavePending()) return false;
+  const uint32_t started = millis();
+  OtaAccess::pause();
+  while (!OtaAccess::drained()) {
+    if (millis() - started >= 3000U) {
+      OtaAccess::resume();
+      return false;
+    }
+    vTaskDelay(1);
+  }
+  Serial.printf("[ota] filesystem exclusive after %lums\n", static_cast<unsigned long>(millis() - started));
+  return true;
+}
+
+static void abortOtaUpload() {
+  if (Update.isRunning()) Update.abort();
+  if (otaFilesystemTarget) remountLittleFsAfterFailedOta();
+  cancelMaintenance();
+  otaUploadActive = false;
+}
+
+static void watchOtaDisconnect(AsyncWebServerRequest* request) {
+  const uint32_t generation = otaUploadGeneration;
+  request->onDisconnect([generation]() {
+    if (!otaUploadActive || generation != otaUploadGeneration) return;
+    Serial.printf("[ota] disconnected after %u bytes\n", static_cast<unsigned>(otaUploadedBytes));
+    abortOtaUpload();
+  });
 }
 
 static String otaErrorText(const String& fallback) {
@@ -361,9 +454,7 @@ static void failOtaUpload(AsyncWebServerRequest* request, const String& error) {
   otaUploadFailed = true;
   otaUploadError = otaErrorText(error);
   request->setAttribute("error", otaUploadError.c_str());
-  if (Update.isRunning()) Update.abort();
-  remountLittleFsAfterFailedOta();
-  otaUploadActive = false;
+  abortOtaUpload();
 }
 
 static String otaRequestPassword(AsyncWebServerRequest* request) {
@@ -380,15 +471,26 @@ static String jsonErrorResponse(const char* error) {
   return String("{\"ok\":false,\"error\":\"") + error + "\"}";
 }
 
-static bool beginOtaUpload(AsyncWebServerRequest* request, size_t total, int command, bool filesystemTarget) {
-  if (otaUploadActive && millis() - otaUploadLastMs > OTA_UPLOAD_STALE_MS) {
-    if (Update.isRunning()) Update.abort();
-    remountLittleFsAfterFailedOta();
-    otaUploadActive = false;
-  }
-
+static bool beginOtaUpload(AsyncWebServerRequest* request, size_t total, int command, bool filesystemTarget, bool validHeader) {
   request->setAttribute("otaAccepted", "0");
-  if (otaUploadActive) {
+  if (!request->hasParam("confirm") || request->getParam("confirm")->value() != "1") {
+    request->setAttribute("error", I18n::current().OTA_MISSING_CONFIRM);
+    return false;
+  }
+  if (otaRequestPassword(request) != SIMPLE_RADIO_OTA_PASSWORD) {
+    request->setAttribute("error", I18n::current().OTA_BAD_PASSWORD);
+    return false;
+  }
+  if (total == 0 || (filesystemTarget && !validFilesystemSize(total))) {
+    request->setAttribute("error", total ? I18n::current().OTA_UPLOAD_INCOMPLETE : I18n::current().OTA_EMPTY_FILE);
+    return false;
+  }
+  if (!validHeader) {
+    request->setAttribute("error", I18n::current().OTA_NOT_FIRMWARE_BIN);
+    return false;
+  }
+  if (otaUploadActive && millis() - otaUploadLastMs > OTA_UPLOAD_STALE_MS) abortOtaUpload();
+  if (otaUploadActive || rebootPending || otaUploadOk) {
     request->setAttribute("error", I18n::current().OTA_BUSY);
     return false;
   }
@@ -402,27 +504,8 @@ static bool beginOtaUpload(AsyncWebServerRequest* request, size_t total, int com
   otaUploadError = "";
   otaUploadedBytes = 0;
   otaFilesystemTarget = filesystemTarget;
-  otaFilesystemUnmounted = false;
   otaUploadLastMs = millis();
   request->setAttribute("otaOk", "0");
-
-  if (!request->hasParam("confirm") || request->getParam("confirm")->value() != "1") {
-    request->setAttribute("error", I18n::current().OTA_MISSING_CONFIRM);
-    otaUploadFailed = true;
-    return false;
-  }
-
-  if (otaRequestPassword(request) != SIMPLE_RADIO_OTA_PASSWORD) {
-    request->setAttribute("error", I18n::current().OTA_BAD_PASSWORD);
-    otaUploadFailed = true;
-    return false;
-  }
-
-  if (total == 0) {
-    request->setAttribute("error", I18n::current().OTA_EMPTY_FILE);
-    otaUploadFailed = true;
-    return false;
-  }
 
   otaUploadActive = true;
   const uint32_t storedReadWaitStarted = millis();
@@ -434,28 +517,45 @@ static bool beginOtaUpload(AsyncWebServerRequest* request, size_t total, int com
     }
     vTaskDelay(1);
   }
-  stopPlaybackForMaintenance();
-
+  const bool retryingRestore = otaRuntimeBackupReady;
   if (filesystemTarget) {
+    if (!reserveOtaFilesystem()) {
+      otaUploadActive = false;
+      request->setAttribute("error", I18n::current().OTA_BUSY);
+      return false;
+    }
     if (!backupOtaRuntimeFiles()) {
+      OtaAccess::resume();
       otaUploadFailed = true;
       otaUploadActive = false;
       request->setAttribute("error", I18n::current().OTA_BACKUP_FAILED);
       return false;
     }
-    LittleFS.end();
-    otaFilesystemUnmounted = true;
   } else {
     clearOtaRuntimeBackups();
   }
 
   if (!Update.begin(total, command)) {
+    // Nothing was erased. Leave the existing files untouched on low RAM.
+    if (filesystemTarget && !retryingRestore) clearOtaRuntimeBackups();
     failOtaUpload(request, I18n::current().OTA_BEGIN_FAILED);
     return false;
   }
 
+  if (!stopPlaybackForMaintenance()) {
+    // Nothing was written yet. Never overwrite the intact originals.
+    if (filesystemTarget && !retryingRestore) clearOtaRuntimeBackups();
+    failOtaUpload(request, I18n::current().OTA_BUSY);
+    return false;
+  }
+  // begin() allocates the internal sector but does not erase any flash.
+  if (filesystemTarget && !otaFilesystemUnmounted) {
+    LittleFS.end();
+    otaFilesystemUnmounted = true;
+  }
   request->setAttribute("otaAccepted", "1");
   request->setAttribute("otaGeneration", String(++otaUploadGeneration).c_str());
+  watchOtaDisconnect(request);
 
   Serial.printf("[ota] begin %s, bytes=%u\n",
                 filesystemTarget ? "littlefs" : "firmware",
@@ -469,7 +569,7 @@ static void finishOtaUpload(AsyncWebServerRequest* request) {
     return;
   }
 
-  if (!Update.end(true)) {
+  if (!Update.end(false)) {
     failOtaUpload(request, I18n::current().OTA_END_FAILED);
     return;
   }
@@ -482,6 +582,7 @@ static void finishOtaUpload(AsyncWebServerRequest* request) {
     otaFilesystemUnmounted = false;
     if (!restoreOtaRuntimeFiles()) {
       otaUploadFailed = true;
+      cancelMaintenance();
       otaUploadActive = false;
       request->setAttribute("error", I18n::current().OTA_RESTORE_FAILED);
       return; // Retain PSRAM originals for a subsequent filesystem retry.
@@ -490,6 +591,8 @@ static void finishOtaUpload(AsyncWebServerRequest* request) {
   }
 
   clearOtaRuntimeBackups();
+  if (otaFilesystemTarget) OtaAccess::resume();
+  OtaProgress::complete();
   otaUploadOk = true;
   otaUploadActive = false;
   request->setAttribute("otaOk", "1");
@@ -505,8 +608,9 @@ static void handleOtaChunk(AsyncWebServerRequest* request,
                            size_t total,
                            int command,
                            bool filesystemTarget) {
-  if (index == 0 && !beginOtaUpload(request, total, command, filesystemTarget)) {
-    return;
+  if (index == 0) {
+    if (!len && total) return;
+    if (!beginOtaUpload(request, total, command, filesystemTarget, filesystemTarget || (len && data[0] == 0xE9))) return;
   }
 
   if (request->getAttribute("otaAccepted") != "1" ||
@@ -516,10 +620,6 @@ static void handleOtaChunk(AsyncWebServerRequest* request,
   otaUploadLastMs = millis();
   if (index != otaUploadedBytes || index > total || len > total - index) {
     failOtaUpload(request, I18n::current().OTA_UPLOAD_INCOMPLETE);
-    return;
-  }
-  if (!filesystemTarget && index == 0 && len && data[0] != 0xE9) {
-    failOtaUpload(request, I18n::current().OTA_NOT_FIRMWARE_BIN);
     return;
   }
 
@@ -538,13 +638,14 @@ static void handleOtaChunk(AsyncWebServerRequest* request,
     if (otaUploadedBytes % sectorBytes == 0) otaStorageProgress();
   }
 
+  OtaProgress::accepted(otaUploadedBytes, total);
   if (otaUploadedBytes == total) {
     finishOtaUpload(request);
   }
 }
 
-static void processRebootRequest() {
-  if (rebootPending && millis() >= rebootAt) {
+void processRebootRequest() {
+  if (rebootPending && static_cast<int32_t>(millis() - rebootAt) >= 0) {
     ESP.restart();
   }
 }
@@ -572,8 +673,6 @@ static int wifiQualityFromRssi(int rssi) {
   return 2 * (rssi + 100);
 }
 
-static bool settingsSavePending();
-
 static String systemStatusJson(bool includeLayoutTiming) {
   ArtworkJson::Allocator jsonAllocator;
   JsonDocument doc(&jsonAllocator);
@@ -600,6 +699,11 @@ static String systemStatusJson(bool includeLayoutTiming) {
   wifi["connected"] = WiFi.isConnected();
   wifi["ssid"] = WiFi.isConnected() ? WiFi.SSID() : "";
   wifi["ip"] = WiFi.isConnected() ? WiFi.localIP().toString() : "";
+  wifi["dns1"] = WiFi.isConnected() ? WiFi.STA.dnsIP(0).toString() : "";
+  wifi["dns2"] = WiFi.isConnected() ? WiFi.STA.dnsIP(1).toString() : "";
+  wifi["localIPv6"] = WiFi.STA.hasLinkLocalIPv6();
+  wifi["globalIPv6"] = WiFi.STA.hasGlobalIPv6();
+  wifi["ignoredRouterAds"] = DiscoveryLink::ignoredAdvertisements();
   wifi["hostname"] = WifiManager::instance().hostname();
   wifi["defaultHostname"] = WifiManager::instance().defaultHostname();
   wifi["mdnsReady"] = WifiManager::instance().discoveryReady();
@@ -1198,6 +1302,7 @@ static void onWsEvent(
       setWebControlEditing(client->id(), cmd["controlEdit"].as<bool>());
       return;
     }
+    if (OtaProgress::holding()) return;
     requestDisplayActivity();
     queuePlayerCommand(cmd);
   }
@@ -1691,7 +1796,9 @@ struct StoredFileReadJob {
   AsyncWebServerRequestPtr request;
   const char* path;
   const char* type;
-  bool asset;
+  bool varyEncoding = false;
+  bool gzip = false;
+  bool versioned = false;
 };
 static StoredFileReadJob* storedFileReads[8]{};
 static uint8_t storedReadHead = 0, storedReadTail = 0, storedReadCount = 0;
@@ -1704,7 +1811,15 @@ static void queueStoredFileRead(AsyncWebServerRequest* request, const char* path
   if (!job) { request->send(503); return; }
   job->path = path && strcmp(path, "/i18n.js") == 0 ? I18n::dictionaryPath() : path;
   job->type = type;
-  job->asset = asset;
+  if (asset && job->path && WebAssetPolicy::hasCompanion(job->path)) {
+    job->varyEncoding = true;
+    const String& encodings = request->header("Accept-Encoding");
+    job->gzip = WebAssetPolicy::acceptsGzip({encodings.c_str(), encodings.length()});
+    if (const auto* param = request->getParam("ui")) {
+      const String& revision = param->value();
+      job->versioned = WebAssetPolicy::cacheByRevision(job->path, {revision.c_str(), revision.length()});
+    }
+  }
   job->request = request->pause();
   bool accepted = false;
   portENTER_CRITICAL(&storedReadMux);
@@ -1738,21 +1853,27 @@ static void processStoredFileRead() {
     // Publish before rechecking the OTA flag. OTA publishes its flag before
     // waiting for us: no open descriptor can race LittleFS.end().
     storedReadInProgress.store(true);
-    auto* response = (otaUploadActive || rebootPending) ? nullptr : StoredFileResponse::create(LittleFS.mountpoint(), job->path, status);
+    StoredFileResponse* response = nullptr;
     bool gzip = false;
-    if (!response && status == 404 && job->asset && !otaUploadActive && !rebootPending) {
-      const String compressedPath = String(job->path) + ".gz";
-      response = StoredFileResponse::create(LittleFS.mountpoint(), compressedPath.c_str(), status);
-      gzip = response != nullptr;
+    if (!otaUploadActive && !rebootPending) {
+      if (job->gzip) {
+        const String compressedPath = String(job->path) + ".gz";
+        response = StoredFileResponse::create(LittleFS.mountpoint(), compressedPath.c_str(), status);
+        gzip = response != nullptr;
+      }
+      if (!job->gzip || (!response && status == 404 && !otaUploadActive && !rebootPending)) {
+        response = StoredFileResponse::create(LittleFS.mountpoint(), job->path, status);
+      }
     }
     storedReadInProgress.store(false);
     if (!response) { sendDeferredReply(request.get(), request->beginResponse(status)); return; }
     response->setType(job->type);
+    if (job->varyEncoding) response->addHeader("Vary", "Accept-Encoding");
     if (gzip) response->addHeader("Content-Encoding", "gzip");
     const String tag = response->entityTag();
     const String condition = request->header("If-None-Match");
     response->addHeader("ETag", tag);
-    response->addHeader("Cache-Control", job->asset ? "no-store, max-age=0" : "no-cache");
+    response->addHeader("Cache-Control", job->versioned ? "private, max-age=86400, immutable" : "no-cache");
     if (ArtworkEtag::matches({condition.c_str(), condition.length()}, {tag.c_str(), tag.length()})) response->notModified();
     sendDeferredReply(request.get(), response);
   }
@@ -1834,6 +1955,13 @@ static void completeStationSave() {
 
 static uint32_t activeStationLogoUpload = 0;
 static uint32_t stationLogoUploadSequence = 0;
+
+static bool stationStorageBusy() {
+  portENTER_CRITICAL(&stationSaveMux);
+  const bool busy = pendingStationSave || activeStationLogoUpload;
+  portEXIT_CRITICAL(&stationSaveMux);
+  return busy;
+}
 
 static void releaseStationLogoUpload(uint32_t token) {
   portENTER_CRITICAL(&stationSaveMux);
@@ -2296,9 +2424,19 @@ static std::atomic<bool> radioHttpReady{false};
 
 class RadioStartupHandler final : public AsyncWebHandler {
 public:
-  bool canHandle(AsyncWebServerRequest*) const override { return !radioHttpReady.load(); }
+  bool canHandle(AsyncWebServerRequest* request) const override {
+    if (!radioHttpReady.load()) return true;
+    if (!OtaAccess::paused()) return false;
+    // Keep recovery possible if the image could not be mounted.
+    return !(request->method() == HTTP_POST && request->url() == "/api/ota/filesystem");
+  }
 
   void handleRequest(AsyncWebServerRequest* request) override {
+    if (OtaAccess::paused()) {
+      if (!otaUploadActive && request->method() == HTTP_GET && request->url() == "/") sendRecoveryPage(request);
+      else request->send(503);
+      return;
+    }
     if (request->isHTTP() && request->method() == HTTP_GET && ON_STA_FILTER(request)) {
       const bool landing = request->url() == "/" || request->url() == "/index.html";
       const bool probe = request->url() == "/setup/ready.gif" && request->hasParam("id") &&
@@ -2507,7 +2645,8 @@ void webServerBegin() {
       request->send(200, "application/json", out);
     },
     [](AsyncWebServerRequest* request, const String& filename, size_t index, uint8_t* data, size_t len, bool final) {
-      static File uploadFile;
+      if (OtaAccess::paused()) { request->setAttribute("error", I18n::current().OTA_BUSY); return; }
+      File& uploadFile = bulkLogoFile;
       static bool fileActive = false;
       static bool fileFailed = false;
       static unsigned long uploadLastMs = 0;
@@ -2560,6 +2699,10 @@ void webServerBegin() {
         uploadTempPath = uploadPath + ".upload";
         if (ReadOnlyStorage::exists(LittleFS.mountpoint(), uploadTempPath.c_str())) LittleFS.remove(uploadTempPath);
         uploadFile = LittleFS.open(uploadTempPath, "w");
+        static uint32_t generation = 0;
+        request->onDisconnect([token = ++generation]() {
+          if (token == generation && bulkLogoFile) { bulkLogoFile.close(); fileActive = false; }
+        });
         if (!uploadFile) {
           request->setAttribute("error", "Logo file open failed");
           fileFailed = true;
@@ -2662,7 +2805,8 @@ void webServerBegin() {
     },
     nullptr,
     [](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
-      static File uploadFile;
+      if (OtaAccess::paused()) { request->setAttribute("error", I18n::current().OTA_BUSY); return; }
+      File& uploadFile = browserArtworkFile;
       static bool uploadActive = false;
       static bool failed = false;
       static String tempPath;
@@ -2711,6 +2855,10 @@ void webServerBegin() {
 
         if (ReadOnlyStorage::exists(LittleFS.mountpoint(), tempPath.c_str())) LittleFS.remove(tempPath);
         uploadFile = LittleFS.open(tempPath, "w");
+        static uint32_t generation = 0;
+        request->onDisconnect([token = ++generation]() {
+          if (token == generation && browserArtworkFile) { browserArtworkFile.close(); uploadActive = false; }
+        });
         if (!uploadFile) {
           request->setAttribute("error", "Artwork temp open failed");
           failed = true;
@@ -2907,6 +3055,7 @@ void webServerBegin() {
 #endif
 
   server.on("/api/system/reboot", HTTP_POST, [](AsyncWebServerRequest* request) {
+    if (otaUploadActive || OtaProgress::holding()) { request->send(503); return; }
     request->send(200, "application/json", "{\"rebooting\":true}");
     requestReboot();
   });
@@ -2924,8 +3073,7 @@ void webServerBegin() {
         request->send(400, "application/json", jsonErrorResponse(I18n::current().OTA_UPLOAD_INCOMPLETE));
         return;
       }
-      request->send(200, "application/json", "{\"ok\":true,\"rebooting\":true}");
-      requestReboot();
+      sendOtaSuccess(request);
     },
     nullptr,
     [](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
@@ -2946,8 +3094,7 @@ void webServerBegin() {
         request->send(400, "application/json", jsonErrorResponse(I18n::current().OTA_UPLOAD_INCOMPLETE));
         return;
       }
-      request->send(200, "application/json", "{\"ok\":true,\"rebooting\":true}");
-      requestReboot();
+      sendOtaSuccess(request);
     },
     nullptr,
     [](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
@@ -3124,8 +3271,8 @@ void webServerBegin() {
   if (WebUiCompatibility::info().compatible) {
     // These are immutable UI assets, not user JSON or station artwork. Queue
     // their actual current file bytes in Main too; a CSS/JS GET must never
-    // wait on a flash writer inside the shared AsyncTCP event loop. Match the
-    // existing static handler's plain-file-first behavior and cache policy.
+    // wait on a flash writer inside the shared AsyncTCP event loop. Only the
+    // build-stamped CSS and scripts can be reused without revalidation.
     struct AssetRoute { const char* path; const char* type; };
     static constexpr AssetRoute assets[] = {
       {"/index.html", "text/html"}, {"/wifi.html", "text/html"},
@@ -3151,7 +3298,13 @@ void webServerBegin() {
     }
     server.serveStatic("/", LittleFS, "/")
           .setDefaultFile("index.html")
-          .setCacheControl("no-store, max-age=0");
+          .setCacheControl("no-store, max-age=0")
+          .setFilter([](AsyncWebServerRequest* request) {
+            if (OtaAccess::paused() || request->method() != HTTP_GET) return false;
+            ++staticFileClients;
+            request->onDisconnect([]() { --staticFileClients; });
+            return true;
+          });
   } else {
     Serial.printf("[webui] recovery mode: %s\n", WebUiCompatibility::info().reason.c_str());
     server.on("/", HTTP_GET, [](AsyncWebServerRequest* request) {

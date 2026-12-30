@@ -27,6 +27,7 @@ public:
   static bool touchAvailable();
   static bool requestTouchGuide();
   void taskLoop();
+  bool serviceUpdate();
 
   struct LayoutTiming {
     uint32_t sequence = 0, frames = 0, prepareMs = 0, motionMs = 0, maxGapMs = 0, maxDrawMs = 0;
@@ -41,6 +42,7 @@ private:
   void startTask();
   void showBootProgressNow(uint8_t progress);
   void finishBootNow();
+  void restoreAfterUpdate();
   void renderNow(const DisplayModel& model);
   void tickNow();
   void applyConfigNow();
@@ -85,6 +87,8 @@ private:
   uint8_t bootProgressTarget = 0;
   unsigned long lastBootFrameMs = 0;
   unsigned long bootFullSinceMs = 0;
+  int32_t lastUpdateValue = -1;
+  uint32_t lastUpdateFrameMs = 0;
   unsigned long lastTickMs = 0;
   int16_t lastBrightness = -1;
   bool lastInvert = false;

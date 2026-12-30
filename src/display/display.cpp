@@ -1,5 +1,7 @@
 #include "display.h"
 #include <LittleFS.h>
+#include "../storage/ota_access.h"
+#include "../storage/ota_progress.h"
 #include <LovyanGFX.hpp>
 #include "../audio/audio_meter.h"
 #include "../audio/audio_spectrum.h"
@@ -13,17 +15,23 @@
 #include "solar_brightness.h"
 #include "vu_dynamics.h"
 #include "../config/hardware_config.h"
+#if TFT_BL >= 0
+#include <driver/gpio.h>
+#endif
 #include "../config/logging.h"
 #include "../i18n/i18n.h"
-#include "../config/pins.h"
 #include "../input/input_controller.h"
 #include "../input/touch_panel.h"
 #include "touch_icon_data.h"
 #include "footer_volume_motion.h"
+#include "ota_motion.h"
 #include "../input/touch_controls.h"
 #if HAS_TOUCH
 #include "../input/touch_gesture.h"
 #include "../input/touch_settings.h"
+#include "../input/touch_eq.h"
+#include "../state/equalizer_json.h"
+#include "../artwork/artwork_json.h"
 #endif
 #include "../led/status_led.h"
 #include "../state/player_state.h"
@@ -141,6 +149,11 @@ using TouchControls::Action;
 using TouchControls::View;
 static TouchControls::Gesture gesture;
 static View touchPage = View::Player;
+namespace Eq = TouchControls::Eq;
+static Eq::Editor eqEdit;
+static ArtworkJson::Allocator eqAllocator;
+static JsonDocument eqPresets(&eqAllocator);
+static void cancelTouchEq();
 static int footerGroup = 0;
 static int brightnessPreview = -1;
 static bool temporaryToolbar = false;
@@ -211,6 +224,10 @@ static bool touchSettingsOpen() {
 }
 static void closeTouchSettings() {
 #if HAS_TOUCH
+  if (touchPage == View::Equalizer || touchPage == View::EqPresets) {
+    cancelTouchEq();
+    eqPresets.clear();
+  }
   touchPage = View::Player;
   brightnessPreview = -1;
   settingsSaveError = false;
@@ -686,10 +703,20 @@ static constexpr BaseType_t DISPLAY_TASK_CORE = 1;
 
 static void displayTaskEntry(void*) {
   for (;;) {
+    // The update frame uses only firmware fonts, RAM and the panel. Keep it
+    // alive while the filesystem barrier suspends the regular display loop.
+    if (Display::instance().serviceUpdate()) {
+      vTaskDelay(pdMS_TO_TICKS(OtaProgress::current() < 0 ? 10 : 2));
+      continue;
+    }
 #if HAS_TOUCH
     const TickType_t started = xTaskGetTickCount();
 #endif
-    Display::instance().taskLoop();
+    {
+      OtaAccess::Session storage;
+      if (storage) Display::instance().taskLoop();
+      else { vTaskDelay(pdMS_TO_TICKS(10)); continue; }
+    }
 #if HAS_TOUCH
     if (footerVolume.active && !playerLayout.active()) {
       // Include drawing time in the interval. Always yield to the other tasks.
@@ -3108,7 +3135,8 @@ static VuLayout bootMeterLayout() {
   return layout;
 }
 
-static void drawBootProgressMeter(uint8_t progress, unsigned long now) {
+static void drawBootProgressMeter(uint8_t progress, unsigned long now,
+                                  bool updating = false, uint32_t elapsedMs = 0) {
   const uint16_t bg = cBg;
   const VuLayout layout = bootMeterLayout();
   const int drawX = layout.meterX - sx(6);
@@ -3117,15 +3145,19 @@ static void drawBootProgressMeter(uint8_t progress, unsigned long now) {
   const uint16_t ghost = blend565(cLine, bg, 118);
   const uint16_t glint = lcd.color565(255, 255, 244);
   const int32_t sweepSpan = static_cast<int32_t>(fillUnits) + 768;
-  const int32_t sweepUnits = fillUnits
-                                 ? static_cast<int32_t>((static_cast<uint32_t>(now) * 4U) % sweepSpan) - 384
-                                 : -1024;
+  static OtaMotion::Sweep updateSweep;
+  static uint32_t previous[VU_BAR_COUNT];
+  if (updating && !elapsedMs) updateSweep = {};
+  const int32_t sweepUnits = updating ? updateSweep.advance(fillUnits, elapsedMs)
+      : fillUnits ? static_cast<int32_t>((static_cast<uint32_t>(now) * 4U) % sweepSpan) - 384 : -1024;
 
   static lgfx::LGFX_Sprite bootMeterSprite(&lcd);
   static int spriteW = 0;
   static int spriteH = 0;
   static bool spriteReady = false;
+  bool full = !updating || !elapsedMs;
   if (!spriteReady || spriteW != drawW || spriteH != layout.clearH) {
+    full = true;
     if (spriteW || spriteH) bootMeterSprite.deleteSprite();
     bootMeterSprite.setPsram(true);
     bootMeterSprite.setColorDepth(16);
@@ -3136,57 +3168,90 @@ static void drawBootProgressMeter(uint8_t progress, unsigned long now) {
 
   lgfx::LGFX_Sprite* canvas = spriteReady ? &bootMeterSprite : nullptr;
   if (canvas) {
-    canvas->fillSprite(bg);
+    if (full) canvas->fillSprite(bg);
   } else {
     lcd.startWrite();
     lcd.fillRect(drawX, layout.clearY, drawW, layout.clearH, bg);
   }
 
+  uint32_t changed = 0;
+  static_assert(VU_BAR_COUNT < 32, "OTA column mask");
   for (int i = 0; i < VU_BAR_COUNT; ++i) {
-    drawVolumeMeterBar(canvas,
-                       layout,
-                       i,
-                       drawX,
-                       volumeMeterGhostHeight(i, layout.maxH),
-                       ghost);
-
     const int32_t rawFill = static_cast<int32_t>(fillUnits) - i * 256;
-    if (rawFill <= 0) continue;
-
-    const uint16_t barFill = static_cast<uint16_t>(min<int32_t>(256, rawFill));
-    const uint8_t baseHeight = volumeMeterTargetHeight(i, layout.maxH, now, false);
-    uint8_t height = static_cast<uint8_t>(
-        max<uint16_t>(VU_MIN_H, (static_cast<uint16_t>(baseHeight) * barFill) / 256U));
+    uint8_t height = 0;
     uint16_t color = vuBarColor();
-
-    const int32_t distance = abs(i * 256 + 128 - sweepUnits);
-    if (distance < 384) {
-      const uint8_t highlight = static_cast<uint8_t>(
-          max<int32_t>(0, 220 - (distance * 220) / 384));
-      color = blend565(glint, color, highlight);
-      height = min<uint8_t>(layout.maxH, height + 1 + highlight / 74);
+    if (rawFill > 0) {
+      const uint16_t barFill = static_cast<uint16_t>(min<int32_t>(256, rawFill));
+      const uint8_t baseHeight = volumeMeterTargetHeight(i, layout.maxH, now, false);
+      height = max<uint16_t>(VU_MIN_H, (static_cast<uint16_t>(baseHeight) * barFill) / 256U);
+      const int32_t distance = abs(i * 256 + 128 - sweepUnits);
+      if (distance < 384) {
+        const uint8_t highlight = static_cast<uint8_t>(220 - (distance * 220) / 384);
+        color = blend565(glint, color, highlight);
+        height = min<uint8_t>(layout.maxH, height + 1 + highlight / 74);
+      }
     }
+    const uint32_t signature = (uint32_t(height) << 16) | color;
+    if (!full && previous[i] == signature) continue;
+    previous[i] = signature;
+    changed |= 1U << i;
+    if (!full) canvas->fillRect(vuBarXInLayout(layout, i) - drawX, 0, VU_BAR_W, layout.clearH, bg);
+    drawVolumeMeterBar(canvas, layout, i, drawX, volumeMeterGhostHeight(i, layout.maxH), ghost);
     drawVolumeMeterBar(canvas, layout, i, drawX, height, color);
   }
 
-  if (canvas) {
-    canvas->pushSprite(drawX, layout.clearY);
-  } else {
+  if (!canvas) {
     lcd.endWrite();
+  } else if (full) {
+    canvas->pushSprite(drawX, layout.clearY);
+  } else if (changed) {
+    // Send only contiguous runs of changed columns, including both ends
+    // of a shrinking cap. The moving highlight normally touches 3–4 bars.
+    for (int i = 0; i < VU_BAR_COUNT; ++i) {
+      if (!(changed & (1U << i))) continue;
+      const int left = vuBarXInLayout(layout, i);
+      while (changed & (1U << (i + 1))) ++i;
+      lcd.setClipRect(left, layout.clearY, vuBarXInLayout(layout, i) + VU_BAR_W - left, layout.clearH);
+      canvas->pushSprite(drawX, layout.clearY);
+    }
+    lcd.clearClipRect();
   }
 }
 
-static void drawBootScreen(uint8_t progress) {
+static void drawProgressTitle(const String& title) {
   lcd.fillScreen(cBg);
   setUiFont(3);
-  drawUiText("SimpleRadio",
-             SCREEN_W / 2,
-             sy(112),
-             *currentUiFont,
-             cText,
-             cBg,
-             middle_center);
+  if (uiTextWidth(title) > SCREEN_W - sx(24)) setUiFont(2);
+  drawUiText(title, SCREEN_W / 2, sy(112), *currentUiFont, cText, cBg, middle_center);
+}
+
+static void drawBootScreen(uint8_t progress) {
+  drawProgressTitle("SimpleRadio");
   drawBootProgressMeter(progress, millis());
+}
+
+static void drawUpdatePercent(uint8_t percent) {
+  const auto& font = *uiFontForSize(2);
+  const int w = sx(112), h = fontLineHeight(font) + 4;
+  const int x = (SCREEN_W - w) / 2, y = sy(256) - h / 2;
+  char label[6];
+  snprintf(label, sizeof(label), "%u%%", static_cast<unsigned>(percent));
+  // Only repaint the digits when they change. Do not clear the old number
+  // on the LCD before its replacement is ready.
+  static lgfx::LGFX_Sprite digits(&lcd);
+  if (!digits.getBuffer()) {
+    digits.setPsram(true);
+    digits.setColorDepth(16);
+    digits.createSprite(w, h);
+  }
+  if (digits.getBuffer()) {
+    digits.fillSprite(cBg);
+    drawUiText(label, w / 2, h / 2, font, cAccent, cBg, middle_center, digits);
+    digits.pushSprite(x, y);
+  } else {
+    lcd.fillRect(x, y, w, h, cBg);
+    drawUiText(label, SCREEN_W / 2, sy(256), font, cAccent, cBg, middle_center);
+  }
 }
 
 #if HAS_TOUCH
@@ -3644,6 +3709,143 @@ static void drawFooterChoices() {
   }
 }
 
+static void sendTouchEq(Eq::Send action) {
+  if (action == Eq::Send::None) return;
+  JsonDocument cmd(&eqAllocator);
+  if (eqEdit.ten()) GraphicEq::writeBands(cmd, eqEdit.curve.graphic.gains);
+  else {
+    cmd["eqLow"] = eqEdit.curve.classic[0];
+    cmd["eqMid"] = eqEdit.curve.classic[1];
+    cmd["eqHigh"] = eqEdit.curve.classic[2];
+  }
+  cmd["persist"] = action == Eq::Send::Commit;
+  settingsSaveError = cmd.overflowed() || !queuePlayerCommand(cmd);
+  eqEdit.pending = !settingsSaveError;
+  eqEdit.sentAt = millis();
+}
+
+static void cancelTouchEq() {
+  sendTouchEq(eqEdit.cancel());
+}
+
+static int eqPresetCount() { return Eq::perPage + int(eqPresets.size()); }
+
+static const char* eqPresetName(int index) {
+  const auto& t = I18n::current();
+  const char* names[] = {t.TOUCH_EQ_FLAT, "Pop", "Rock", "Dance", "Jazz",
+                         t.TOUCH_EQ_CLASSICAL, t.TOUCH_EQ_VOICE, t.TOUCH_EQ_BASS};
+  if (index < 0) return t.TOUCH_EQ_PRESETS;
+  if (index < Eq::perPage) return names[index];
+  return eqPresets[index - Eq::perPage]["name"] | "";
+}
+
+static bool eqPresetBands(int index, GraphicEq::Bands& bands) {
+  if (index < 0 || index >= eqPresetCount()) return false;
+  if (index < Eq::perPage) { bands = Eq::factory[index]; return true; }
+  return GraphicEq::readBands(eqPresets[index - Eq::perPage]["bands"], bands);
+}
+
+static int activeEqPreset() {
+  GraphicEq::Bands bands;
+  for (int i = 0; i < eqPresetCount(); ++i)
+    if (eqPresetBands(i, bands) && eqEdit.curve.graphic.gains == bands) return i;
+  return -1;
+}
+
+static void eqButton(TouchControls::Rect r, const char* label, bool active, bool arrow = false) {
+  int mid = sy(r.y + r.h / 2);
+  uint16_t paper = active ? cAccent : cPanelAlt;
+  uint16_t ink = active ? cOnAccent : cText;
+  lcd.fillRoundRect(sx(r.x), sy(r.y), sx(r.w), sy(r.h), ss(12), paper);
+  setUiFont(FONT_MEDIUM);
+  const int width = sx(r.w - (arrow ? 46 : 12));
+  if (uiTextWidth(label) > width) setUiFont(FONT_SMALL);
+  drawUiText(fitText(label, width), sx(r.x + (r.w - (arrow ? 30 : 0)) / 2), mid,
+             *currentUiFont, ink, paper, middle_center);
+  if (arrow) drawTouchIcon(lcd, TouchIcons::Chevron, sx(r.x + r.w - 20), mid, cAccent, paper);
+}
+
+static void drawEqPresets() {
+  const auto& t = I18n::current();
+  const int page = eqEdit.page;
+  const int last = (eqPresetCount() - 1) / Eq::perPage;
+  setUiFont(FONT_MEDIUM);
+  drawUiText(fitText(page ? t.TOUCH_EQ_MINE : t.TOUCH_EQ_PRESETS, sx(202)), sx(74), sy(31),
+             *currentUiFont, cText, cBg, middle_left);
+  if (last) {
+    setUiFont(FONT_SMALL);
+    drawUiText(String(page + 1) + "/" + String(last + 1), sx(310), sy(31), *currentUiFont, cMuted, cBg, middle_center);
+    drawTouchIcon(lcd, TouchIcons::Chevron, sx(373), sy(31), page ? cAccent : cLine, cBg, true);
+    drawTouchIcon(lcd, TouchIcons::Chevron, sx(441), sy(31), page < last ? cAccent : cLine, cBg);
+  }
+  const int active = activeEqPreset();
+  for (int i = 0; i < Eq::perPage; ++i) {
+    const int index = page * Eq::perPage + i;
+    if (index < eqPresetCount()) eqButton(Eq::preset(i), eqPresetName(index), index == active);
+  }
+}
+
+static const char* eqLabel(int i, bool detail = false) {
+  if (eqEdit.ten()) {
+    static const char* const shortNames[] = {"31","63","125","250","500","1k","2k","4k","8k","16k"};
+    static const char* const names[] = {"31 Hz","63 Hz","125 Hz","250 Hz","500 Hz","1 kHz","2 kHz","4 kHz","8 kHz","16 kHz"};
+    return detail ? names[i] : shortNames[i];
+  }
+  const auto& t = I18n::current();
+  return i == 0 ? t.TOUCH_EQ_LOW : i == 1 ? t.TOUCH_EQ_MID : t.TOUCH_EQ_HIGH;
+}
+
+static void drawEqBand(int i, bool railOnly = false) {
+  const bool ten = eqEdit.ten(), selected = i == eqEdit.selected;
+  const int left = sx(Eq::left(i, ten)), right = sx(Eq::left(i + 1, ten));
+  const int x = (left + right) / 2, y = sy(Eq::thumb(eqEdit.curve.band(i), ten));
+  const int top = sy(Eq::top), bottom = sy(Eq::bottom), zero = sy(Eq::thumb(0, ten));
+  const uint16_t ink = touchAccentInk(cBg);
+  const uint16_t color = selected ? ink : blend565(ink, cBg, 160);
+  const int w = ss(16);
+  // Only the captured rail changes during a drag. No full-screen clear.
+  lcd.fillRect(x - w, sy(64), 2 * w + 1, sy(226) - sy(64), cBg);
+  lcd.fillRoundRect(x - w / 2, top - w / 2, w, bottom - top + w, w / 2, cPanelAlt);
+  lcd.fillRoundRect(x - w / 2, y - w / 2, w, bottom - y + w, w / 2, color);
+  lcd.drawFastHLine(x - w, zero, 2 * w + 1, cMuted);
+  lcd.fillCircle(x, y, ss(11), selected ? ink : cText);
+  lcd.fillCircle(x, y, ss(4), cBg);
+  if (railOnly) return;
+  lcd.fillRect(left, sy(227), right - left, sy(258) - sy(227), cBg);
+  setUiFont(ten ? FONT_SMALL : FONT_MEDIUM);
+  drawUiText(fitText(eqLabel(i), right - left - 1), x, sy(242), *currentUiFont,
+             selected ? ink : cText, cBg, middle_center);
+}
+
+static void drawEqValue() {
+  lcd.fillRect(sx(108), sy(262), sx(264), sy(54), cBg);
+  setUiFont(FONT_MEDIUM);
+  const int db = eqEdit.value();
+  String text = String(eqLabel(eqEdit.selected, true)) + "   " + (db > 0 ? "+" : "") + String(db) + " dB";
+  if (settingsSaveError) text = I18n::current().TOUCH_SAVE_FAILED;
+  if (uiTextWidth(text) > sx(256)) setUiFont(FONT_SMALL);
+  drawUiText(fitText(text, sx(256)), sx(240), sy(288), *currentUiFont, touchAccentInk(cBg), cBg, middle_center);
+}
+
+static void drawEqPresetButton() {
+  eqButton(Eq::presets, eqEdit.ten() ? eqPresetName(activeEqPreset()) : I18n::current().TOUCH_EQ_RESET,
+           false, eqEdit.ten());
+}
+
+static void drawEqualizer() {
+  const auto& t = I18n::current();
+  eqButton(Eq::classic, t.TOUCH_EQ_3, !eqEdit.ten());
+  eqButton(Eq::graphic, t.TOUCH_EQ_10, eqEdit.ten());
+  drawEqPresetButton();
+  for (int i = 0; i < Eq::count(eqEdit.ten()); ++i) drawEqBand(i);
+  for (auto r : {Eq::less, Eq::more}) {
+    lcd.fillRoundRect(sx(r.x), sy(r.y), sx(r.w), sy(r.h), ss(18), cPanelAlt);
+    drawTouchIcon(lcd, r.x == Eq::less.x ? TouchIcons::Minus : TouchIcons::Plus,
+                  sx(r.x + r.w / 2), sy(r.y + r.h / 2), cAccent, cPanelAlt);
+  }
+  drawEqValue();
+}
+
 static void drawTouchSettings() {
   using namespace TouchSettings;
   const auto& t = I18n::current();
@@ -3654,13 +3856,16 @@ static void drawTouchSettings() {
                       touchPage == View::Brightness ? t.TOUCH_BRIGHTNESS : t.TOUCH_FOOTER;
   lcd.fillScreen(cBg);
   drawTouchIcon(lcd, TouchIcons::Chevron, sx(36), sy(31), cAccent, cBg, true);
+  settingsRevision = config.revision();
+  if (touchPage == View::Equalizer) return drawEqualizer();
+  if (touchPage == View::EqPresets) return drawEqPresets();
   setUiFont(FONT_MEDIUM);
   drawUiText(title, sx(76), sy(31), *currentUiFont, cText, cBg, middle_left);
   if (settingsSaveError) {
     setUiFont(FONT_SMALL);
     drawUiText(t.TOUCH_SAVE_FAILED, sx(462), sy(31), *currentUiFont, cAccent, cBg, middle_right);
   }
-  settingsRevision = config.revision();
+  if (main && !settingsSaveError) eqButton(Eq::shortcut, t.TOUCH_EQ, false, true);
   if (touchPage == View::Brightness) return drawBrightnessSettings(config);
   if (touchPage == View::FooterChoices) return drawFooterChoices();
   if (main) {
@@ -4254,6 +4459,7 @@ void Display::startTask() {
 }
 
 void Display::taskLoop() {
+  restoreAfterUpdate();
   DisplayModel model;
   bool hasModel = false;
   bool applyConfigRequest = false;
@@ -4303,6 +4509,86 @@ void Display::taskLoop() {
   tickNow();
 }
 
+#if TFT_BL >= 0
+// Run before Arduino setup(), USB startup and mounting LittleFS. Only use
+// IDF GPIO here: the Arduino peripheral manager isn't initialized yet.
+__attribute__((constructor(101))) static void holdBootBacklightOff() {
+  constexpr auto pin = static_cast<gpio_num_t>(TFT_BL);
+  gpio_set_level(pin, 0);  // Preload the output latch before enabling it.
+  gpio_config_t cfg{};
+  cfg.pin_bit_mask = 1ULL << TFT_BL;
+  cfg.mode = GPIO_MODE_OUTPUT;
+  cfg.pull_down_en = GPIO_PULLDOWN_ENABLE;
+  gpio_config(&cfg);
+}
+
+static bool backlightPwm = false;
+static void writeBacklight(uint8_t level) {
+  if (backlightPwm) ledcWrite(TFT_BL, level);
+  else digitalWrite(TFT_BL, level ? HIGH : LOW);
+}
+#endif
+
+bool Display::serviceUpdate() {
+  const int32_t value = OtaProgress::current();
+  if (value == OtaProgress::Idle) return false;
+  if (taskStarted && xTaskGetCurrentTaskHandle() != taskHandle) return true;
+  const uint32_t now = millis();
+  const bool first = lastUpdateValue == OtaProgress::Idle;
+  const bool error = value == OtaProgress::Failed || value == OtaProgress::Recovery;
+  if (error && lastUpdateValue == value) {
+    if (value == OtaProgress::Failed && now - lastUpdateFrameMs >= 2000U) OtaProgress::dismissError();
+    return true;
+  }
+  if (!first && !error && value != OtaProgress::Complete && now - lastUpdateFrameMs < OtaMotion::FrameMs) return true;
+  if (value == OtaProgress::Complete && lastUpdateValue == value) return true;
+  if (first) {
+    setSpectrumDisplayVisibility(false);
+    if (panelSleeping) {
+      lcd.wakeup();
+      vTaskDelay(pdMS_TO_TICKS(130));
+      panelSleeping = false;
+    }
+  }
+  const auto& strings = I18n::current();
+  if (error) {
+    drawProgressTitle(strings.OTA_FAILED);
+    if (value == OtaProgress::Recovery) {
+      drawUiText(strings.OTA_RETRY_WEB, SCREEN_W / 2, sy(198), *uiFontForSize(2), cAccent, cBg, middle_center);
+    }
+  } else {
+    const bool fresh = first || lastUpdateValue == OtaProgress::Failed || lastUpdateValue == OtaProgress::Recovery;
+    if (fresh) drawProgressTitle(strings.OTA_UPDATING);
+    const uint8_t percent = value < 0 ? 0 : static_cast<uint8_t>(value);
+    const uint32_t elapsed = fresh ? 0 : now - lastUpdateFrameMs;
+    drawBootProgressMeter(percent, now, true, elapsed);
+    if (fresh || lastUpdateValue != value) drawUpdatePercent(percent);
+    OtaProgress::timing.record(fresh, elapsed);
+  }
+#if TFT_BL >= 0
+  // Visible even from deep standby, without changing the saved brightness.
+  if (first) {
+    lcd.waitDMA();
+    writeBacklight(lastBrightness > 0 ? lastBrightness : 64);
+  }
+#endif
+  // Keep the one-time wake delay and title clear outside the moving sweep.
+  lastUpdateFrameMs = first ? millis() : now;
+  lastUpdateValue = value;
+  return true;
+}
+
+// Called only inside a regular storage session, after a recoverable failure.
+void Display::restoreAfterUpdate() {
+  if (lastUpdateValue == OtaProgress::Idle) return;
+  lastUpdateValue = OtaProgress::Idle;
+  lastBrightness = -1;
+  idleBlanked = idleClockActive = idleGuardBlanked = false;
+  applyConfigNow();
+  if (bootActive) drawBootScreen(bootProgress);
+  else if (hasRenderedModel) renderCurrent();
+}
+
 void Display::begin() {
   lcd.init();
 #if HAS_TOUCH
@@ -4312,20 +4598,14 @@ void Display::begin() {
   lcd.setRotation(DISPLAY_ROTATION);
   lcd.setColorDepth(16);
   lcd.invertDisplay(false);
-#if TFT_BL >= 0
-  pinMode(TFT_BL, OUTPUT);
-  ledcAttach(TFT_BL, 5000, 8);
-#endif
 
   AppConfig& config = AppConfig::instance();
   lastThemeAccent = config.themeAccent;
   lastLanguage = I18n::current().LANGUAGE_CODE;
   lastThemeCustomColor = config.themeCustomColor;
-  applyPalette(false, lastThemeAccent);
+  lastInvert = config.displayInvert;
+  applyPalette(lastInvert, lastThemeAccent);
 
-  lcd.fillScreen(cBg);
-  lastActivityMs = millis();
-  applyConfigNow();
   bootActive = true;
   bootFinishRequested = false;
   bootProgress = 0;
@@ -4334,6 +4614,14 @@ void Display::begin() {
   bootFullSinceMs = 0;
   hasDeferredBootModel = false;
   drawBootScreen(0);
+#if TFT_BL >= 0
+  lcd.waitDMA();
+  // Keep the GPIO low until the complete first frame is in display RAM.
+  backlightPwm = ledcAttach(TFT_BL, 5000, 8);
+  if (!backlightPwm) pinMode(TFT_BL, OUTPUT);
+#endif
+  lastActivityMs = millis();
+  applyConfigNow();
   startTask();
 }
 
@@ -4481,7 +4769,7 @@ void Display::applyConfigNow() {
   }
   if (offRequested && !panelSleeping) {
 #if TFT_BL >= 0
-    ledcWrite(TFT_BL, 0);
+    writeBacklight(0);
 #endif
     lcd.sleep();
     panelSleeping = true;
@@ -4513,7 +4801,7 @@ void Display::applyConfigNow() {
   if (targetBrightness != lastBrightness) {
     lastBrightness = targetBrightness;
 #if TFT_BL >= 0
-    ledcWrite(TFT_BL, targetBrightness);
+    writeBacklight(targetBrightness);
 #endif
   }
 
@@ -4711,7 +4999,8 @@ void Display::renderPartial(const DisplayModel& previous, bool footerModeChanged
 }
 
 void Display::tick() {
-  if (!taskStarted) {
+  if (!taskStarted && !serviceUpdate()) {
+    restoreAfterUpdate();
     tickNow();
   }
 }
@@ -4777,6 +5066,93 @@ void Display::renderStationPickerMarqueeFrame() {
 #if HAS_TOUCH
 static TouchControls::Point secondPoint(const TouchPanel::Sample& s) {
   return {s.second.x * 480 / SCREEN_W, s.second.y * 320 / SCREEN_H, s.second.id};
+}
+
+static void openTouchEq() {
+  GraphicEq::Controls live;
+  if (!PlayerState::instance().tryReadEq(live)) return;
+  eqEdit = {};
+  eqEdit.curve = live;
+  touchPage = View::Equalizer;
+  settingsSaveError = false;
+  AppConfig::instance().readEqPresets(eqPresets);
+  drawTouchSettings();
+}
+
+static void prepareEqTarget(TouchControls::Target& hit, int x, int y, uint32_t now) {
+  static uint32_t lastCheck = 0;
+  if (!gesture.down && now - lastCheck >= 100) {
+    lastCheck = now;
+    GraphicEq::Controls live;
+    if (PlayerState::instance().tryReadEq(live) && eqEdit.sync(live, now)) {
+      if (!eqEdit.ten()) touchPage = View::Equalizer;
+      hit.view = touchPage;
+      drawTouchSettings();
+    }
+  }
+  if (hit.view == View::Equalizer) {
+    hit.action = Eq::target(x, y, eqEdit.ten());
+    if (hit.action == Action::EqDrag || hit.action == Action::EqSelect) hit.item = Eq::bandAt(x, eqEdit.ten());
+  } else if (hit.action == Action::EqPreset) {
+    hit.item = eqEdit.page * Eq::perPage + Eq::presetAt(x, y);
+    if (hit.item >= eqPresetCount()) hit.action = Action::None;
+  }
+}
+
+static void handleTouchEq(TouchControls::Command command, uint32_t now) {
+  const int previous = eqEdit.selected, db = eqEdit.value();
+  Eq::Send send = Eq::Send::None;
+  switch (command.action) {
+    case Action::EqClassic:
+    case Action::EqGraphic:
+      if (eqEdit.ten() == (command.action == Action::EqGraphic)) return;
+      eqEdit.curve.graphic.enabled = !eqEdit.ten();
+      eqEdit.selected = 0;
+      sendTouchEq(Eq::Send::Commit);
+      return drawTouchSettings();
+    case Action::EqPresets:
+      touchPage = View::EqPresets;
+      eqEdit.page = std::max(0, activeEqPreset()) / Eq::perPage;
+      return drawTouchSettings();
+    case Action::EqPrevious:
+    case Action::EqNext: {
+      int page = eqEdit.page + (command.action == Action::EqNext ? 1 : -1);
+      if (page < 0 || page * Eq::perPage >= eqPresetCount()) return;
+      eqEdit.page = page;
+      return drawTouchSettings();
+    }
+    case Action::EqPreset:
+      if (!eqPresetBands(command.value, eqEdit.curve.graphic.gains)) return;
+      touchPage = View::Equalizer;
+      sendTouchEq(Eq::Send::Commit);
+      return drawTouchSettings();
+    case Action::EqReset:
+      eqEdit.curve.classic = {};
+      sendTouchEq(Eq::Send::Commit);
+      return drawTouchSettings();
+    case Action::EqLess:
+    case Action::EqMore:
+      send = eqEdit.step(command.action == Action::EqMore ? 1 : -1);
+      break;
+    case Action::EqSelect:
+      eqEdit.selected = command.value;
+      break;
+    case Action::EqDrag:
+    case Action::EqCommit:
+      send = eqEdit.drag(gesture.start.item, command.value, command.action == Action::EqCommit, now);
+      break;
+    default:
+      if (!eqEdit.dragging || (gesture.down && !gesture.consumed)) return;
+      send = eqEdit.cancel();
+      break;
+  }
+  sendTouchEq(send);
+  if (previous != eqEdit.selected) {
+    drawEqBand(previous);
+    drawEqBand(eqEdit.selected);
+  } else if (db != eqEdit.value()) drawEqBand(previous, true);
+  if (previous != eqEdit.selected || db != eqEdit.value() || settingsSaveError) drawEqValue();
+  if (eqEdit.ten() && send != Eq::Send::None && send != Eq::Send::Preview) drawEqPresetButton();
 }
 
 static void stopPlayerBrightness(const DisplayModel& m) {
@@ -4866,6 +5242,11 @@ void Display::pollTouch() {
              saved == TouchSettings::Save::Saved || settingsRevision != config.revision())) {
     brightnessPreview = -1;
     settingsSaveError = saved == TouchSettings::Save::Failed;
+    if (touchPage == View::Equalizer || touchPage == View::EqPresets) {
+      cancelTouchEq();
+      config.readEqPresets(eqPresets);
+      eqEdit.page = 0;
+    }
     drawTouchSettings();
   }
 
@@ -4904,6 +5285,8 @@ void Display::pollTouch() {
   if (target.view == View::Toolbar && target.action == Action::Dismiss && !temporaryToolbar) target.action = Action::None;
   if (touchSettingsOpen()) {
     target.revision = config.revision();
+    if (target.action == Action::Equalizer && settingsSaveError) target.action = Action::None;
+    if (target.view == View::Equalizer || target.view == View::EqPresets) prepareEqTarget(target, x, y, now);
     if (target.action == Action::FooterGroup) target.item = TouchControls::footerGroupAt(x, y);
     if (target.action == Action::SelectChoice) target.item = TouchControls::choiceAt(touchPage, x, y, footerGroup);
     if (target.action == Action::BrightnessMode) target.item = TouchControls::brightnessModeAt(x, y);
@@ -4944,6 +5327,10 @@ void Display::pollTouch() {
            (command.action == Action::Next || command.action == Action::Previous)))
     TouchPanel::recordSwipe(command.action);
   if (touchPage == View::Brightness && saved != TouchSettings::Save::Pending) previewTouchBrightness(config, command);
+  if (touchPage == View::Equalizer || touchPage == View::EqPresets) {
+    handleTouchEq(command, now);
+    if (command.action != Action::Back) command.action = Action::None;
+  }
   if (onPlayer) {
     handlePlayerBrightness(lastModel, command, saved, now);
     if (footerVolume.active && gesture.down && !gesture.consumed) footerVolume.touch(now);
@@ -4991,6 +5378,9 @@ void Display::pollTouch() {
       toolbarBaseKey = baseKey;
       touchActivityMs = now;
       break;
+    case Action::Equalizer:
+      openTouchEq();
+      break;
     case Action::Settings:
     case Action::FooterChoices:
     case Action::Brightness:
@@ -5033,7 +5423,15 @@ void Display::pollTouch() {
       break;
     case Action::Back:
       if (target.view == View::Stations) InputController::instance().postTouch(command);
-      else if (target.view == View::ThemeChoices || target.view == View::FooterChoices || target.view == View::Brightness) {
+      else if (target.view == View::EqPresets) {
+        touchPage = View::Equalizer;
+        drawTouchSettings();
+      } else if (target.view == View::Equalizer) {
+        eqPresets.clear();
+        touchPage = View::Settings;
+        settingsSaveError = false;
+        drawTouchSettings();
+      } else if (target.view == View::ThemeChoices || target.view == View::FooterChoices || target.view == View::Brightness) {
         touchPage = View::Settings;
         brightnessPreview = -1;
         settingsSaveError = false;

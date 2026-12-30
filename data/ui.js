@@ -47,6 +47,70 @@
   function closeMenus(except) {
     document.querySelectorAll(".station-menu[open]").forEach(n => { if (n !== except) n.open = false; });
   }
+  // Keep the trigger and the actions visible together, even above a mobile keyboard.
+  function popupPosition(anchor, width, height, bounds, gap) {
+    const below = bounds.bottom - anchor.bottom - gap;
+    const above = anchor.top - gap - bounds.top;
+    const clamp = (v, min, max) => Math.max(min, Math.min(v, max));
+    const left = clamp(anchor.right - width, bounds.left, bounds.right - width);
+    if (height <= below) return { left, top: anchor.bottom + gap, maxHeight: below };
+    if (height <= above) return { left, top: anchor.top - gap - height, maxHeight: above };
+
+    // Landscape phones often have enough room beside the button.
+    const beside = anchor.left - gap - width;
+    if (beside >= bounds.left || anchor.right + gap + width <= bounds.right) {
+      return {
+        left: beside >= bounds.left ? beside : anchor.right + gap,
+        top: clamp(anchor.top, bounds.top, bounds.bottom - height),
+        maxHeight: bounds.bottom - bounds.top
+      };
+    }
+    const up = above > below;
+    return { left, top: up ? bounds.top : anchor.bottom + gap, maxHeight: Math.max(0, up ? above : below) };
+  }
+
+  let activePopup, popupFrame;
+  function positionPopup() {
+    if (!activePopup) return;
+    const { anchor, panel, gap, close } = activePopup;
+    const rect = anchor.getBoundingClientRect();
+    const view = window.visualViewport;
+    const x = view?.offsetLeft || 0, y = view?.offsetTop || 0;
+    const nav = document.querySelector(".mobile-navigation")?.getBoundingClientRect();
+    const header = anchor.closest(".topbar") ? 0 : document.querySelector(".topbar")?.getBoundingClientRect().bottom || 0;
+    const bounds = {
+      left: x + 8, right: x + (view?.width || document.documentElement.clientWidth) - 8,
+      top: Math.max(y, header) + 8,
+      bottom: Math.min(y + (view?.height || window.innerHeight), nav?.height ? nav.top : Infinity) - 8
+    };
+    if (!rect.width || rect.bottom <= bounds.top - 8 || rect.top >= bounds.bottom + 8 ||
+        rect.right <= x || rect.left >= bounds.right + 8) {
+      close();
+      return;
+    }
+    panel.style.maxWidth = (bounds.right - bounds.left) + "px";
+    const height = panel.scrollHeight + panel.offsetHeight - panel.clientHeight;
+    const pos = popupPosition(rect, panel.offsetWidth, height, bounds, gap);
+    panel.style.left = pos.left + "px";
+    panel.style.top = pos.top + "px";
+    panel.style.maxHeight = pos.maxHeight + "px";
+  }
+  function queuePopupPosition() {
+    if (activePopup && !popupFrame) popupFrame = requestAnimationFrame(() => { popupFrame = 0; positionPopup(); });
+  }
+  function trackPopup(anchor, panel, open, gap, close) {
+    if (!open && activePopup?.panel !== panel) return;
+    activePopup = open ? { anchor, panel, gap, close } : null;
+    if (open) {
+      panel.scrollTop = 0;
+      positionPopup();
+    }
+  }
+  function toggleStationMenu(event) {
+    const menu = event.currentTarget;
+    if (menu.open) closeMenus(menu);
+    trackPopup(menu.firstElementChild, menu.lastElementChild, menu.open, 6, () => { menu.open = false; });
+  }
   function setOrdering(ordering) {
     U.ordering = ordering; closeMenus();
     id("stationOrderButton").setAttribute("aria-pressed", String(U.ordering));
@@ -107,7 +171,7 @@
     if (!U.ordering) pop.append(button(tr("ui.move", "Áthelyezés"), "arrows-sort", () => setOrdering(true), "menu-action"));
     pop.append(del);
     menu.append(summary, pop); actions.append(menu);
-    menu.addEventListener("toggle", () => { if (menu.open) closeMenus(menu); });
+    menu.addEventListener("toggle", toggleStationMenu);
   };
   function logoThumbnail(item) {
     const frame = make("span", "logo-thumb"), image = make("img");
@@ -196,7 +260,7 @@
     const done = button(tr("ui.orderDone", "Rendezés kész"), "check", () => setOrdering(false), "primary");
     done.id = "stationOrderDone"; visible(done, false);
     menu.append(summary, items); actions.append(done, menu);
-    menu.addEventListener("toggle", () => { if (menu.open) closeMenus(menu); });
+    menu.addEventListener("toggle", toggleStationMenu);
     const filter = id("savedStationSearch");
     filter.placeholder = tr("ui.savedSearch", "Keresés a mentett állomásokban");
     filter.insertAdjacentHTML("beforebegin", U.icon("search"));
@@ -398,6 +462,7 @@
     return { select, sync(available) {
       for (const [key, b] of Object.entries(buttons)) {
         visible(b, available[key]);
+        visible(id("shortcut-" + b.id), available[key]);
         if (!available[key]) visible(panels[key][1], false);
       }
       const keys = names();
@@ -542,6 +607,33 @@
       }
     };
   }
+  function hardwareShortcuts() {
+    const group = make("section", "integration-hardware");
+    group.append(make("h3", "", tr("ui.connectedHardware", "Hardverbeállítások")));
+    for (const [view, name, label, icon] of [
+      ["display", "led", "LED", "bulb"],
+      ["controls", "encoder", tr("ui.encoder", "Forgatógomb"), "adjustments-horizontal"],
+      ["controls", "remote", tr("ir.pageTitle", "Távirányító"), "device-remote"]
+    ]) {
+      const tabId = view + "Local-" + name;
+      const link = button(label, icon, () => {
+        const tab = id(tabId);
+        if (!tab || tab.hidden) return;
+        showView(view);
+        tab.click();
+        tab.focus({ preventScroll: true });
+        tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }, "hardware-shortcut");
+      link.id = "shortcut-" + tabId;
+      const page = id(view + "Tab").textContent.trim();
+      link.setAttribute("aria-label", page + " · " + label);
+      link.append(make("small", "muted", page));
+      link.insertAdjacentHTML("beforeend", U.icon("chevron-right"));
+      visible(link, false);
+      group.append(link);
+    }
+    return group;
+  }
   function buildSystem() {
     const root = id("systemView"); root.querySelector(".page-head [data-config-save]")?.remove();
     const sections = {}, panels = {};
@@ -636,6 +728,7 @@
     const connections = sections.connections;
     connections.append(make("h2", "", tr("ui.services", "Kapcsolatok és szolgáltatások")));
     connections.append(service("mqtt", "MQTT", "connectionMqtt"));
+    connections.append(hardwareShortcuts());
     connections.append(make("h3", "", tr("ui.artworkSources", "Borítóforrások")),
       make("p", "muted", tr("ui.artworkProviders", "MusicBrainz / Cover Art Archive · iTunes · Deezer · Wikipédia")));
     const ota = root.querySelector(".ota-panel"); sections.update.appendChild(ota);
@@ -1254,6 +1347,7 @@
         railSpace.replaceWith(rail);
       }
       volumePanel.hidden = !open;
+      trackPopup(launcher, volumePanel, open, 12, () => toggleVolume(false));
       launcher.setAttribute("aria-expanded", String(open));
       if (open) id("volume").focus({ preventScroll: true });
     }
@@ -1672,6 +1766,10 @@
   function init() {
     buildStations(); buildSystem(); buildSettings(); buildPlayer(); buildRemote(); buildMobileNavigation();
     document.querySelectorAll(".disclosure > summary").forEach(n => { if (!n.querySelector(".ui-icon")) disclosureLabel(n, n.textContent); });
+    for (const viewport of [window, window.visualViewport]) {
+      viewport?.addEventListener("resize", queuePopupPosition);
+      viewport?.addEventListener("scroll", queuePopupPosition, { passive: true });
+    }
     document.addEventListener("pointerdown", e => { if (!e.target.closest(".station-menu")) closeMenus(); });
     document.addEventListener("keydown", e => {
       if (e.key === "Escape") {

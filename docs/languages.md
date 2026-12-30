@@ -11,7 +11,7 @@ Choose your language on the first Wi-Fi setup screen. The form switches immediat
 3. Translate the display and firmware text in `radio.strings`, the twelve months from January and the seven weekdays from Sunday. Keep the `radio` object valid JSON. Translate the web interface in `dict`, preserving keys and placeholders such as `{count}`.
 4. Run **PlatformIO → Build** in VS Code. It discovers the translation and produces both `firmware.bin` and `littlefs.bin`. Install the firmware first, then the matching web interface image through the radio’s update page. **Deutsch** will appear alongside the existing languages.
 
-To change the default for a radio without a saved preference, set `UI_LANGUAGE` in [hardware_config.h](../src/config/hardware_config.h) to an installed language code. The template itself is excluded from the selector.
+To change the default for a radio without a saved preference, set `language` in [hardware.ini](../hardware.ini) to an installed language code. The template itself is excluded from the selector.
 
 ## Magyar
 
@@ -24,4 +24,4 @@ A nyelvet már az első Wi‑Fi-beállításkor kiválaszthatod. Az űrlap azonn
 3. Fordítsd le a kijelző és a firmware szövegeit a `radio.strings` részben, majd a hónapokat januártól és a hét napjait vasárnaptól kezdve. A `radio` objektum maradjon érvényes JSON. A webfelület szövegeit a `dict` részben fordítsd le. A kulcsokat és a `{count}` jellegű helyőrzőket őrizd meg.
 4. A VS Code-ban indítsd el a **PlatformIO → Build** műveletet. Ez felismeri az új fordítást, és elkészíti a `firmware.bin` és a `littlefs.bin` fájlt is. A rádió frissítési oldalán először a firmware-t, majd a hozzá tartozó webfelületet telepítsd. Ezután a **Deutsch** is megjelenik a nyelvválasztóban.
 
-A mentett beállítással még nem rendelkező rádió alapnyelvét a [hardware_config.h](../src/config/hardware_config.h) fájlban a `UI_LANGUAGE` értékével állíthatod be. A fordítási sablon kimarad a választható nyelvek közül.
+A mentett beállítással még nem rendelkező rádió alapnyelvét a [hardware.ini](../hardware.ini) fájlban a `language` értékével állíthatod be. A fordítási sablon kimarad a választható nyelvek közül.

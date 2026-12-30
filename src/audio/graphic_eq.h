@@ -11,6 +11,10 @@ struct Peak {
   float gain, a1, a2;
   float l1, l2, r1, r2;
 
+  // -Os otherwise emits a function call for each band of every sample.
+#if defined(__GNUC__)
+  __attribute__((always_inline))
+#endif
   inline void run(float& l, float& r) {
     const float x = gain * l, y = gain * r;
     const float dl = x + l1, dr = y + r1;
@@ -71,6 +75,22 @@ public:
     l *= trim; r *= trim;
     for (int i = 0; i < count; ++i) peaks[i].run(l, r);
   }
+
+  // Keep one stereo filter's coefficients and delay lines in registers for
+  // a whole block. Each frame still traverses the cascade in the same order.
+#if defined(__GNUC__) && !defined(__clang__)
+  __attribute__((optimize("O2")))
+#endif
+  void filterBlock(float* stereo, int frames) {
+    for (int i = 0; i < count; ++i) {
+      Peak peak = peaks[i];
+      for (int j = 0; j < frames * 2; j += 2) peak.run(stereo[j], stereo[j + 1]);
+      peaks[i].l1 = peak.l1;
+      peaks[i].l2 = peak.l2;
+      peaks[i].r1 = peak.r1;
+      peaks[i].r2 = peak.r2;
+    }
+  }
   bool flat() const { return count == 0; }
   int activeBands() const { return count; }
   float preamp() const { return trim; }
@@ -97,22 +117,24 @@ public:
 
   void run(int32_t* stereo, int frames) {
     Bank& bank = banks[current];
-    if (!remaining && bank.flat()) return; // exact, bit-for-bit bypass
-    for (int i = 0; i < frames; ++i, stereo += 2) {
+    // Keep the sample-accurate crossfade, including a fade ending mid-buffer.
+    for (; frames > 0 && remaining; --frames, stereo += 2) {
       float l = stereo[0], r = stereo[1];
-      if (remaining) {
-        float oldL = l, oldR = r;
-        banks[1 - current].run(oldL, oldR);
-        bank.run(l, r);
-        const float fade = --remaining * step;
-        l += (oldL - l) * fade;
-        r += (oldR - r) * fade;
-      } else {
-        if (bank.flat()) return;
-        bank.run(l, r);
-      }
-      stereo[0] = saturate(l);
-      stereo[1] = saturate(r);
+      float oldL = l, oldR = r;
+      banks[1 - current].run(oldL, oldR);
+      bank.run(l, r);
+      const float fade = --remaining * step;
+      stereo[0] = saturate(l + (oldL - l) * fade);
+      stereo[1] = saturate(r + (oldR - r) * fade);
+    }
+    if (bank.flat()) return; // exact, bit-for-bit bypass
+    while (frames > 0) {
+      const int n = frames < BlockFrames ? frames : BlockFrames;
+      for (int i = 0; i < n * 2; ++i) block[i] = stereo[i] * bank.preamp();
+      bank.filterBlock(block, n);
+      for (int i = 0; i < n * 2; ++i) stereo[i] = saturate(block[i]);
+      stereo += n * 2;
+      frames -= n;
     }
   }
 
@@ -123,6 +145,9 @@ private:
     if (value <= -2147483648.f) return INT32_MIN;
     return static_cast<int32_t>(value);
   }
+  // Fixed processor-owned scratch, no allocation on the decoder stack.
+  static constexpr int BlockFrames = 32;
+  float block[BlockFrames * 2];
   Bank banks[2]{};
   int current = 0, remaining = 0;
   float step = 0.f;

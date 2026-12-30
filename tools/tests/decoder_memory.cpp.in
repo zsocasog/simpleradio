@@ -1,0 +1,180 @@
+// test_decoder_memory.py inserts the patched decoder functions. Use the actual
+// ESP32-S3 compiler to check buffer boundaries and object lifetimes at compile time.
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+
+#ifdef CHECK_AAC
+
+#define AAC_LOG_ERROR(...) ((void)0)
+struct Table {
+    int value = 0;
+    int* tab = &value;
+    bool live = true;
+    constexpr explicit operator bool() const { return live; }
+    constexpr Table* operator->() { return this; }
+    constexpr void reset() { live = false; }
+};
+
+struct Aac {
+    Table m_work256, m_work1024, m_work2048;
+    Table m_mdct256, m_mdct1024, m_mdct2048;
+    Table m_ccft256, m_ccft1024, m_ccft2048;
+    int freed = 0;
+    constexpr void faad_free(int** p) {
+        if (*p) ++freed;
+        *p = nullptr;
+    }
+    @AAC_CLEANUP@
+};
+
+constexpr bool cleanup() {
+    for (int i = 0; i < 50; ++i) {
+        Aac d;
+        for (int n : {256, 1024, 2048}) {
+            d.faad_mdct_end(n);
+            d.faad_mdct_end(n);
+        }
+        if (d.m_ccft256 || d.m_ccft1024 || d.m_ccft2048) return false;
+#ifdef FIXED_POINT
+        if (d.freed || !d.m_ccft256.tab || !d.m_ccft1024.tab || !d.m_ccft2048.tab) return false;
+#else
+        if (d.freed != 3 || d.m_ccft256.tab || d.m_ccft1024.tab || d.m_ccft2048.tab) return false;
+#endif
+    }
+    return true;
+}
+static_assert(cleanup());
+
+#else
+
+#define FLAC_LOG_ERROR(...) ((void)0)
+enum { FLAC_ERR = -1, FLAC_NONE, GIVE_NEXT_LOOP, FLAC_DECODE_FRAMES_LOOP = 100 };
+enum { DECODE_FRAME, DECODE_SUBFRAMES, OUT_SAMPLES };
+constexpr int FLAC_MAX_BLOCKSIZE = 24576, FLAC_MAX_CHANNELS = 2;
+
+struct Samples {
+    int64_t data[FLAC_MAX_BLOCKSIZE]{};
+    size_t allocated = 0;
+    int calls = 0;
+    bool fail = false, live = false;
+    constexpr bool valid() const { return live; }
+    constexpr size_t size() const { return allocated; }
+    constexpr int64_t* get() { return data; }
+    constexpr void clear() { data[0] = 0; }
+    constexpr void reset() { allocated = 0; live = false; }
+    constexpr bool calloc_array(size_t count, const char*) {
+        ++calls;
+        allocated = ((count * sizeof(int64_t) + 15) / 16) * 16;
+        clear();
+        live = !fail;
+        return live;
+    }
+};
+struct Metadata { int numChannels = 2, sampleRate = 48000, bitsPerSample = 16; };
+struct Audio {};
+struct Decoder { constexpr Decoder(Audio&) {} };
+
+struct FlacDecoder : Decoder {
+    Audio& audio;
+    const size_t m_outputFrames;
+    @CONSTRUCTOR@
+    Metadata metadata;
+    Metadata* FLACMetadataBlock = &metadata;
+    Samples m_samplesBuffer[FLAC_MAX_CHANNELS];
+    uint16_t m_numOfOutSamples = 0, m_offset = 0, m_flacValidSamples = 0;
+    int m_flacStatus = DECODE_FRAME, m_rIndex = 0, footerReads = 0;
+    int32_t sbl = 0;
+    bool m_valid = true;
+    float m_flacCompressionRatio = 0;
+    uint32_t m_flacBitrate = 0;
+    uint8_t* m_flacInptr = nullptr;
+
+    constexpr int decodeFrame(uint8_t*, int32_t*) {
+        @ALLOCATE@
+    }
+    constexpr int decodeSubframes(int32_t* left) {
+        *left -= 8;
+        m_rIndex += 8;
+        return FLAC_NONE;
+    }
+    constexpr void alignToByte() {}
+    constexpr void readUint(int bits, int32_t* left) {
+        if (bits == 16 && m_flacInptr[m_rIndex] == 0x5a) ++footerReads;
+        *left -= 2;
+    }
+    @DECODE@
+};
+
+constexpr bool output(int count, int channels, int bits, int capacity = 4608) {
+    Audio a;
+    FlacDecoder d(a, capacity * 2);
+    d.metadata = {channels, 48000, bits};
+    d.m_numOfOutSamples = count;
+    if (d.decodeFrame(nullptr, nullptr) != FLAC_NONE) return false;
+    for (int i = 0; i < count; ++i) {
+        d.m_samplesBuffer[0].data[i] = i;
+        d.m_samplesBuffer[1].data[i] = i + 1;
+    }
+    // A continued frame may see a different input address after a ring wrap.
+    uint8_t first[10]{}, tail[2]{0x5a};
+    if (count <= capacity) first[8] = 0x5a;
+    int32_t left = 10;
+    int emitted = 0;
+    while (emitted < count) {
+        int32_t out[4608 * 2 + 2]{};
+        const int n = std::min(capacity, count - emitted);
+        out[0] = out[2 * n + 1] = -1;
+        const int result = d.decodeNative(emitted ? tail : first, &left, out + 1);
+        if (out[0] != -1 || out[2 * n + 1] != -1 || d.m_flacValidSamples != n) return false;
+        for (int i = 0; i < n; ++i) {
+            if (out[2 * i + 1] != ((emitted + i) << (32 - bits))) return false;
+            if (out[2 * i + 2] != ((emitted + i + channels - 1) << (32 - bits))) return false;
+        }
+        emitted += n;
+        if (emitted < count && (result != GIVE_NEXT_LOOP || left != 2 || d.m_offset != emitted)) return false;
+        if (emitted == count && result != FLAC_NONE) return false;
+    }
+    return d.footerReads == 1 && left == 0 && !d.m_offset && d.m_flacStatus == DECODE_FRAME &&
+           d.m_flacCompressionRatio == float(count * 2 * channels) / 8;
+}
+static_assert(output(4096, 2, 16));
+static_assert(output(4608, 1, 24));
+static_assert(output(4609, 2, 32));
+static_assert(output(8192, 1, 16));
+static_assert(output(FLAC_MAX_BLOCKSIZE, 2, 24));
+static_assert(output(139, 2, 16, 17));  // verifies the cap is not hardcoded
+
+constexpr bool workspace() {
+    Audio a;
+    FlacDecoder d(a, 9216);
+    for (int i = 0; i < 100; ++i) {
+        d.m_numOfOutSamples = 4096;
+        if (d.decodeFrame(nullptr, nullptr) != FLAC_NONE) return false;
+        for (auto& ch : d.m_samplesBuffer) {
+            if (ch.calls != 1 || ch.data[0] != 0) return false;
+            ch.data[0] = 73;
+        }
+    }
+    for (int n : {4097, 4097, 4098}) {
+        d.m_numOfOutSamples = n;
+        if (d.decodeFrame(nullptr, nullptr) != FLAC_NONE) return false;
+        for (auto& ch : d.m_samplesBuffer) if (ch.calls != 2 || ch.size() < n * sizeof(int64_t)) return false;
+    }
+    d.m_samplesBuffer[1].live = false;
+    d.m_samplesBuffer[1].fail = true;
+    return d.decodeFrame(nullptr, nullptr) == FLAC_ERR && !d.m_valid &&
+           d.m_samplesBuffer[1].calls == 3 && !d.m_samplesBuffer[1].size();
+}
+static_assert(workspace());
+
+constexpr bool emptyOutput() {
+    Audio a;
+    FlacDecoder d(a, 0);
+    d.m_flacStatus = OUT_SAMPLES;
+    d.m_numOfOutSamples = 1;
+    int32_t word = 42, left = 2;
+    return d.decodeNative(nullptr, &left, &word) == FLAC_ERR && word == 42 && d.m_flacValidSamples == 0;
+}
+static_assert(emptyOutput());
+#endif

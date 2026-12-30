@@ -71,7 +71,8 @@ function lcd() {
     lastClockStyle:'',hasRenderedModel:true,TFT_BLACK:0,TFT_BL:14,
     lcd:{wakeup:()=>calls.push('wake'),sleep:()=>calls.push('sleep'),fillScreen:()=>calls.push('black'),invertDisplay(){}},
     pdMS_TO_TICKS:ms=>ms,vTaskDelay:ms=>calls.push(['settle',ms]),
-    ledcWrite:(_pin,value)=>calls.push(['brightness',value]),
+    backlightPwm:true,ledcWrite:(_pin,value)=>calls.push(['brightness',value]),
+    HIGH:1,LOW:0,digitalWrite:(_pin,value)=>calls.push(['fallback',value]),
     renderCurrent:()=>calls.push('redraw'),renderIdleClock:()=>calls.push('clock'),applyPalette(){},
     DisplayClockStyle:{Analog:'analog'},I18n:{current:()=>({LANGUAGE_CODE:'hu'})},getLocalTime:()=>false,
     StatusLed:{instance:()=>({setDisplayBacklight(){}})}});
@@ -82,9 +83,23 @@ function lcd() {
     .replace('struct tm timeinfo;','const timeinfo = {};').replace('getLocalTime(&timeinfo, 5)','getLocalTime(timeinfo,5)')
     .replace(/::/g,'.')
     .replace(/(\d+)UL/g,'$1').replace(/^#(?:if|endif).*$/gm,'');
-  vm.runInContext('function apply() '+code,c);
+  vm.runInContext('function writeBacklight(level) '+body(display,'static void writeBacklight(')+';function apply() '+code,c);
   return {c,config,calls,run:()=>c.apply()};
 }
+
+test('startup keeps the lamp off through LCD initialization and the first complete frame',()=>{
+  assert.match(display,/#if TFT_BL >= 0[^]*?constructor\(101\)[^]*?holdBootBacklightOff\(\)/);
+  const early=body(display,'static void holdBootBacklightOff(');
+  assert.match(early,/gpio_set_level\(pin, 0\)[^]*?GPIO_MODE_OUTPUT[^]*?gpio_config\(&cfg\)/);
+  const begin=body(display,'void Display::begin(');
+  assert.match(begin,/lcd.init\(\)[^]*?applyPalette\(lastInvert, lastThemeAccent\)[^]*?drawBootScreen\(0\)[^]*?lcd.waitDMA\(\)[^]*?ledcAttach\(TFT_BL, 5000, 8\)[^]*?applyConfigNow\(\)[^]*?startTask\(\)/);
+  assert.doesNotMatch(begin.split('drawBootScreen(0)')[0],/applyConfigNow|writeBacklight|ledcAttach|ledcWrite/);
+});
+
+test('if PWM allocation fails the startup fallback still allows standby and wake',()=>{
+  const h=lcd();h.c.backlightPwm=false;h.run();h.c.lastActivityMs=h.c.now;h.run();
+  assert.deepEqual(h.calls.filter(c=>c[0]==='fallback'),[['fallback',0],['fallback',1]]);
+});
 
 test('the brightness editor previews without overwriting the configured level or the standby policy',()=>{
   const h=lcd();h.c.lastModel.playing=true;h.config.brightness=0;

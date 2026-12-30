@@ -5,7 +5,7 @@
 #include "artwork_title_match.h"
 
 // A bounded, per-recording fallback. Inputs are already accent/case normalized.
-// No artist dictionary, learned global aliases, heap allocation or network work.
+// No inferred initials, learned global aliases, heap allocation or network work.
 namespace ArtworkCreditPolicy {
 using std::string_view;
 constexpr size_t MAX_CREDITS = 12;
@@ -126,6 +126,24 @@ constexpr bool swappedLeads(const Credits& foundMain, const Credits& foundGuests
     if (name != found && !contains(foundGuests, name)) return false;
   }
   return true;
+}
+
+// Two credits alone cannot relax the ordinary matcher. A store can offer
+// a last-resort candidate when both names exchange roles literally, each
+// side has an explicit guest, and the release owner will be checked by ID.
+constexpr bool reciprocalDuo(const Credits& fm, const Credits& fg, const Credits& wm, const Credits& wg) {
+  if (!fm.valid || !fg.valid || !wm.valid || !wg.valid ||
+      fm.size != 1 || fg.size != 1 || wm.size != 1 || wg.size != 1) return false;
+  const auto lead = fm.names[0], guest = fg.names[0];
+  return lead.size() >= 3 && guest.size() >= 3 && lead != guest &&
+         lead == wg.names[0] && guest == wm.names[0];
+}
+
+// The same act has two catalogue names. If MusicBrainz alias lookup fails,
+// use only Apple's actual artist identifier, never arbitrary band initials.
+constexpr unsigned long ATC_ITUNES_ID = 1451667444;
+constexpr bool itunesArtistAlias(unsigned long artistId, string_view found, string_view wanted) {
+  return artistId == ATC_ITUNES_ID && found == "a touch of class" && wanted == "atc";
 }
 
 // One literal slash inside a single artist token, e.g. Au/Ra vs AuRa.

@@ -44,16 +44,20 @@ test('all shipped STA web assets are queued before the static fallback; recovery
  const prepare=body(web,'static void processStoredFileRead()');
  assert.ok(prepare.indexOf('storedReadInProgress.store(true)')<prepare.indexOf('compressedPath'));
  assert.ok(prepare.indexOf('compressedPath')<prepare.indexOf('storedReadInProgress.store(false)',prepare.indexOf('compressedPath')));
- assert.match(prepare,/status == 404 && job->asset && !otaUploadActive && !rebootPending/);
+ assert.match(prepare,/status == 404 && !otaUploadActive && !rebootPending/);
+ assert.match(prepare,/if \(job->varyEncoding\) response->addHeader\("Vary", "Accept-Encoding"\)/);
  assert.match(prepare,/if \(gzip\) response->addHeader\("Content-Encoding", "gzip"\)/);
- assert.match(prepare,/job->asset \? "no-store, max-age=0" : "no-cache"/);
+ assert.match(prepare,/job->versioned \? "private, max-age=86400, immutable" : "no-cache"/);
+ const queue=body(web,'static void queueStoredFileRead(');
+ assert.match(queue,/asset && job->path && WebAssetPolicy::hasCompanion\(job->path\)[^]*?"Accept-Encoding"[^]*?WebAssetPolicy::acceptsGzip/);
+ assert.match(queue,/getParam\("ui"\)[^]*?WebAssetPolicy::cacheByRevision/);
  assert.match(prepare,/response->setType\(job->type\)/);
 });
 
 
-function queuedRead(files,{ota=false,asset=true,condition='',logoList=false}={}){
+function queuedRead(files,{ota=false,asset=true,gzip=false,versioned=false,condition='',logoList=false}={}){
  const reads=[],replies=[],barrier=[];
- const job={path:logoList?null:'/ui.css',type:'text/css',asset,request:{lock:()=>request}};
+ const job={path:logoList?null:'/ui.css',type:'text/css',varyEncoding:asset,gzip,versioned,request:{lock:()=>request}};
  const request={get(){return this;},beginResponse:status=>({status}),header:()=>condition};
  const response={headers:{},setType(t){this.type=t;},addHeader(k,v){this.headers[k]=v;},entityTag:()=> '"bytes"',notModified(){this.status=304;}};
  let code=body(web,'static void processStoredFileRead()')
@@ -62,6 +66,7 @@ function queuedRead(files,{ota=false,asset=true,condition='',logoList=false}={})
   .replace('std::unique_ptr<StoredFileReadJob> job(pending);','const job=pending;')
   .replace('if (auto request = job->request.lock()) {','const request=job.request.lock();if(request){')
   .replace('int status = 503;','status=503;').replace(/auto\* (response|reply) =/g,'let $1 =')
+  .replace('StoredFileResponse* response =','let response =')
   .replace('bool gzip =','let gzip =').replace(/const String /g,'const ')
   .replace(/->/g,'.').replace(/::/g,'.').replace(/nullptr/g,'null')
   .replace(/(compressedPath|condition|tag)\.c_str\(\)/g,'$1').replace(/(condition|tag)\.length\(\)/g,'$1.length')
@@ -75,17 +80,26 @@ function queuedRead(files,{ota=false,asset=true,condition='',logoList=false}={})
  return {reads,replies,barrier,response};
 }
 
-test('real queue processor preserves plain/gzip choice, MIME and cache policy without any network file read',()=>{
+test('real queue processor selects gzip only when accepted and revalidates unversioned assets',()=>{
  let h=queuedRead({'/ui.css':200,'/ui.css.gz':200});assert.deepEqual(h.reads,['/ui.css']);assert.equal(h.replies[0].type,'text/css');
- assert.equal(h.response.headers['Content-Encoding'],undefined);assert.equal(h.response.headers['Cache-Control'],'no-store, max-age=0');
- h=queuedRead({'/ui.css.gz':200});assert.deepEqual(h.reads,['/ui.css','/ui.css.gz']);assert.equal(h.response.headers['Content-Encoding'],'gzip');
+ assert.equal(h.response.headers['Content-Encoding'],undefined);assert.equal(h.response.headers['Cache-Control'],'no-cache');
+ assert.equal(h.response.headers.Vary,'Accept-Encoding');
+ h=queuedRead({'/ui.css':200,'/ui.css.gz':200},{gzip:true,versioned:true});
+ assert.deepEqual(h.reads,['/ui.css.gz']);assert.equal(h.response.headers['Content-Encoding'],'gzip');
+ assert.equal(h.response.headers.Vary,'Accept-Encoding');assert.equal(h.response.headers['Cache-Control'],'private, max-age=86400, immutable');
+ h=queuedRead({'/ui.css':200},{gzip:true});assert.deepEqual(h.reads,['/ui.css.gz','/ui.css']);assert.equal(h.response.headers['Content-Encoding'],undefined);
+ h=queuedRead({'/ui.css.gz':200},{gzip:true,condition:'"bytes"'});assert.equal(h.response.status,304);
+ assert.equal(h.response.headers.Vary,'Accept-Encoding');
  h=queuedRead({'/ui.css':200},{asset:false});assert.equal(h.response.headers['Cache-Control'],'no-cache');
+ assert.equal(h.response.headers.Vary,undefined);
  h=queuedRead({'/ui.css':200},{condition:'"bytes"'});assert.equal(h.response.status,304);
 });
 
 test('OTA, missing files and snapshot failure are bounded errors, never a fallback to live settings or truncated assets',()=>{
  let h=queuedRead({'/ui.css':200},{ota:true});assert.deepEqual(h.reads,[]);assert.equal(h.replies[0].status,503);assert.deepEqual(h.barrier,[true,false]);
- h=queuedRead({});assert.equal(h.replies[0].status,404);assert.deepEqual(h.reads,['/ui.css','/ui.css.gz']);
+ h=queuedRead({},{gzip:true});assert.equal(h.replies[0].status,404);assert.deepEqual(h.reads,['/ui.css.gz','/ui.css']);
+ h=queuedRead({'/ui.css.gz':503,'/ui.css':200},{gzip:true});assert.equal(h.replies[0].status,503);assert.deepEqual(h.reads,['/ui.css.gz']);
+ h=queuedRead({'/ui.css.gz':200},{gzip:true,ota:true});assert.equal(h.replies[0].status,503);assert.deepEqual(h.reads,[]);
  h=queuedRead({'/ui.css':503,'/ui.css.gz':200});assert.equal(h.replies[0].status,503);assert.deepEqual(h.reads,['/ui.css']);
  h=queuedRead({'/ui.css.gz':200},{asset:false});assert.equal(h.replies[0].status,404);assert.deepEqual(h.reads,['/ui.css']);
 });

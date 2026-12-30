@@ -39,6 +39,9 @@ public:
   static void writeLanguageOptions(JsonDocument& doc);
   uint32_t revision() const;
   DisplayFooterMode lcdFooterMode() const;
+#if HAS_TOUCH
+  void readEqPresets(JsonDocument& result) const;
+#endif
   void applyTimeZone() const;
 
   String toJson() const;

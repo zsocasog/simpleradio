@@ -4,10 +4,13 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import sys
 from unittest.mock import Mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from hardware import generate_hardware
 
 
 class LcdJpegTests(unittest.TestCase):
@@ -42,10 +45,13 @@ class LcdJpegTests(unittest.TestCase):
             _Static_assert(JD_BAYER == EXPECTED_PATTERN, "unexpected dither");
             _Static_assert(JD_FORMAT == 0 && JD_USE_SCALE, "JPEG format changed");
         """
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        generate_hardware(ROOT, folder.name)
         for panel, expected in (("ST7796_480X320", 0), ("ILI9488_480X320", 1), ("ILI9341_320X240", 1)):
             with self.subTest(panel=panel):
                 subprocess.run([
-                    compiler, "-x", "c", "-std=c11", "-fsyntax-only", "-I", gfx,
+                    compiler, "-x", "c", "-std=c11", "-fsyntax-only", "-I", gfx, "-I", folder.name,
                     "-DDISPLAY_PROFILE=DISPLAY_PROFILE_" + panel, f"-DEXPECTED_PATTERN={expected}",
                     "-include", ROOT / "src/display/lcd_jpeg.h", "-"
                 ], input=source, text=True, check=True)

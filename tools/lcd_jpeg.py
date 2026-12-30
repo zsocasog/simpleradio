@@ -10,7 +10,8 @@ def lcd_jpeg(build, node):
         return node
     header = Path(build.subst("$PROJECT_SRC_DIR")) / "display" / "lcd_jpeg.h"
     obj = build.Object(node, CFLAGS=[*build.get("CFLAGS", []), "-include", str(header)])
-    build.Depends(obj, [str(header), str(header.parent.parent / "config" / "hardware_config.h")])
+    wiring = Path(build.subst("$BUILD_DIR")) / "languages" / "radio_wiring.h"
+    build.Depends(obj, [str(header), str(header.parent.parent / "config" / "hardware_config.h"), str(wiring)])
     return obj
 
 

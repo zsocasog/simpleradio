@@ -6,6 +6,7 @@
 #include <LittleFS.h>
 #include <time.h>
 #include <atomic>
+#include <mutex>
 #include <esp_heap_caps.h>
 #include "hardware_capabilities.h"
 #include "../storage/atomic_file.h"
@@ -13,6 +14,15 @@
 
 static const char* CONFIG_FILE = "/config.json";
 static std::atomic<uint32_t> configurationRevision{1};
+#if HAS_TOUCH
+// The web editor replaces a String on a different task. Only read it on
+// entering the EQ or after a configuration change, never while dragging.
+static std::mutex eqPresetMutex;
+void AppConfig::readEqPresets(JsonDocument& result) const {
+  std::lock_guard<std::mutex> lock(eqPresetMutex);
+  if (deserializeJson(result, eqPresets, DeserializationOption::NestingLimit(3))) result.clear();
+}
+#endif
 // The display runs on another task. A pending setting can be visible for
 // several flash operations before save() finishes. Publish the layout only
 // after the write, so no flash erase interrupts a zoom started by this change.
@@ -676,7 +686,12 @@ bool AppConfig::applyJson(const JsonDocument& doc) {
   if (doc["solarLongitudeE2"].is<int16_t>() && abs(doc["solarLongitudeE2"].as<int>()) <= 18000)
     solarLongitudeE2 = doc["solarLongitudeE2"];
   if (doc["monoOutput"].is<bool>()) monoOutput = doc["monoOutput"];
-  if (doc["eqPresets"].is<const char*>()) eqPresets = doc["eqPresets"].as<String>();
+  if (doc["eqPresets"].is<const char*>()) {
+#if HAS_TOUCH
+    std::lock_guard<std::mutex> lock(eqPresetMutex);
+#endif
+    eqPresets = doc["eqPresets"].as<String>();
+  }
   if (doc["dayBrightness"].is<int>()) dayBrightness = constrain(doc["dayBrightness"].as<int>(), 0, 255);
   if (doc["nightBrightness"].is<int>()) nightBrightness = constrain(doc["nightBrightness"].as<int>(), 0, 255);
   if (doc["dayStartMinute"].is<int>()) dayStartMinute = constrain(doc["dayStartMinute"].as<int>(), 0, 1439);

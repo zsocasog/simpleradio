@@ -7,7 +7,9 @@ function run(kind,playing,diskWrite,pending=false){
  const code=body('void ArtworkCache::downloadTask(')
   .replace('ArtworkCache* cache = static_cast<ArtworkCache*>(param);','const cache=param;')
   .replace('ArtworkDownloadJob* job = nullptr;','let job=null;')
-  .replace('if (xQueueReceive(artworkJobQueue, &job, portMAX_DELAY) != pdTRUE) continue;','if (supplied) return; supplied=true; job=input;')
+  .replace('if (!job && xQueueReceive(artworkJobQueue, &job, portMAX_DELAY) != pdTRUE) continue;','if (supplied) return; supplied=true; job=input;')
+  .replace('OtaAccess::Session storage;', 'const storage=true;').replaceAll('OtaAccess::paused()', 'false')
+  .replace('job = nullptr;', 'job = null;')
   .replace(/const (?:bool|uint32_t) /g,'const ').replace(/->/g,'.')
   .replace(/ArtworkJobKind::/g,'Kind.').replace('PlayerState::instance()','PlayerState.instance()');
  const Kind={Url:'url',Thumbnail:'thumbnail',AlbumSearch:'album',PickerLogo:'picker',CacheStats:'stats'};

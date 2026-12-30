@@ -101,12 +101,14 @@ test('slow connect cannot immediately retry or publish a connection for a cancel
   assert.match(service, /retry\.due\(millis\(\), lastRetryMs, config\.streamRetryMs\)/);
   assert.match(audio, /if \(!streamControlOperation && s\.playing &&/);
   const desired = body(audio, 'bool AudioPlayer::networkStillRequested(')
+    .replace('OtaProgress::holding()', 'updating')
     .replace('PlayerState::instance().refreshPlaybackControls(controls);', 'refresh(controls);');
-  const run = new Function('refresh', 'controls', 'lastStreamUrl', 'WiFi', desired);
+  const run = new Function('refresh', 'controls', 'lastStreamUrl', 'WiFi', 'updating', desired);
   for (const desiredState of [{ playing: false, streamUrl: 'a' }, { playing: true, streamUrl: 'b' }]) {
     assert.equal(run(c => Object.assign(c, desiredState), {}, 'a', { isConnected: () => true }), false);
   }
   const previous = { playing: true, streamUrl: 'a' };
+  assert.equal(run(() => assert.fail('OTA cancels before any metadata copy'), previous, 'a', { isConnected: () => true }, true), false);
   assert.equal(run(() => {}, previous, 'a', { isConnected: () => true }), true);
   assert.equal(run(() => {}, previous, 'a', { isConnected: () => false }), false);
   const pump = body(audio, 'void AudioPlayer::service(');

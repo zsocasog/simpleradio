@@ -391,6 +391,14 @@ bool PlayerState::tryReadStatus(PlayerStatus& lastKnown) const {
   return true;
 }
 
+bool PlayerState::tryReadEq(GraphicEq::Controls& result) const {
+  PlayerStateLock lock(0);
+  if (!lock.ok()) return false;
+  result.graphic = graphicEq;
+  result.classic = {eqLow, eqMid, eqHigh};
+  return true;
+}
+
 void PlayerState::refreshPlaybackControls(PlaybackControls& lastKnown) const {
   PlayerStateLock lock(0);
   if (!lock.ok()) return;

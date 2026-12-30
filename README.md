@@ -18,15 +18,19 @@ SimpleRadio is an ESP32-S3 internet radio you can build yourself. Listen to your
 
 The reference build uses an **ESP32-S3 N16R8**, an **ILI9488 480×320 SPI LCD** and an **I²S DAC or amplifier** such as the MAX98357A. Display profiles are also available for the ST7796 (480×320) and ILI9341 (320×240).
 
-1. Match the pins and display profile to your wiring in [hardware_config.h](src/config/hardware_config.h). Copy [secrets.example.ini](secrets.example.ini) to a local `secrets.ini`.
+1. Match the pins and display profile to your wiring in [hardware.ini](hardware.ini). Copy [secrets.example.ini](secrets.example.ini) to a local `secrets.ini`.
 2. In PlatformIO, upload the firmware with `pio run -t upload` and the web interface with `pio run -t uploadfs`. The first install needs both.
 3. For initial Wi-Fi setup, join the radio’s **ESP32-WebRadio** network. Choose your language on the setup page, then connect the radio to your Wi-Fi. For later updates, use **System → Software update** in the web interface.
 
-**Display.** The display profile sets panel color inversion automatically. Select `DISPLAY_PROFILE_ST7796_480X320` for the MSP4031 (ST7796S + FT6336U). In landscape, set `DISPLAY_ROTATION` to `3` with the SD slot at the top or `1` with the slot at the bottom. Touch follows the display rotation, so leave `TOUCH_OFFSET_ROTATION` at `0`.
+**Hardware.** Edit the values after the equals signs in `hardware.ini`. Choose the language, display and controls under `[radio]`. Set switches to `true` (enabled) or `false` (disabled). Match the GPIO numbers in each section to the labels on the module. PlatformIO checks the wiring and names both settings if two active devices use the same pin. Rebuild and upload the firmware for changes to take effect.
 
-**Touch.** For FT6236/FT6336U touch, set `HAS_TOUCH` to 1 and match `TOUCH_SDA_PIN` and `TOUCH_SCL_PIN` to your wiring. The tested ESP32-S3 setup uses CTP_SDA → GPIO13, CTP_SCL → GPIO21 and CTP_RST → GPIO4. Set `TOUCH_RST_PIN` to `-1` if there is no separate reset wire. CTP_INT can remain disconnected.
+**Display.** For the MSP4031 use `display = ST7796`. In landscape, choose `rotation = 3` with the SD slot at the top or `rotation = 1` with the slot at the bottom. The panel profile sets color inversion automatically. Touch follows the display rotation.
 
-The touch controller uses I²C address `0x38`. On the radio's `/api/hardware` page, `touch.status` reads `ready` after detection and `touch.contacts` increases with each new touch. Check the four corners and adjust `TOUCH_OFFSET_ROTATION` if needed. Encoders and IR work alongside touch. Set `ENCODER_COUNT` and `HAS_IR` to 0 for a touch-only build.
+**Touch.** For FT6236/FT6336U, set `touch = true`. The tested `[touch]` wiring is `sda = 13`, `scl = 21`, `rst = 4`. Set `rst = -1` if there is no separate CTP_RST wire. CTP_INT can remain disconnected. Leave `offset = 0` and check all four corners. The I²C address is `0x38`. On the radio's `/api/hardware` page, `touch.status` reads `ready` after detection. Encoders and IR work alongside touch. For a touch-only build, set `encoders = 0` and `remote = false`.
+
+**Equalizer.** Tap the gear, then **EQ**. The 3-band and 10-band modes retain separate curves. Drag a bar or select its frequency and tap − or + for 1 dB steps. The radio saves on release. In 10-band mode, the top-right button opens factory presets and presets saved on the web. Flat resets all ten bands.
+
+**Web shortcuts.** Under **System → Integrations**, open the settings for the available LED, rotary encoder and remote control.
 
 **Player.** Tap the artwork or track details to reveal the icon bar. Double-tap to play or stop.
 

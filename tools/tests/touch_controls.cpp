@@ -2,6 +2,7 @@
 #include <initializer_list>
 #include "../../src/input/touch_panel.h"
 #include "../../src/input/touch_gesture.h"
+#include "../../src/input/touch_eq.h"
 #include "../../src/display/footer_volume_motion.h"
 
 using namespace TouchControls;
@@ -684,3 +685,58 @@ static_assert(guideSwipes());
 static_assert(guideTarget(33,255)==Action::GuidePrevious && guideTarget(436,264)==Action::DismissGuide);
 static_assert(guideTarget(230,150)==Action::Reveal);
 static_assert(turnGuide(0,Action::GuidePrevious)==4 && turnGuide(4,Action::GuideNext)==0);
+
+constexpr bool eqGeometry() {
+  for (bool ten : {false,true}) {
+    for (int band = 0; band < Eq::count(ten); ++band) {
+      int x = (Eq::left(band, ten) + Eq::left(band + 1, ten)) / 2;
+      if (Eq::bandAt(x,ten) != band || Eq::target(x,242,ten) != Action::EqSelect) return false;
+      for (int db = -12; db <= Eq::maximum(ten); ++db) {
+        int y = Eq::thumb(db,ten);
+        if (Eq::target(x,y,ten) != Action::EqDrag || Eq::gain(y,ten) != db) return false;
+        if (Eq::gain((y * 240 + 160) / 320 * 320 / 240,ten) != db) return false;
+      }
+    }
+  }
+  for (int i=0; i<Eq::perPage; ++i) {
+    auto r = Eq::preset(i);
+    if (Eq::presetAt(r.x + 10,r.y + 10) != i) return false;
+  }
+  return target(View::Settings,370,28) == Action::Equalizer &&
+         Eq::target(350,28,true) == Action::EqPresets && Eq::target(350,28,false) == Action::EqReset &&
+         Eq::target(60,285,true) == Action::EqLess && Eq::target(420,285,true) == Action::EqMore;
+}
+static_assert(eqGeometry());
+
+constexpr bool eqContact() {
+  Gesture gesture;
+  gesture.consumed = false;
+  const Target band{View::Equalizer,Action::EqDrag,3}, neighbour{View::Equalizer,Action::EqDrag,4};
+  auto cmd = gesture.update(Contact::Single,band,1,175,145,100);
+  if (cmd.action != Action::EqDrag) return false;
+  cmd = gesture.update(Contact::Single,neighbour,1,210,82,120);
+  if (cmd.action != Action::EqDrag || gesture.start.item != 3 || cmd.value != 82) return false;
+  cmd = gesture.update(Contact::Released,neighbour,-1,0,0,131);
+  if (cmd.action != Action::EqCommit || cmd.value != 82) return false;
+  if (gesture.update(Contact::Released,neighbour,-1,0,0,160).action != Action::None) return false;
+  gesture.update(Contact::Single,band,1,175,105,200);
+  gesture.update(Contact::Single,neighbour,1,245,80,220);
+  if (!gesture.consumed || gesture.update(Contact::Released,band,-1,0,0,240).action != Action::None) return false;
+  gesture.update(Contact::Single,band,1,180,132,260);
+  return gesture.update(Contact::Released,player,-1,0,0,280).action == Action::None;
+}
+static_assert(eqContact());
+
+constexpr bool eqAdjustments() {
+  Eq::Editor e;
+  using Eq::Send;
+  if (e.drag(7,50,false,100) != Send::Preview || e.value() != 12 || e.step(1) != Send::None) return false;
+  if (e.drag(7,180,false,108) != Send::None || e.drag(7,180,false,162) != Send::Preview) return false;
+  if (e.cancel() != Send::Restore || e.value() || e.cancel() != Send::None) return false;
+  if (e.drag(7,212,false,201) != Send::Preview || e.drag(7,212,true,226) != Send::Commit) return false;
+  if (e.value() != -12 || e.step(-1) != Send::None || e.step(1) != Send::Commit || e.value() != -11) return false;
+  e.curve.graphic.enabled = false;
+  if (e.drag(1,72,false,300) != Send::Preview || e.value() != 6 || e.step(1) != Send::None) return false;
+  return e.drag(1,Eq::thumb(0,false),true,325) == Send::Restore && e.curve.graphic.gains[7] == -11;
+}
+static_assert(eqAdjustments());

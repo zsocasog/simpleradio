@@ -227,8 +227,8 @@ const queryLoop = store.slice(store.indexOf('for (unsigned attempt'), store.inde
 const storeQueries = new Function('artistQuery','titleQuery','word','alternate','cancelled','deadlineRemaining',
   'const queries=[], requestDeadlineMs=12000, idlePrewarmCancellationRequested=()=>false, albumArtTrace=()=>{}, encodeArtworkQuery=encodeURIComponent;' +
   queryLoop + 'queries.push(itunesUrl); } return queries;');
-const quality = store.match(/const int quality = alternate[\s\S]+?;/)[0]
-  .replace('const int ', 'const ').replace('&search.artistAliases','[]').replace('&evidence','{}');
+const quality = store.match(/int quality = alternate[\s\S]+?;/)[0]
+  .replace('int ', 'const ').replace('&search.artistAliases','[]').replace('&evidence','{}');
 const exactStore = new Function('exactTrackMatch','foundArtist','foundTitle','artist','lookupTitle','alternate=true',
   quality + 'return quality;').bind(null, require('./helpers/artwork_credit_match.cjs').exact);
 test('storefront fallback retains the original query and verifies albums in the same storefront', () => {

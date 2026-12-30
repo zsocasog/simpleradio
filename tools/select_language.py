@@ -1,12 +1,10 @@
 from pathlib import Path
-import re
 import shutil
 import sys
 
 Import("env")
 
 PROJECT_DIR = Path(env.subst("$PROJECT_DIR"))
-CONFIG_PATH = PROJECT_DIR / "src" / "config" / "hardware_config.h"
 DATA_DIR = PROJECT_DIR / "data"
 I18N_DIR = DATA_DIR / "i18n"
 TARGET_PATH = DATA_DIR / "i18n.js"
@@ -15,24 +13,19 @@ sys.path.insert(0, str(PROJECT_DIR / "tools"))
 from project_versions import generate_web_metadata
 from language_packs import generate_languages
 from web_assets import prepare_web_assets
+from hardware import generate_hardware
 
 
 def selected_language():
     for define in env.ParseFlags(env.get("BUILD_FLAGS", [])).get("CPPDEFINES", []):
         if isinstance(define, (list, tuple)) and len(define) == 2 and define[0] == "UI_LANGUAGE":
             return {"eng": "en"}.get(define[1], define[1])
-    if not CONFIG_PATH.exists():
-        return "hu"
-    text = CONFIG_PATH.read_text(encoding="utf-8", errors="ignore")
-    match = re.search(r"^\s*#\s*define\s+UI_LANGUAGE\s+([A-Za-z0-9_-]+)\s*$", text, re.MULTILINE)
-    if not match:
-        match = re.search(r"^\s*#\s*define\s+SIMPLE_RADIO_LANGUAGE\s+([A-Za-z0-9_]+)\s*$", text, re.MULTILINE)
-    lang = match.group(1) if match else "hu"
-    return {"eng": "en"}.get(lang, lang)
+    return default_language
 
 
-lang = selected_language()
 generated = Path(env.subst("$BUILD_DIR")) / "languages"
+default_language = generate_hardware(PROJECT_DIR, generated)
+lang = selected_language()
 generate_languages(PROJECT_DIR, generated, lang)
 env.Append(CPPPATH=[str(generated)])
 source_path = I18N_DIR / f"{lang}.js"

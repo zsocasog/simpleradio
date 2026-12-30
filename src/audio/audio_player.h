@@ -10,10 +10,12 @@ class AudioPlayer {
 public:
     void begin();
     void loop();
+    void serviceUpdate();
 
 private:
     void startTask();
     void service();
+    void stopStream();
     bool connectToStream(const String& url);
     bool networkStillRequested();
     void streamFailed();

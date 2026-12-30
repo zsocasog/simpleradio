@@ -18,15 +18,19 @@ A SimpleRadio egy otthon is megépíthető, ESP32-S3 alapú internetrádió. A l
 
 A referencia-összeállítás egy **ESP32-S3 N16R8** modulra, egy **ILI9488 480×320-as SPI LCD-re** és egy **I²S DAC-ra vagy erősítőre** épül (például MAX98357A). ST7796 (480×320) és ILI9341 (320×240) kijelzőhöz is van profil.
 
-1. A [hardware_config.h](src/config/hardware_config.h) fájlban állítsd be a bekötésednek megfelelő lábkiosztást és kijelzőprofilt. A [secrets.example.ini](secrets.example.ini) mintát másold át egy helyi `secrets.ini` fájlba.
+1. A [hardware.ini](hardware.ini) fájlban állítsd be a bekötésednek megfelelő lábkiosztást és kijelzőprofilt. A [secrets.example.ini](secrets.example.ini) mintát másold át egy helyi `secrets.ini` fájlba.
 2. PlatformIO-ban töltsd fel a firmware-t a `pio run -t upload`, a webfelületet pedig a `pio run -t uploadfs` paranccsal. Első telepítéskor mindkettő szükséges.
 3. Az első beállításhoz csatlakozz a rádió **ESP32-WebRadio** hálózatához. A beállítóoldalon válassz nyelvet, majd csatlakoztasd a rádiót a saját Wi-Fi-hálózatodhoz. Később a webfelület **Rendszer → Szoftverfrissítés** oldalán frissíthetsz.
 
-**Kijelző.** A profil automatikusan beállítja a panel színinverzióját. Az MSP4031 (ST7796S + FT6336U) modulhoz válaszd a `DISPLAY_PROFILE_ST7796_480X320` profilt. Fekvő helyzetben, ha az SD-nyílás felül van, a `DISPLAY_ROTATION` értéke `3`, ha alul, akkor `1`. Az érintés követi a kép forgatását, a `TOUCH_OFFSET_ROTATION` maradjon `0`.
+**Hardver.** Az egyenlőségjel után írd be az értékeket. A kapcsolóknál `true` jelenti a bekapcsolt, `false` a kikapcsolt állapotot. A `[radio]` részben választhatsz nyelvet, kijelzőt és kezelőszerveket. A többi részben a modulok feliratai mellé a megfelelő GPIO-szám kerül. Fordításkor a PlatformIO ellenőrzi a bekötést. Ha egy lábat két aktív eszköznél adtál meg, a hibaüzenet mindkét sort megnevezi. A firmware újrafordítása és feltöltése után lép életbe a módosítás.
 
-**Érintés.** FT6236/FT6336U vezérlőhöz állítsd a `HAS_TOUCH` értékét 1-re, és add meg a bekötött `TOUCH_SDA_PIN` és `TOUCH_SCL_PIN` GPIO-kat. Az ESP32-S3-on kipróbált bekötés CTP_SDA → GPIO13, CTP_SCL → GPIO21, CTP_RST → GPIO4. Ha nincs külön resetvezeték, legyen a `TOUCH_RST_PIN` értéke `-1`. A CTP_INT szabadon maradhat.
+**Kijelző.** Az MSP4031 modulhoz a `[radio]` részben válaszd a `display = ST7796` beállítást. Fekvő helyzetben az SD-nyílás felül van, ha `rotation = 3`, és alul, ha `rotation = 1`. A kijelző színinverziója és az érintés iránya automatikusan követi a kiválasztott profilt és a forgatást.
 
-Az érintővezérlő I²C-címe `0x38`. A rádió `/api/hardware` oldalán a `touch.status` értéke sikeres felismeréskor `ready`, a `touch.contacts` számláló pedig minden új érintésnél nő. Ellenőrizd a négy sarkot, és ha kell, korrigáld a tájolást a `TOUCH_OFFSET_ROTATION` értékével. Az enkóder és az IR párhuzamosan használható. Csak érintős építéshez állítsd az `ENCODER_COUNT` és a `HAS_IR` értékét 0-ra.
+**Érintés.** FT6236/FT6336U esetén legyen `touch = true`. A kipróbált bekötés a `[touch]` részben `sda = 13`, `scl = 21`, `rst = 4`. Ha nincs külön CTP_RST vezeték, legyen `rst = -1`. A CTP_INT szabadon maradhat. Az `offset` alapértéke 0, ellenőrizd a négy sarkot. Az I²C-cím `0x38`, a rádió `/api/hardware` oldalán a `touch.status` értéke sikeres felismeréskor `ready`. Az enkóder és az IR párhuzamosan használható. Csak érintős rádióhoz válaszd az `encoders = 0` és a `remote = false` értékeket.
+
+**Hangszín.** Koppints a fogaskerékre, majd a **Hangszín** gombra. A 3 és 10 sávos mód külön őrzi az értékeket. Húzd az oszlopot, vagy koppints a frekvenciára, majd a − vagy + gombbal állíts 1 dB-t. A rádió elengedéskor ment. Tízsávos módban a jobb felső gomb nyitja meg a gyári és a weben mentett saját hangzásokat. A Semleges görbe mind a tíz sávot nullázza.
+
+**Gyorsgombok a weben.** A **Rendszer → Integrációk** lapon az elérhető LED, forgatógomb és távirányító beállításaihoz ugorhatsz.
 
 **Lejátszó.** Koppints egyszer a borítóra vagy a számadatokra az ikonsávhoz, kétszer a lejátszás indításához vagy leállításához.
 

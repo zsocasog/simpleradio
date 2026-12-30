@@ -10,6 +10,76 @@ const web = read('src/web/web_server.cpp');
 const status = { hostname: 'radio', defaultHostname: 'simpleradio-12abcd',
   ip: '192.168.1.23', probeId: '4ab132c0', mdnsReady: true };
 
+test('discovery sees a quick reconnect and IP changes, but leaves same-address renewals alone', () => {
+  const callback = wifi.match(/WiFi\.onEvent\(\[\]\(arduino_event_id_t event\) \{([^]*?)\n  \}\);/)[1];
+  const policy = wifi.slice(wifi.indexOf('const bool lost = discoveryLinkLost'), wifi.indexOf('  return changed;'))
+    .replaceAll('const bool ', 'const ').replaceAll('uint32_t(', 'Number(')
+    .replace(/(discovery\w+)\.exchange\(false\)/g, 'take("$1")');
+  let now=100, ip=1;
+  const actions=[];
+  const ctx=vm.createContext({
+    ARDUINO_EVENT_WIFI_STA_DISCONNECTED:1,ARDUINO_EVENT_WIFI_STA_LOST_IP:2,ARDUINO_EVENT_WIFI_STA_GOT_IP:3,
+    discoveryAddress:1,discoveryLinkLost:false,discoveryAddressChanged:false,
+    take(key){const old=ctx[key];ctx[key]=false;return old;},
+    WiFi:{localIP:()=>ip},millis:()=>now,connected:true,mdnsStarted:true,lastMdnsAttempt:now,
+    startDiscovery(){actions.push('start');ctx.discoveryAddress=ip;ctx.mdnsStarted=true;ctx.lastMdnsAttempt=now;},
+    stopDiscovery(){actions.push('stop');ctx.mdnsStarted=false;ctx.lastMdnsAttempt=0;ctx.discoveryAddress=0;},
+    handleReconnect(){actions.push('reconnect');}
+  });
+  vm.runInContext('function event(event){'+callback+'} function poll(){'+policy+'}',ctx);
+  ctx.event(3);ctx.poll();assert.deepEqual(actions,[]);
+  ctx.event(1);ctx.event(3);assert.deepEqual(actions,[]);ctx.poll();ctx.poll();
+  assert.deepEqual(actions.splice(0),['stop','start']);
+  ip=2;ctx.event(3);ctx.poll();ctx.poll();
+  assert.deepEqual(actions.splice(0),['stop','start']);
+  ctx.connected=false;ctx.event(2);ctx.poll();
+  assert.deepEqual(actions.splice(0),['stop','reconnect']);
+  ctx.connected=true;ctx.poll();assert.deepEqual(actions.splice(0),['start']);
+  ctx.mdnsStarted=false;now+=29999;ctx.poll();assert.deepEqual(actions,[]);
+  ++now;ctx.poll();assert.deepEqual(actions,['start']);
+});
+
+test('discovery advertises HTTP only on a connected station with a usable address', () => {
+  const start = wifi.match(/static void startDiscovery\(\) \{([^]*?)\n\}/)[1]
+    .replace('const uint32_t ', 'const ').replace('const String ', 'const ')
+    .replace('uint32_t(', 'Number(').replace('WifiManager::instance()', 'manager');
+  const calls = [];
+  let ip = 0, connected = false, serviceOk = true;
+  const ctx = vm.createContext({
+    WiFi: { localIP: () => ip, isConnected: () => connected },
+    DiscoveryLink: { prepare: () => calls.push('local') },
+    millis: () => 10, manager: { hostname: () => 'simpleradio' },
+    MDNS: {
+      begin(name) { calls.push(name); return true; },
+      addService(...args) { calls.push(args); return serviceOk; },
+      end() { calls.push('end'); }
+    }
+  });
+  vm.runInContext('function start(){' + start.replace('DiscoveryLink::', 'DiscoveryLink.') + '}', ctx);
+  ctx.start();
+  connected = true; ctx.start();
+  assert.deepEqual(calls, []);
+  ip = 42; ctx.start();
+  assert.deepEqual(calls.splice(0), ['local', 'simpleradio', ['http', 'tcp', 80]]);
+  assert.equal(ctx.discoveryAddress, ip);
+  assert.equal(ctx.mdnsStarted, true);
+  serviceOk = false; ctx.start();
+  assert.equal(ctx.mdnsStarted, false);
+  assert.equal(calls.at(-1), 'end');
+});
+
+test('only the guarded link may create an IPv6 address and neither path configures DNS', () => {
+  const link = read('src/wifi/discovery_link.cpp');
+  assert.match(read('tools/configure_wifi_tx.py'), /--wrap=nd6_input/);
+  assert.doesNotMatch(link, /\bdns_setserver|esp_netif_set_dns_info|WiFi(?:\.STA)?\.(?:config|dnsIP|enableIPv6)\s*\(/);
+  assert.match(link, /linkedInput != __wrap_nd6_input[^]*?esp_netif_tcpip_exec\(selectStation, station\) != ESP_OK\) return;[^]*?esp_netif_create_ip6_linklocal/);
+  assert.doesNotMatch(wifi, /esp_netif_create_ip6_linklocal|netif_set_ip6_autoconfig_enabled|enableIPv6\s*\(|\bdns_setserver|esp_netif_set_dns_info|WiFi(?:\.STA)?\.(?:config|dnsIP)\s*\(/);
+  const status = web.slice(web.indexOf('static String systemStatusJson('), web.indexOf('static String hardwareCapabilitiesJson('));
+  assert.match(status, /wifi\["dns1"\].*WiFi\.STA\.dnsIP\(0\)/);
+  assert.match(status, /wifi\["dns2"\].*WiFi\.STA\.dnsIP\(1\)/);
+  assert.doesNotMatch(status, /hostByName\s*\(|getaddrinfo\s*\(/);
+});
+
 function editor(outcomes, origin = 'http://192.168.1.23/') {
   const nodes = {}, probes = [], posts = [], timers = new Map();
   const id = key => nodes[key] ??= { hidden: true, textContent: '', focus() {}, setAttribute() {},

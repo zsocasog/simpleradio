@@ -12,8 +12,10 @@ function setup(prefix, keys) {
     setAttribute(k, v) { this[k] = v; }, classList: { toggle() {} },
     addEventListener(k, action) { this[k] = action; }, focus() { focused = this; }
   });
-  const localTabs = new Function("make", "button", "visible", "window", body + "\nreturn localTabs;")(
-    make, (title, icon, click) => ({ ...make(), click }), (el, yes) => { el.hidden = !yes; }, { scrollTo() {} });
+  const links = Object.fromEntries(keys.map(key => ["shortcut-" + prefix + "Local-" + key, make()]));
+  const localTabs = new Function("make", "button", "visible", "window", "id", body + "\nreturn localTabs;")(
+    make, (title, icon, click) => ({ ...make(), click }), (el, yes) => { el.hidden = !yes; }, { scrollTo() {} },
+    name => links[name]);
   const root = { querySelector: () => ({ after: el => { strip = el; } }) };
   const panels = Object.fromEntries(keys.map(k => [k, [k, { ...make(), id: k + "Pane" }]]));
   const api = localTabs(root, prefix, prefix, panels);
@@ -23,6 +25,7 @@ function setup(prefix, keys) {
       const panel = panels[k][1];
       assert.equal(b["aria-controls"], panel.id);
       assert.equal(panel["aria-labelledby"], b.id);
+      assert.equal(links["shortcut-" + b.id].hidden, b.hidden);
       assert.equal(!panel.hidden, k === name);
       if (b.hidden) continue;
       assert.equal(b["aria-selected"], String(k === name));

@@ -150,6 +150,8 @@ struct Gesture {
     if (!down || consumed || repeating || !start.sameScreen(screen)) return {Action::None};
     if (start.action == Action::BrightnessDrag)
       return {Action::BrightnessDrag, brightnessValue(startX + confirmedX)};
+    if (start.action == Action::EqDrag)
+      return {Action::EqCommit, startY + confirmedY};
     const int horizontal = PairGesture::magnitude(confirmedX);
     const int vertical = PairGesture::magnitude(confirmedY);
     if (inGuide(start.action) && travelled) {
@@ -344,6 +346,11 @@ struct Gesture {
       travelled |= moved(dx, dy);
       last = hit;
       return {Action::None};
+    }
+    if (start.action == Action::EqDrag) {
+      // Capture one band until release, even if a fingertip strays over its neighbour.
+      if (dx < -52 || dx > 52) consumed = true;
+      return consumed ? Command{Action::None} : Command{Action::EqDrag, startY + confirmedY};
     }
     if (start.action == Action::BrightnessDrag) {
       // Capture the original track, allow horizontal overshoot at the ends.

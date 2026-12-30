@@ -1,0 +1,42 @@
+// Exercise the installed driver's connection state machine without real USB I/O.
+#include <stdint.h>
+@TIMING@
+constexpr uint32_t USB_SERIAL_JTAG_INTR_TOKEN_REC_IN_EP1 = 1u << 8;
+constexpr uint32_t otherEvent = 1u << 2;
+struct Host {
+  int64_t clock = 0, last_check_us = 0, last_in_token_us = 0, last_tx_taken_us = 0;
+  int64_t quiet_us = 0, burst_start_us = 0;
+  bool connected = false, tokens_seen = false, saw_gap_after_tokens = false;
+  bool plugged = true, hw_cdc_tx_mux = false;
+  uint32_t pending = otherEvent;
+  constexpr bool isPlugged() const { return plugged; }
+  constexpr int64_t esp_timer_get_time() const { return clock; }
+  constexpr void portENTER_CRITICAL_SAFE(bool* lock) { *lock = true; }
+  constexpr void portEXIT_CRITICAL_SAFE(bool* lock) { *lock = false; }
+  constexpr void hw_cdc_enable_tx_intr() {}
+  constexpr void hw_cdc_set_connected(bool open) { connected = open; }
+  constexpr uint32_t usb_serial_jtag_ll_get_intraw_mask() const {
+    return hw_cdc_tx_mux ? pending : 0;
+  }
+  constexpr void usb_serial_jtag_ll_clr_intsts_mask(uint32_t bits) { pending &= ~bits; }
+  constexpr bool check() @CHECK@
+  constexpr bool sample(bool polling) {
+    clock += 10000;
+    if (polling) pending |= USB_SERIAL_JTAG_INTR_TOKEN_REC_IN_EP1;
+    return check();
+  }
+};
+
+constexpr bool session() {
+  Host h;
+  if (h.sample(false)) return false;
+  for (int i = 0; i < 10; ++i) if (h.sample(true)) return false;
+  if (!h.sample(true) || h.pending != otherEvent || h.hw_cdc_tx_mux) return false;
+  h.last_tx_taken_us = h.clock;
+  if (!h.sample(false)) return false;
+  for (int i = 0; i < 30; ++i) h.sample(false);
+  if (h.connected || !h.sample(true)) return false;
+  h.plugged = false;
+  return !h.sample(false) && h.pending == otherEvent;
+}
+static_assert(session(), "monitor open, short gap, close, reopen and unplug");

@@ -1,0 +1,60 @@
+#include <cassert>
+#include <atomic>
+#include "src/wifi/discovery_link.h"
+#define CONFIG_LWIP_IPV6 1
+#define LWIP_IPV6_AUTOCONFIG 1
+using esp_err_t = int;
+constexpr int ESP_FAIL = -1, ESP_OK = 0, ICMP6_TYPE_RA = 134;
+struct netif { bool up = true, autoConfig = true; };
+struct esp_netif_t { netif* interface; };
+struct pbuf { int kind; };
+netif sta, ap;
+esp_netif_t target{&sta};
+bool ready = true, execOK = true, globalIPv6 = false, localIPv6 = false;
+int starts = 0, released = 0, forwarded = 0;
+struct Station {
+  esp_netif_t* netif() { return ready ? &target : nullptr; }
+  bool hasGlobalIPv6() { return globalIPv6; }
+  bool hasLinkLocalIPv6() { return localIPv6; }
+};
+struct Wifi { Station STA; } WiFi;
+netif* esp_netif_get_netif_impl(esp_netif_t* ctx) { return ctx->interface; }
+bool netif_is_up(netif* n) { return n->up; }
+void netif_set_ip6_autoconfig_enabled(netif* n, int enabled) { n->autoConfig = enabled; }
+int esp_netif_tcpip_exec(int (*fn)(void*), esp_netif_t* ctx) { return execOK ? fn(ctx) : ESP_FAIL; }
+int pbuf_get_at(pbuf* p, int offset) { assert(!offset); return p->kind; }
+void pbuf_free(pbuf*) { ++released; }
+extern "C" void __real_nd6_input(pbuf*, netif*) { ++forwarded; }
+extern "C" void __wrap_nd6_input(pbuf*, netif*);
+auto nd6_input = __real_nd6_input;
+void esp_netif_create_ip6_linklocal(esp_netif_t*);
+
+// LINK_POLICY
+
+void esp_netif_create_ip6_linklocal(esp_netif_t* context) {
+  assert(context->interface == localOnly && !localOnly->autoConfig);
+  ++starts;
+  localIPv6 = true;
+}
+int main() {
+  pbuf router{134}, solicitation{135}, neighbour{136};
+  __wrap_nd6_input(&router, &sta);
+  DiscoveryLink::prepare();  // no linked guard
+  nd6_input = __wrap_nd6_input;
+  ready = false; DiscoveryLink::prepare(); ready = true;
+  execOK = false; DiscoveryLink::prepare(); execOK = true;
+  sta.up = false; DiscoveryLink::prepare(); sta.up = true;
+  globalIPv6 = true; DiscoveryLink::prepare(); globalIPv6 = false;
+  assert(!localOnly && !starts && sta.autoConfig);
+  DiscoveryLink::prepare();
+  DiscoveryLink::prepare();
+  assert(starts == 1 && !sta.autoConfig && ap.autoConfig);
+  nd6_input(&router, &ap);
+  nd6_input(&solicitation, &sta);
+  nd6_input(&neighbour, &sta);
+  for (int i = 0; i < 10; ++i) nd6_input(&router, &sta);
+  assert(forwarded == 4 && released == 10 && DiscoveryLink::ignoredAdvertisements() == 10);
+  localIPv6 = false;
+  DiscoveryLink::prepare();
+  assert(starts == 2);
+}

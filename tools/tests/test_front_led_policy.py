@@ -4,8 +4,11 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from hardware import generate_hardware
 
 
 class FrontLedPolicyTests(unittest.TestCase):
@@ -20,13 +23,14 @@ class FrontLedPolicyTests(unittest.TestCase):
         output = ROOT / '.pio/tests/front-led-policy'
         output.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=output) as directory:
+            generate_hardware(ROOT, directory)
             for index, (source, flags) in enumerate([
                 ('front_led_policy.cpp', []),
                 ('front_led_defaults.cpp', ['-DLED_TEST_PROFILE=1']),
                 ('front_led_defaults.cpp', ['-DLED_TEST_PROFILE=2']),
             ]):
                 with self.subTest(source=source, flags=flags):
-                    result = subprocess.run([compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror', *flags, '-c',
+                    result = subprocess.run([compiler, '-I', directory, '-std=c++17', '-Wall', '-Wextra', '-Werror', *flags, '-c',
                         str(ROOT / 'tools/tests' / source), '-o', str(Path(directory) / f'fixtures-{index}.o')],
                         capture_output=True, text=True, timeout=60, cwd=ROOT)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

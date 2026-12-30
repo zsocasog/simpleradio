@@ -5,6 +5,7 @@
 #include <ESPmDNS.h>
 #include <mdns.h>
 #include <esp_mac.h>
+#include "discovery_link.h"
 #include <LittleFS.h>
 #include <WiFi.h>
 #include <atomic>
@@ -33,6 +34,8 @@ static unsigned long lastReconnect = 0;
 static char automaticName[32], savedName[32];
 static portMUX_TYPE hostnameMux = portMUX_INITIALIZER_UNLOCKED;
 static std::atomic<bool> mdnsStarted{false};
+static std::atomic<bool> discoveryLinkLost{false}, discoveryAddressChanged{false};
+static uint32_t discoveryAddress = 0;
 static uint32_t lastMdnsAttempt = 0;
 
 // Requests run on AsyncTCP. The main loop owns association, flash writes and
@@ -107,15 +110,19 @@ static void rememberHostname(const String& name) {
 
 static void stopDiscovery() {
   if (mdnsStarted.exchange(false)) MDNS.end();
+  discoveryAddress = 0;
   lastMdnsAttempt = 0;
 }
 
 static void startDiscovery() {
-  if (!WiFi.isConnected() || !uint32_t(WiFi.localIP())) return;
+  const uint32_t address = uint32_t(WiFi.localIP());
+  if (!WiFi.isConnected() || !address) return;
   lastMdnsAttempt = millis();
+  DiscoveryLink::prepare();
   const String name = WifiManager::instance().hostname();
   mdnsStarted = MDNS.begin(name) && MDNS.addService("http", "tcp", 80);
-  if (!mdnsStarted) MDNS.end();
+  if (mdnsStarted) discoveryAddress = address;
+  else MDNS.end();
 }
 
 bool WifiManager::saveHostname(const String& name) {
@@ -338,6 +345,13 @@ void WifiManager::begin() {
   loadCredentials();
   WiFi.setHostname(hostname().c_str());
   WiFi.persistent(false);
+  // A fast reconnect can happen entirely between loop() calls. The event
+  // task only sets flags, all responder changes stay in the main loop.
+  WiFi.onEvent([](arduino_event_id_t event) {
+    if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED || event == ARDUINO_EVENT_WIFI_STA_LOST_IP)
+      discoveryLinkLost = true;
+    if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) discoveryAddressChanged = true;
+  });
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(false);
@@ -463,6 +477,9 @@ bool WifiManager::loop() {
     }
   }
 
+  const bool lost = discoveryLinkLost.exchange(false);
+  const bool newLease = discoveryAddressChanged.exchange(false);
+  if (lost || (newLease && discoveryAddress != uint32_t(WiFi.localIP()))) stopDiscovery();
   if (connected && !mdnsStarted && (!lastMdnsAttempt || millis() - lastMdnsAttempt >= 30000)) startDiscovery();
   if (!connected) {
     if (mdnsStarted) stopDiscovery();

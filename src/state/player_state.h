@@ -102,6 +102,7 @@ public:
 
   PlayerStateSnapshot snapshot() const;
   bool tryReadStatus(PlayerStatus& lastKnown) const;
+  bool tryReadEq(GraphicEq::Controls& result) const;
   void refreshPlaybackControls(PlaybackControls& lastKnown) const;
   bool tryVolume(uint8_t& value, uint8_t* restore = nullptr) const;
   bool applyLocalVolume(const VolumeAdjustment& turns, bool& changed, bool mute = false, bool fromTouch = false);

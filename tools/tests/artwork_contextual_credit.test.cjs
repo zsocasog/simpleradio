@@ -37,7 +37,7 @@ test('Darkside admits the slash spelling only with the same version and complete
     const credit={};
     assert.equal(exact(a,t,artist,query),false);
     assert.equal(contextual(a,t,artist,query,null,null,credit),true);
-    assert.equal(credit.slash,true);
+    assert.equal(credit.recoveryOnly,true);
   }
   for(const [a,t] of [[trio,'Darkside (Sped up Remix)'],[artist,'Darkside'],[artist,full+' [Live]'],
       [artist,full.replace('Au/Ra','Au Ra')],[artist,full.replace('Tomine Harket','Wrong Guest')],
@@ -152,6 +152,57 @@ test('verified release owner must be one of the two reciprocal leads, never just
   assert.equal(classify(pending,query,'Demi Lovato','Greatest Hits'),'ArtistCollection');
   assert.equal(classify(pending,query,'Demi Lovato',title,'compile'),'ArtistCollection');
 });
+test('reciprocal duets from the log need two full credits and a verified release',()=>{
+  const classify=releaseClassifier();
+  for(const [lead,guest,title,record,kind] of [
+    ['Kygo','Kodaline','Raging','Cloud Nine','Album'],
+    ['Martin Solveig','ALMA','All Stars','All Stars (feat. Alma) - Single','Single']
+  ]) {
+    const request=title+' feat. '+lead, song=title+' (feat. '+guest+')', artist=guest.toLowerCase();
+    const evidence={};
+    assert.equal(contextual(lead,song,artist,request),false);
+    assert.equal(contextual(lead,song,artist,request,null,null,evidence),true);
+    assert.equal(evidence.recoveryOnly,true);
+    const row={quality:-1,trackArtist:lead,evidence};
+    assert.equal(classify(row,artist,lead,record,kind),'CreditRecovery');
+    assert.equal(classify(row,artist,artist,record),'Compilation');
+    assert.equal(classify(row,artist,lead,'Greatest Hits'),'ArtistCollection');
+    assert.equal(classify(row,artist,'',record),'Unverified');
+    for (const bad of [title,song+' [Mercer Remix]',song+' (Live)',song+' [Club Mix]',
+                       song.replace(guest,'Other'),song.replace(guest,guest+' & Extra')])
+      assert.equal(contextual(lead,bad,artist,request,null,null,{}),false,bad);
+  }
+});
+test('ATC is bound to the returned Apple identity, and unrelated Berkes Olivér features stay rejected',()=>{
+  const {itunesArtistAlias}=require('./helpers/artwork_credit_policy.cjs');
+  assert.ok(itunesArtistAlias(1451667444,'a touch of class','atc'));
+  assert.ok(!itunesArtistAlias(42,'a touch of class','atc'));
+  assert.ok(!itunesArtistAlias(1451667444,'a tribute concert','atc'));
+  assert.equal(contextual('T. Danny','Ha Nem Alszol (feat. Berkes Olivér)','Berkes Oliver','Csak Barat Vagyok',null,null,{}),false);
+  assert.doesNotMatch(cpp,/"http:\/\/musicbrainz\.org\/ws\/2\//);
+});
+test('Why Oh Why can use Planet Pop only for the exact Apple artist, title and album owner',()=>{
+  const {normalizeArtworkText}=require('./helpers/artwork_credit_match.cjs');
+  const {itunesArtistAlias}=require('./helpers/artwork_credit_policy.cjs');
+  const marker='if (!quality && !alternate && !search.artistIdentityAmbiguous';
+  const from=cpp.indexOf(marker);
+  assert.ok(from>=0);
+  const condition=cpp.slice(from,cpp.indexOf('if (quality) {',from))
+    .replaceAll('ArtworkCreditPolicy::','policy.').replaceAll('.c_str()','').replace('.as<unsigned long>()','');
+  const verify=new Function('policy','normalizeArtworkText','exactTrackMatch','foundTitle','id','alternate','ambiguous',
+    'const foundArtist="A Touch of Class",artist="ATC",lookupTitle="Why Oh Why",result={artistId:id},'+
+    'search={artistIdentityAmbiguous:ambiguous},evidence={},albumArtTrace=()=>{};let quality=0;'+condition+
+    'return {quality,evidence,trackArtist:foundArtist};')
+    .bind(null,{itunesArtistAlias,ATC_ITUNES_ID:1451667444},normalizeArtworkText,exact);
+  const classify=releaseClassifier();
+  const valid=verify('Why Oh Why',1451667444,false,false);
+  assert.equal(valid.quality,-1);
+  assert.equal(classify(valid,'ATC','A Touch of Class','Planet Pop'),'CreditRecovery');
+  assert.equal(classify(valid,'ATC','Various Artists','Planet Pop'),'Compilation');
+  for(const args of [['Why Oh Why (Wicked Kid Radio Edit)',1451667444],['Why Oh Why',5],
+                     ['Why Oh Why',1451667444,true],['Why Oh Why',1451667444,false,true]])
+    assert.equal(verify(...args).quality,0);
+});
 test('a verified slash spelling needs an actual artist album or single',()=>{
   const classify=releaseClassifier(), evidence={}, artist='Alan Walker';
   assert.ok(contextual(artist,'Darkside (feat. Au/Ra & Tomine Harket)',artist,
@@ -188,7 +239,7 @@ test('normal matching returns before the new work; no new provider or larger dea
   const detailLookup=cpp.indexOf('"https://api.deezer.com/track/"');
   const firstInsert=cpp.indexOf('target.push_back',fastScan);
   assert.ok(fastScan>=0 && firstInsert>fastScan && detailLookup>firstInsert);
-  assert.match(cpp.slice(fastScan,firstInsert),/auto& target = evidence\.slash \? slashAlbums : albums/);
+  assert.match(cpp.slice(fastScan,firstInsert),/auto& target = evidence\.recoveryOnly \? recoveryAlbums : albums/);
   assert.equal((cpp.match(/"https:\/\/api.deezer.com\/track\/"/g)||[]).length,1);
   assert.match(cpp,/detail,\s*deadlineMs, cancelled, nullptr, requestDeadlineMs/);
 });
