@@ -14,13 +14,18 @@ constexpr size_t JPEG_WORKSPACE = 3900;
 constexpr size_t JPEG_INTERNAL_HEADROOM = 22 * 1024;
 static_assert(JPEG_INTERNAL_HEADROOM > 24 * 1024 - JPEG_WORKSPACE);
 constexpr uint32_t RAM_RETRY_MS = 1500;
+// A cold player load (including station logos) can outlast the normal retry.
+// Only an already downloaded JPEG blocked by internal RAM gets extra time.
+constexpr uint32_t JPEG_RAM_RETRY_MS = 5000;
 constexpr uint32_t RAM_RETRY_INTERVAL_MS = 25;
 
 // Bound the retry by both its own elapsed time and the existing image budget.
 // The unsigned elapsed calculation remains valid across millis() rollover.
-constexpr uint32_t ramRetryRemaining(uint32_t started, uint32_t now, uint32_t deadline) {
+constexpr uint32_t ramRetryRemaining(uint32_t started, uint32_t now, uint32_t deadline,
+                                     bool jpegPressure = false) {
   const uint32_t elapsed = now - started;
-  const uint32_t remaining = elapsed < RAM_RETRY_MS ? RAM_RETRY_MS - elapsed : 0;
+  const uint32_t limit = jpegPressure ? JPEG_RAM_RETRY_MS : RAM_RETRY_MS;
+  const uint32_t remaining = elapsed < limit ? limit - elapsed : 0;
   if (!deadline) return remaining;
   const int32_t budgetLeft = static_cast<int32_t>(deadline - now);
   return budgetLeft <= 0 ? 0 : (static_cast<uint32_t>(budgetLeft) < remaining

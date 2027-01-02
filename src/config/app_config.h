@@ -137,25 +137,28 @@ public:
   bool monoOutput = false;
   String eqPresets = "[]";
   bool frontLedEnabled = false;
+  bool frontLedRingEnabled = true;
   bool frontLedUseTheme = true;
   uint8_t frontLedBrightness = 128;
-  uint8_t frontLedStandbyBrightness = 13;
   String frontLedColor = "#a9f7bf";
   String frontLedType = FrontLedPolicy::name(FrontLedPolicy::defaultHardware().type);
   uint8_t frontLedCount = 1;
   uint8_t frontLedLogoCount = 0;
   int frontLedLogoDataPin = -1;
-  struct LogoLight {
+  struct ZoneLight {
     uint8_t brightness;
-    FrontLedPolicy::LogoMode mode = FrontLedPolicy::LogoMode::Sync;
+    FrontLedPolicy::LightMode mode = FrontLedPolicy::LightMode::Sync;
     String color = "#dca84f";
   };
-  LogoLight frontLedLogo{128}, frontLedLogoStandby{13};
+  // Existing installations keep their dim clock and dark sleeping display.
+  ZoneLight frontLedStandby{13, FrontLedPolicy::LightMode::Display};
+  ZoneLight frontLedLogo{128}, frontLedLogoStandby{13};
   int frontLedDataPin = FrontLedPolicy::defaultHardware().dataPin;
   int frontLedRedPin = FRONT_RGB_R_PIN, frontLedGreenPin = FRONT_RGB_G_PIN, frontLedBluePin = FRONT_RGB_B_PIN;
   bool frontLedInverted = FRONT_RGB_INVERTED;
   String frontLedOrder = "GRB";
   bool frontLedVolumeEnabled = false;
+  bool frontLedVolumeAlways = false;
   uint8_t frontLedStartPixel = 1;
   bool frontLedReverse = false;
   FrontLedPolicy::Hardware frontLedHardware() const;
@@ -163,7 +166,7 @@ public:
 private:
   const I18n::Pack* pendingLanguage = nullptr;
   AppConfig() = default;
-  void writeLogoSettings(JsonDocument& doc) const;
+  void writeLightSettings(JsonDocument& doc) const;
   bool readFrontLedHardware(const JsonDocument& doc, FrontLedPolicy::Hardware& hardware) const;
   bool validFrontLedVolume(const JsonDocument& doc) const;
   IrRemotePolicy::Banks irRemoteCodes{};

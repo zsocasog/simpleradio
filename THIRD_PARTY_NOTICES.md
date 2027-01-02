@@ -13,6 +13,15 @@ The ESP32-S3 build uses the Apache-2.0 licensed
 host polling bit during monitor detection and clears it on a USB bus reset.
 The installed framework is unchanged.
 
+## ESP-mDNS
+
+The local address reply adapter in `src/wifi/discovery_reply.cpp` uses a subset
+of the packet and question layouts from the [ESP-mDNS 1.15.1 private header](https://github.com/espressif/esp-protocols/blob/mdns-v1.15.1/components/mdns/private_include/mdns_private.h).
+Copyright 2015–2026 Espressif Systems (Shanghai) CO LTD.
+Licensed under [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0).
+The adapter selects immediate dispatch for the radio's own address records.
+The installed component and other projects remain unchanged.
+
 ## ESP32-audioI2S
 
 - Source: [schreibfaul1/ESP32-audioI2S](https://github.com/schreibfaul1/ESP32-audioI2S)

@@ -188,7 +188,8 @@ function playerBrowser() {
     normalizeHexColor: v => v, syncThemeAccent: noop, syncDisplayFooterMode: noop,
     syncDisplayIdleMode: noop, minutesToTime: noop, syncIrSensitivity: noop, updateIrPanel: noop,
     syncEncoderSensitivity: noop, syncTouchTiming: noop, syncEncoderControls: noop,
-    syncVolumeCurve: noop, syncFrontLedControls: noop, stations: [], cacheArtworkViaBrowser: noop
+    syncVolumeCurve: noop, syncFrontLedControls: noop, setFrontLedLightMode: noop,
+    configSavePending: false, stations: [], cacheArtworkViaBrowser: noop
   });
   vm.runInContext(app.slice(app.indexOf('function applyConfigToUI('),app.indexOf('async function loadConfig(')) +
     app.slice(app.indexOf('function updateCover('),app.indexOf('function updatePlayButtons(')), h.c);

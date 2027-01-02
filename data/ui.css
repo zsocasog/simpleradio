@@ -28,6 +28,10 @@
 html { scrollbar-gutter: stable; }
 body { background: var(--bg); font-size: 17px; }
 .app-shell { min-height: 100vh; display: flex; flex-direction: column; }
+.app-shell[inert] { visibility: hidden; }
+#startup { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; }
+#startup progress { width: 7rem; height: 6px; accent-color: var(--accent); }
+#startup a { color: var(--accent); }
 .main, .side-dialog, .mobile-navigation { overflow-wrap: anywhere; }
 :is(.main, .side-dialog, .mobile-navigation) :is(button, h1, h2, h3, label, summary) { hyphens: auto; }
 button > span { min-width: 0; }
@@ -110,7 +114,7 @@ select { text-overflow: ellipsis; }
 .network-name h3 { margin: 0 0 4px; font-size: 16px; }
 .network-name a { color: var(--accent); overflow-wrap: anywhere; }
 .network-name a:not([href]) { color: var(--text); }
-#networkNameLink[href] + #networkIpLink { color: var(--muted); font-size: 14px; }
+#networkNameLink[href] ~ a { color: var(--muted); font-size: 14px; }
 #networkNameNote:not(:empty) { display: block; margin-top: 5px; color: var(--muted); }
 .network-name button { padding-inline: 14px; }
 #hostnameForm { margin-top: 16px; max-width: 460px; }
@@ -815,21 +819,57 @@ body[data-view=player].main-transport-visible .brand-name .ui-icon { display: bl
 .led-volume-controls { padding-bottom: 22px; }
 .led-volume-controls .settings-section-head { margin-bottom: 10px; }
 .led-volume-controls p { margin: 0 0 8px; }
-.led-logo-controls .settings-section-head { margin-bottom: 10px; }
-.led-logo-controls p { margin: 0; }
-.led-logo-controls #frontLedLogoNote { padding-bottom: 18px; }
-.led-logo-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 20px 0; }
-.led-logo-state + .led-logo-state { border-top: 1px solid var(--line-soft); padding-top: 20px; }
-.led-logo-state { display: grid; align-content: start; gap: 14px; min-width: 0; }
-.led-logo-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; font-weight: 600; }
-.led-logo-head label { color: var(--text); font-size: 15px; }
-.led-logo-sample { display: inline-flex; gap: 6px; align-items: center; font-size: 17px; letter-spacing: -.05em; }
-.led-logo-sample .ui-icon { width: 1.6em; height: 1em; }
-.led-logo-state select, .led-logo-state input[type=text] { min-width: 0; width: 100%; }
+.led-zones .form-note { margin: 0; }
+#frontLedStandbyNote { padding-bottom: 18px; }
+.led-logo-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 16px 0; }
+.led-logo-state + .led-logo-state { border-top: 1px solid var(--line-soft); padding-top: 16px; }
+.led-logo-state { display: grid; align-content: start; gap: 10px; min-width: 0; }
+.led-logo-head, .led-switch-row {
+  display: flex; align-items: center; justify-content: space-between; min-height: 44px;
+  gap: 12px; color: var(--text); font-size: 15px; cursor: pointer;
+}
+.led-logo-head { font-weight: 600; }
+.led-logo-head > :first-child { margin-right: auto; }
+.led-switch-row { color: var(--muted); }
+.led-volume-controls .led-switch-row { min-height: 58px; border-bottom: 1px solid var(--line-soft); }
+.led-zones .toggle-switch input:focus-visible + span { outline: 2px solid var(--text); outline-offset: 3px; }
+.led-zones label:has(input:disabled) { cursor: default; }
+.led-color-source label > span { min-height: 38px; padding-inline: 5px; }
+.led-color-source label > span::before {
+  content: ""; flex: 0 0 10px; height: 10px; border-radius: 50%; box-shadow: 0 0 0 1px var(--line);
+  background: var(--led-accent, var(--lcd-accent));
+}
+.led-color-source label:last-child > span::before { background: var(--led-custom); }
+.led-color-source input:disabled + span { opacity: .6; }
+.led-logo-sample, .led-ring-sample {
+  display: inline-grid; place-items: center; width: 52px; height: 46px; position: relative;
+  transition: color .12s, opacity .12s;
+}
+.led-logo-sample .ui-icon { width: 44px; height: 28px; }
+.led-ring-sample i {
+  position: absolute; width: var(--dot-size); height: var(--dot-size);
+  border-radius: 50%; background: currentColor;
+}
+.led-ring-sample i:only-child { width: 13px; height: 13px; transform: none !important; }
+.led-ring-sample:not(.is-off) i { box-shadow: 0 0 4px currentColor; }
+.led-ring-sample:not(.is-off) i.is-unlit { color: var(--muted); box-shadow: none; opacity: .24; }
+.led-logo-sample:not(.is-off) .ui-icon { filter: drop-shadow(0 0 3px currentColor); }
+.led-logo-state input[type=text] { min-width: 0; width: 100%; }
 .led-logo-color, .led-logo-level { color: var(--muted); font-size: 14px; }
 .led-logo-color { grid-template-columns: minmax(64px, 1fr) 52px minmax(98px, .8fr); }
 .led-logo-level { display: grid; gap: 4px; }
 .led-logo-level .setting-range { grid-template-columns: minmax(0, 1fr) 46px; }
+@media (min-width: 900px) {
+  /* Match the two standby headings even when one side has a color picker. */
+  @supports (grid-template-rows: subgrid) {
+    .has-logo-light .led-zones { row-gap: 0; }
+    .has-logo-light .led-ring, .has-logo-light .led-ring-controls, .has-logo-light .led-logo-controls {
+      display: grid; align-self: stretch; grid-template-rows: subgrid; grid-row: 1 / span 5;
+    }
+    .has-logo-light .led-ring { grid-row: 1 / span 6; }
+    .has-logo-light .led-logo-grid { grid-row: 3 / span 2; grid-template-rows: subgrid; }
+  }
+}
 @media (max-width: 899px) {
   .led-logo-controls, #frontLedLogoWiring { border-top: 1px solid var(--line); padding-top: 20px; }
 }

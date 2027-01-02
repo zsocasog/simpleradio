@@ -1,0 +1,105 @@
+#include <cassert>
+#include <atomic>
+#include "src/wifi/discovery_groups.h"
+
+#define LWIP_IGMP 1
+#define LWIP_IPV6_MLD 1
+#define PP_HTONL(x) x
+#define IP4_ADDR(p,a,b,c,d) (*(p)=((uint32_t(a)<<24)|(b<<16)|(c<<8)|d))
+#define IP6_ADDR(p,a,b,c,d) (*(p)=ip6_addr_t{a,b,c,d,0})
+#define ip6_addr_assign_zone(addr,type,iface) ((addr)->zone=(iface)->index)
+using ip4_addr_t = uint32_t;
+struct ip6_addr_t { uint32_t a,b,c,d; int zone; };
+struct netif { uint8_t index=9; uint32_t address=37; bool link=true; } sta;
+using esp_netif_t = struct netif;
+struct Station {
+  esp_netif_t* netif() { return &sta; }
+  bool v6=true;
+  bool hasLinkLocalIPv6() { return v6; }
+};
+struct Wifi {
+  Station STA;
+  uint32_t localIP() { return sta.address; }
+} WiFi;
+int esp_netif_get_netif_impl_index(esp_netif_t* p) { return p->index; }
+netif* netif_get_by_index(int i) { return i==sta.index ? &sta : nullptr; }
+bool netif_is_up(netif* p) { return p==&sta; }
+bool netif_is_link_up(netif* p) { return p->link; }
+ip4_addr_t* netif_ip4_addr(netif* p) { return &p->address; }
+uint32_t ip4_addr_get_u32(ip4_addr_t* p) { return *p; }
+bool group4=true,group6=true,full=false;
+int reports4=0,reports6=0,enable=0,tries=0;
+bool igmp_lookfor_group(netif*,ip4_addr_t* p) { assert(*p==0xe00000fb); return group4; }
+bool mld6_lookfor_group(netif*,ip6_addr_t* p) {
+  assert(p->a==0xff020000 && !p->b && !p->c && p->d==251 && p->zone==sta.index);
+  return group6;
+}
+void igmp_report_groups(netif*) { ++reports4; }
+void mld6_report_groups(netif*) { ++reports6; }
+enum mdns_event_actions_t {MDNS_EVENT_ENABLE_IP4=2,MDNS_EVENT_ENABLE_IP6=4};
+void mdns_netif_action(esp_netif_t* p,mdns_event_actions_t mask) {
+  assert(p==&sta);enable |= mask;
+}
+constexpr int ERR_OK=0;
+void (*job)(void*)=nullptr;
+int tcpip_try_callback(void (*fn)(void*),void*) {
+  ++tries;
+  assert(!job);
+  if(full)return -1;
+  job=fn;
+  return ERR_OK;
+}
+void run() {
+  auto fn=job;
+  job=nullptr;
+  assert(fn);
+  fn(nullptr);
+}
+
+// LINK_POLICY
+
+int main() {
+  using namespace DiscoveryGroups;
+  uint32_t now=0xfffffff0;
+  reset(now);
+  poll(now+2999); assert(!job);
+  poll(now+=3000); poll(now); assert(job && tries==1);
+  run(); poll(now);
+  assert(reports4==1 && reports6==1 && membership()==3 && !enable && reports()==1);
+  poll(now+44999);assert(!job);
+  full=true; poll(now+=45000); poll(now+4999);
+  assert(!job && tries==2);
+  full=false; poll(now+=5000);
+  group6=false; run(); poll(now);
+  assert(membership()==1 && reports4==2 && reports6==1 && enable==4);
+  enable=0; group4=false; WiFi.STA.v6=false;
+  poll(now+=45000);run();poll(now);
+  assert(enable==2 && membership()==0 && reports()==2);
+  enable=0;
+  // Disconnect, changed address, and restart during an outstanding check.
+  poll(now+=45000);sta.link=false;run();poll(now);assert(!enable);
+  sta.link=true;
+  poll(now+=5000);++sta.address;run();poll(now);assert(!enable);
+  poll(now+=5000);run();++sta.index;poll(now);assert(!enable);
+  poll(now+=5000);reset(now);poll(now+=3000);run();
+  group4=group6=WiFi.STA.v6=true;
+  poll(now);run();poll(now);
+  assert(!enable && reports()==3 && membership()==3);
+  // Both memberships lost while the addresses are still usable.
+  group4=group6=false;
+  poll(now+=45000);run();poll(now);
+  assert(enable==6 && !membership() && reports()==3);
+  group4=group6=true;
+  enable=0;
+  // Simulate 24 hours of normal operation without restarting either family.
+  for (int i=0;i<1920;++i) {
+    poll(now+44999);assert(!job);
+    poll(now+=45000);run();poll(now);
+    assert(!enable && membership()==3);
+  }
+  assert(reports()==1923);
+  sta.address=0;
+  poll(now+=45000);assert(!job);
+  sta.address=37;sta.index=0;
+  poll(now+=5000);assert(!job);
+}

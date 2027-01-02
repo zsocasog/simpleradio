@@ -56,7 +56,7 @@ test('all shipped STA web assets are queued before the static fallback; recovery
 
 
 function queuedRead(files,{ota=false,asset=true,gzip=false,versioned=false,condition='',logoList=false}={}){
- const reads=[],replies=[],barrier=[];
+ const reads=[],replies=[],barrier=[],cached=[];
  const job={path:logoList?null:'/ui.css',type:'text/css',varyEncoding:asset,gzip,versioned,request:{lock:()=>request}};
  const request={get(){return this;},beginResponse:status=>({status}),header:()=>condition};
  const response={headers:{},setType(t){this.type=t;},addHeader(k,v){this.headers[k]=v;},entityTag:()=> '"bytes"',notModified(){this.status=304;}};
@@ -67,6 +67,7 @@ function queuedRead(files,{ota=false,asset=true,gzip=false,versioned=false,condi
   .replace('if (auto request = job->request.lock()) {','const request=job.request.lock();if(request){')
   .replace('int status = 503;','status=503;').replace(/auto\* (response|reply) =/g,'let $1 =')
   .replace('StoredFileResponse* response =','let response =')
+  .replace('job->path, *response, tag','job->path, response, tag')
   .replace('bool gzip =','let gzip =').replace(/const String /g,'const ')
   .replace(/->/g,'.').replace(/::/g,'.').replace(/nullptr/g,'null')
   .replace(/(compressedPath|condition|tag)\.c_str\(\)/g,'$1').replace(/(condition|tag)\.length\(\)/g,'$1.length')
@@ -74,11 +75,29 @@ function queuedRead(files,{ota=false,asset=true,gzip=false,versioned=false,condi
  const c=require('node:vm').createContext({storedReadCount:1,storedReadHead:0,storedFileReads:[job],otaUploadActive:ota,rebootPending:false,
   LittleFS:{mountpoint:()=>'/littlefs'},storedReadInProgress:{store:v=>barrier.push(v)},
   StoredFileResponse:{create:(_mount,path)=>{assert.equal(barrier.at(-1),true);reads.push(path);const error=files[path];c.status=error??404;return error===200?response:null;}},
+  rememberWebAsset:(path,bytes,tag)=>{assert.equal(bytes,response);cached.push([path,tag]);},
   prepareLogoListResponse:()=>{reads.push('directory');return response;},
   ArtworkEtag:{matches:(a,b)=>a===b},sendDeferredReply:(_request,reply)=>{assert.equal(barrier.at(-1),false);replies.push(reply);}});
  require('node:vm').runInContext('function process()'+code+';process();',c);
- return {reads,replies,barrier,response};
+ return {reads,replies,barrier,response,cached};
 }
+
+test('only successfully read, versioned gzip assets can skip a later filesystem job',()=>{
+ const files={'/ui.css.gz':200,'/ui.css':200};
+ assert.deepEqual(queuedRead(files,{versioned:true,gzip:true}).cached,[['/ui.css','"bytes"']]);
+ for (const opts of [{gzip:true},{versioned:true},{gzip:true,versioned:true,ota:true}]) {
+   assert.deepEqual(queuedRead(files,opts).cached,[]);
+ }
+ assert.deepEqual(queuedRead({'/ui.css':200},{versioned:true,gzip:true}).cached,[]);
+ const queue=body(web,'static void queueStoredFileRead(');
+ assert.ok(queue.indexOf('sendCachedGzip(') < queue.indexOf('request->pause()'));
+ const send=body(web,'static bool sendCachedGzip(');
+ assert.match(send,/!job.versioned \|\| !job.gzip \|\| webAssetCacheDisabled.load\(\)/);
+ assert.match(send,/hasHeader\("If-None-Match"\)/);
+ assert.doesNotMatch(send,/LittleFS|\.open\(/);
+ const ota=web.indexOf('webAssetCacheDisabled.store(true)');
+ assert.ok(ota>0 && ota<web.indexOf('LittleFS.end()',web.indexOf('if (filesystemTarget && !otaFilesystemUnmounted)')));
+});
 
 test('real queue processor selects gzip only when accepted and revalidates unversioned assets',()=>{
  let h=queuedRead({'/ui.css':200,'/ui.css.gz':200});assert.deepEqual(h.reads,['/ui.css']);assert.equal(h.replies[0].type,'text/css');

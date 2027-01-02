@@ -16,7 +16,7 @@ const functionBody = (source, name) => block(source, source.indexOf('{', source.
 const constants = [...policy.matchAll(/constexpr (?:size_t|uint32_t) (\w+) = ([^;]+);/g)]
   .map(m => `const ${m[1]} = ${m[2]};`).join('\n');
 const functions = ['internalHeadroom', 'internalBlock', 'internalReady', 'ramRetryRemaining'].map(name => {
-  const args = name === 'ramRetryRemaining' ? 'started,now,deadline' : name === 'internalReady' ? 'format,freeBytes,largestBlock' : 'format';
+  const args = name === 'ramRetryRemaining' ? 'started,now,deadline,jpegPressure' : name === 'internalReady' ? 'format,freeBytes,largestBlock' : 'format';
   const body = functionBody(policy, name).replace(/Format::/g, 'Format.')
     .replace('const uint32_t elapsed = now - started;', 'const elapsed = (now - started) >>> 0;')
     .replace('static_cast<int32_t>(deadline - now)', '((deadline - now) | 0)')
@@ -32,18 +32,19 @@ let loop = block(prepare, prepare.lastIndexOf('{', phase))
   .replace('AlbumArtStore::instance().reserve(key, LCD_THUMB_SIZE, info.format, &reserveStatus)', 'reserve()')
   .replace(/AlbumArtStore::ReserveFailure::/g, 'Failure.').replace(/AlbumArtStore::failureName/g, 'failureName')
   .replace(/AlbumArtPolicy::/g, 'policy.')
+  .replace('policy.Format::Jpeg', '1').replace('const bool jpegPressure', 'const jpegPressure')
   .replace(/static_cast<unsigned long>\(millis\(\) - retryStartedMs\)/g, '(millis() - retryStartedMs)')
   .replace(/static_cast<unsigned long>\(remainingMs\)/g, 'remainingMs')
   .replace(/static_cast<unsigned>\(length\)/g, 'length')
   .replace('static_cast<TickType_t>(1)', '1').replace(/const uint32_t /g, 'const ');
 
 function harness({ start = 100, deadline = 0, freeAt = 200, cancelAt = Infinity, failure = 'InternalLow', format = 1,
-  largest = 7668, stationUntil = null, available = 22000, length = 24306 } = {}) {
+  largest = 7668, stationUntil = null, available = 22000, length = 24306, onWait } = {}) {
   const gate = new Gate(), lease = createAlbumLease(gate), attempts = [], sleeps = [], logs = [];
   if (stationUntil !== null) gate.beginStationSave();
   const image = { bytes: Buffer.alloc(length, 7) };
   const c = vm.createContext({ now: start, deadlineMs: deadline, frame: null, data: image, length,
-    reserveAttempted: false, waitedForMemory: false, reserveStatus: { failure: null },
+    reserveAttempted: false, waitedForMemory: false, reserveStatus: { failure: null }, info: {format},
     memoryLease: lease, Failure: { InternalLow: 'InternalLow', SlotsBusy: 'SlotsBusy' },
     policy: policies, min: Math.min, max: Math.max, pdMS_TO_TICKS: value => value,
     millis: () => c.now, stillCurrent: () => c.now < cancelAt,
@@ -55,12 +56,13 @@ function harness({ start = 100, deadline = 0, freeAt = 200, cancelAt = Infinity,
       attempts.push({ now: c.now, bytes, image: c.data });
       if (failure === 'SlotsBusy' && c.now < freeAt) c.reserveStatus.failure = failure;
       else if (failure !== 'InternalLow' && failure !== 'SlotsBusy') c.reserveStatus.failure = failure;
-      else if (!policies.internalReady(format, bytes, largest)) c.reserveStatus.failure = 'InternalLow';
+      else if (!policies.internalReady(format, bytes, c.now >= freeAt ? 12288 : largest)) c.reserveStatus.failure = 'InternalLow';
       else return { path: '/api/artwork/album?id=same-download' };
       return null;
     },
     vTaskDelay: ms => {
       sleeps.push(ms); c.now = (c.now + ms) >>> 0;
+      onWait?.(gate, c.now);
       if (stationUntil !== null && c.now >= stationUntil) gate.endStationSave();
     }
   });
@@ -88,10 +90,28 @@ test('temporary memory pressure recovers using the already downloaded 24306 byte
   assert.match(h.logs[0][0], /RAM wait/); assert.match(h.logs[1][0], /RAM recovered/);
 });
 
-test('steady low memory keeps the internal reserve and stops waiting after 1500 ms', () => {
+test('Danubius JPEGs survive a cold page load, without blocking saves or repeating the download', () => {
+  for (const [available, largest, length] of [[21788,6132,12687],[19372,10228],[21816,11252,27077],[30000,6132,12687]]) {
+    const h = harness({available,largest,length,freeAt:3200,onWait(gate, now) {
+      if (now === 1700) assert.equal(gate.beginStationSave(), true);
+      if (now === 2200) gate.endStationSave();
+    }});
+    h.run();
+    assert.ok(h.c.frame);
+    assert.equal(h.c.now, 3200);
+    assert.ok(h.attempts.every(a => a.image === h.image && (a.now < 1700 || a.now >= 2200)));
+    assert.equal(h.gate.beginStationSave(), true);
+  }
+});
+
+test('only low internal RAM for JPEG extends the retry and it stays bounded', () => {
   const h = harness({freeAt:Infinity}); h.run(); assert.equal(h.c.frame, null);
-  assert.equal(h.c.now, 1600); assert.equal(h.sleeps.reduce((a,b)=>a+b,0),1500); assert.equal(h.logs.length,1);
+  assert.equal(h.c.now, 5100); assert.equal(h.sleeps.reduce((a,b)=>a+b,0),5000); assert.equal(h.logs.length,1);
   assert.equal(h.gate.beginStationSave(),true);
+  for (const opts of [{format:2},{failure:'SlotsBusy'},{stationUntil:Infinity}]) {
+    const other = harness({...opts,freeAt:Infinity}); other.run();
+    assert.equal(other.c.now,1600); assert.equal(other.c.frame,null);
+  }
 });
 
 test('the image deadline wins over memory retry and does not trigger another reserve afterwards', () => {
@@ -100,8 +120,10 @@ test('the image deadline wins over memory retry and does not trigger another res
 });
 
 test('track changes cancel the retry and release the memory gate promptly', () => {
-  const h = harness({freeAt:Infinity,cancelAt:175}); h.run(); assert.equal(h.c.now,175); assert.equal(h.c.frame,null);
-  assert.equal(h.gate.beginStationSave(),true);
+  for (const cancelAt of [175,2350]) {
+    const h = harness({freeAt:Infinity,cancelAt}); h.run(); assert.equal(h.c.now,cancelAt); assert.equal(h.c.frame,null);
+    assert.equal(h.gate.beginStationSave(),true);
+  }
 });
 
 test('existing web/LCD slot leases may finish while the same compressed bytes wait', () => {
@@ -130,8 +152,8 @@ test('a persistent station save is bounded and a cancelled album cannot strand t
 test('retry timing remains bounded through millis rollover and preserves PNG/contiguous guards', () => {
   assert.equal(policies.ramRetryRemaining(0xfffffff0,0x20,0),1452);
   assert.equal(policies.ramRetryRemaining(0xfffffff0,0x20,0x30),16);
-  const h = harness({start:0xffffff00,freeAt:Infinity}); h.run(); assert.equal(h.c.now,1244);
-  assert.equal(h.sleeps.reduce((a,b)=>a+b,0),1500);
+  const h = harness({start:0xffffff00,freeAt:Infinity}); h.run(); assert.equal(h.c.now,4744);
+  assert.equal(h.sleeps.reduce((a,b)=>a+b,0),5000);
   assert.equal(policies.internalReady(1,22000,7668),false);
   assert.equal(policies.internalReady(1,22988,7668),true);
   assert.equal(policies.internalReady(1,30000,3900),false);

@@ -1,6 +1,8 @@
 #include "web_server.h"
 #include "../wifi/wifi_manager.h"
 #include "../wifi/discovery_link.h"
+#include "../wifi/discovery_groups.h"
+#include "../wifi/discovery_reply.h"
 #include <LittleFS.h>
 #include <ArduinoJson.h>
 #include <Update.h>
@@ -26,6 +28,7 @@
 #include "../storage/job_ptr.h"
 #include "stored_file_response.h"
 #include "web_asset_policy.h"
+#include "web_asset_cache.h"
 #include "../config/app_config.h"
 #include "../config/hardware_capabilities.h"
 #include "../stations/station_manager.h"
@@ -186,6 +189,8 @@ static std::atomic<bool> rebootPending{false};
 static unsigned long rebootAt = 0;
 static std::atomic<bool> otaUploadActive{false};
 static std::atomic<bool> storedReadInProgress{false};
+static std::atomic<WebAssetCache*> webAssetCache{nullptr};
+static std::atomic<bool> webAssetCacheDisabled{false};
 static bool otaUploadFailed = false;
 static bool otaUploadOk = false;
 static bool otaFilesystemTarget = false;
@@ -550,6 +555,9 @@ static bool beginOtaUpload(AsyncWebServerRequest* request, size_t total, int com
   }
   // begin() allocates the internal sector but does not erase any flash.
   if (filesystemTarget && !otaFilesystemUnmounted) {
+    // The following writes can change assets even if the update later fails.
+    // Existing TCP replies retain valid immutable bytes until reboot.
+    webAssetCacheDisabled.store(true);
     LittleFS.end();
     otaFilesystemUnmounted = true;
   }
@@ -707,6 +715,15 @@ static String systemStatusJson(bool includeLayoutTiming) {
   wifi["hostname"] = WifiManager::instance().hostname();
   wifi["defaultHostname"] = WifiManager::instance().defaultHostname();
   wifi["mdnsReady"] = WifiManager::instance().discoveryReady();
+  const uint8_t groups = DiscoveryGroups::membership();
+  wifi["mdnsGroup4"] = bool(groups & DiscoveryGroups::IPv4);
+  wifi["mdnsGroup6"] = bool(groups & DiscoveryGroups::IPv6);
+  wifi["mdnsReportCycles"] = DiscoveryGroups::reports();
+  const auto reply4 = DiscoveryReply::counts(false), reply6 = DiscoveryReply::counts(true);
+  wifi["mdnsGroupQueries4"] = reply4.groupQuestions;
+  wifi["mdnsGroupQueries6"] = reply6.groupQuestions;
+  wifi["mdnsFastAnswers4"] = reply4.fastAnswers;
+  wifi["mdnsFastAnswers6"] = reply6.fastAnswers;
   wifi["probeId"] = WifiManager::instance().addressProbeId();
   wifi["mac"] = WiFi.macAddress();
   wifi["rssi"] = WiFi.isConnected() ? WiFi.RSSI() : 0;
@@ -851,6 +868,7 @@ static String hardwareCapabilitiesJson() {
   frontLed["count"] = ledHardware.count;
   frontLed["logoCount"] = ledHardware.logoCount;
   frontLed["logoLight"] = true;
+  frontLed["ringLight"] = true;
   frontLed["logoDataPin"] = ledHardware.logoDataPin;
   frontLed["separateLogoPin"] = true;
   frontLed["dataPin"] = ledHardware.dataPin;
@@ -859,6 +877,7 @@ static String hardwareCapabilitiesJson() {
   frontLed["order"] = FrontLedPolicy::name(ledHardware.order);
   frontLed["maxCount"] = FrontLedPolicy::MAX_PIXELS;
   frontLed["volumeCue"] = true;
+  frontLed["continuousVolume"] = true;
   frontLed["ready"] = StatusLed::instance().ready();
   frontLed["error"] = StatusLed::instance().error();
   JsonArray ledPins = frontLed["pins"].to<JsonArray>();
@@ -1804,6 +1823,38 @@ static StoredFileReadJob* storedFileReads[8]{};
 static uint8_t storedReadHead = 0, storedReadTail = 0, storedReadCount = 0;
 static portMUX_TYPE storedReadMux = portMUX_INITIALIZER_UNLOCKED;
 
+// Changing from the address to the .local name creates a second browser
+// origin. Avoid a filesystem job and a network poll for each unchanged file.
+static bool sendCachedGzip(AsyncWebServerRequest* request, const StoredFileReadJob& job) {
+  if (!job.versioned || !job.gzip || webAssetCacheDisabled.load() ||
+      request->hasHeader("If-None-Match")) return false;
+  const auto* cache = webAssetCache.load();
+  const auto* hit = cache ? cache->find(job.path) : nullptr;
+  if (!hit) return false;
+  auto* reply = request->beginResponse(200, job.type, hit->bytes, hit->size);
+  if (!reply) return false;
+  reply->addHeader("Vary", "Accept-Encoding");
+  reply->addHeader("Content-Encoding", "gzip");
+  reply->addHeader("ETag", hit->tag);
+  reply->addHeader("Cache-Control", "private, max-age=86400, immutable");
+  request->send(reply);
+  return true;
+}
+
+static void rememberWebAsset(const char* path, const StoredFileResponse& response, const String& tag) {
+  if (webAssetCacheDisabled.load()) return;
+  auto* cache = webAssetCache.load();
+  if (!cache) {
+    constexpr uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    if (heap_caps_get_free_size(caps) < sizeof(WebAssetCache) + 2 * 1024 * 1024) return;
+    void* memory = heap_caps_malloc(sizeof(WebAssetCache), caps);
+    if (!memory) return;
+    cache = new (memory) WebAssetCache;
+    webAssetCache.store(cache);
+  }
+  cache->remember(path, response.bytes(), response.byteCount(), tag.c_str());
+}
+
 static void queueStoredFileRead(AsyncWebServerRequest* request, const char* path,
                                 const char* type = "application/json", bool asset = false) {
   if (otaUploadActive || rebootPending) { request->send(503); return; }
@@ -1819,6 +1870,7 @@ static void queueStoredFileRead(AsyncWebServerRequest* request, const char* path
       const String& revision = param->value();
       job->versioned = WebAssetPolicy::cacheByRevision(job->path, {revision.c_str(), revision.length()});
     }
+    if (sendCachedGzip(request, *job)) { delete job; return; }
   }
   job->request = request->pause();
   bool accepted = false;
@@ -1871,6 +1923,7 @@ static void processStoredFileRead() {
     if (job->varyEncoding) response->addHeader("Vary", "Accept-Encoding");
     if (gzip) response->addHeader("Content-Encoding", "gzip");
     const String tag = response->entityTag();
+    if (gzip && job->versioned) rememberWebAsset(job->path, *response, tag);
     const String condition = request->header("If-None-Match");
     response->addHeader("ETag", tag);
     response->addHeader("Cache-Control", job->versioned ? "private, max-age=86400, immutable" : "no-cache");
@@ -3232,7 +3285,8 @@ void webServerBegin() {
     setBool("frontLedEnabled");
     setBool("frontLedUseTheme");
     setInt("frontLedBrightness");
-    setInt("frontLedStandbyBrightness");
+    setString("frontLedStandbyMode");
+    setString("frontLedStandbyColor");
     setString("frontLedColor");
     setString("frontLedLogoMode");
     setString("frontLedLogoColor");
@@ -3248,8 +3302,9 @@ void webServerBegin() {
       else doc[name] = value.toInt();
     };
     for (const char* name : {"frontLedCount", "frontLedDataPin", "frontLedRedPin", "frontLedGreenPin", "frontLedBluePin", "frontLedStartPixel",
-                             "frontLedLogoCount", "frontLedLogoDataPin", "frontLedLogoBrightness", "frontLedLogoStandbyBrightness"}) setLedInteger(name);
-    for (const char* name : {"frontLedInverted", "frontLedVolumeEnabled", "frontLedReverse"}) {
+                             "frontLedLogoCount", "frontLedLogoDataPin", "frontLedStandbyBrightness",
+                             "frontLedLogoBrightness", "frontLedLogoStandbyBrightness"}) setLedInteger(name);
+    for (const char* name : {"frontLedInverted", "frontLedVolumeEnabled", "frontLedVolumeAlways", "frontLedReverse", "frontLedRingEnabled"}) {
       if (!request->hasParam(name, true)) continue;
       const String value = request->getParam(name, true)->value();
       if (value == "0" || value == "1") doc[name] = value == "1";

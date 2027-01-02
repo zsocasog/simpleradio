@@ -5411,7 +5411,12 @@ bool ArtworkCache::prepareAlbumMemory(uint8_t*& data, size_t length, const Strin
         if (frame || (reserveStatus.failure != AlbumArtStore::ReserveFailure::SlotsBusy &&
                       reserveStatus.failure != AlbumArtStore::ReserveFailure::InternalLow)) break;
       }
-      const uint32_t remainingMs = AlbumArtPolicy::ramRetryRemaining(retryStartedMs, millis(), deadlineMs);
+      const bool jpegPressure = reserveAttempted && info.format == AlbumArtPolicy::Format::Jpeg &&
+                                reserveStatus.failure == AlbumArtStore::ReserveFailure::InternalLow;
+      // No frame was acquired. Keep the compressed bytes in PSRAM, but let
+      // station saves run while waiting and reacquire before each reserve.
+      if (jpegPressure) memoryLease.release();
+      const uint32_t remainingMs = AlbumArtPolicy::ramRetryRemaining(retryStartedMs, millis(), deadlineMs, jpegPressure);
       if (!remainingMs) break;
       if (!waitedForMemory) {
         albumArtTrace("RAM wait: %s; keeping %u downloaded bytes, up to %lums",
@@ -5447,10 +5452,11 @@ bool ArtworkCache::prepareAlbumMemory(uint8_t*& data, size_t length, const Strin
     // Keep that candidate-specific failure from stopping the whole search.
     unavailable = reserveStatus.failure != AlbumArtStore::ReserveFailure::InternalLow ||
                   info.format == AlbumArtPolicy::Format::Jpeg;
-    albumArtTrace("RAM reserve failed: %s; internal=%u largest=%u need=%u; PSRAM=%u largest=%u; slots=%ld,%ld published=%d",
+    albumArtTrace("RAM reserve failed: %s; internal=%u largest=%u need=%u blockNeed=%u; PSRAM=%u largest=%u; slots=%ld,%ld published=%d",
                   AlbumArtStore::failureName(reserveStatus.failure),
                   static_cast<unsigned>(reserveStatus.internalFree), static_cast<unsigned>(reserveStatus.internalLargest),
                   static_cast<unsigned>(AlbumArtPolicy::internalHeadroom(info.format)),
+                  static_cast<unsigned>(AlbumArtPolicy::internalBlock(info.format)),
                   static_cast<unsigned>(reserveStatus.psramFree), static_cast<unsigned>(reserveStatus.psramLargest),
                   reserveStatus.references[0], reserveStatus.references[1], reserveStatus.published);
     noteDownloadStatus(String("album RAM unavailable: ") + AlbumArtStore::failureName(reserveStatus.failure));

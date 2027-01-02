@@ -26,13 +26,25 @@ kikapcsolva indul. Válaszd ki újra a típust és a ténylegesen bekötött kü
 
 A LED használata, témaszín vagy egyedi szín, normál és készenléti fényerő
 újraindítás nélkül változtatható. A fényerőcsúszkák egér/érintés felengedésekor,
-billentyűzetnél Enterre vagy a mező elhagyásakor mentenek. Kikapcsolt
-kijelzőnél a gyűrű kialszik.
+billentyűzetnél Enterre vagy a mező elhagyásakor mentenek. Az **Előlapi fény** főkapcsoló mindkét zónát lekapcsolja.
 
-## Logó és felirat
+## LED-gyűrű
 
-A **Forgatógomb** mezőbe a gyűrű saját LED-jeinek számát írd. A **Logó és felirat**
-mezőbe a logót és a feliratot közösen megvilágító LED-ek száma kerül.
+A **Megjelenés → LED** fülön a gyűrű és a logó előnézete az aktuális beállításokat mutatja.
+A gyűrűn annyi pont jelenik meg, ahány LED-et elmentettél a forgatógombhoz.
+A **Használat közben** és a **Készenlétben** kapcsolóval külön engedélyezheted a világítást.
+Használat közben választhatsz a téma színe és egy egyedi szín között, majd beállíthatod a fényerőt.
+
+A **Megjelenés → Készenlét** fülön beállított idő leteltével mindkét zóna a készenléti beállítására vált.
+
+- Ha bekapcsolod a **Szinkron a kijelzővel** kapcsolót, a gyűrű a kijelzővel együtt kialszik. Óra vagy halványított lejátszó mellett a színe megmarad, és külön állíthatod a készenléti fényerőt.
+- Ha kikapcsolod, megjelenik a **Külön szín és fényerő** kapcsoló. Kikapcsolva megtartja a használat közben beállított fényt. Bekapcsolva saját színt és fényerőt választhatsz készenlétre, akár sötét kijelző mellé is.
+- A **Készenlétben** kapcsoló kikapcsolásával a gyűrű sötét marad akkor is, ha a kijelzőn óra látható.
+
+## Logó
+
+A **LED-gyűrű** mezőbe a gyűrű saját LED-jeinek számát írd. A **Logó**
+mezőbe a logót megvilágító LED-ek száma kerül.
 Egy 12-es gyűrű és három további LED esetén a két érték 12 és 3.
 A régi összesített darabszámot a webfelület automatikusan szétbontja.
 Ha csak a gyűrűt használod, állítsd a logó darabszámát 0-ra.
@@ -45,27 +57,26 @@ A logó **Adatjel** mezőjében a bekötésnek megfelelő lehetőséget válaszd
 
 A **LED hardver mentése** után indítsd újra a rádiót, majd kapcsold be az **Előlapi fény** főkapcsolóját.
 
-A **Logó és felirat** szakaszban normál üzemre és készenlétre külön választhatsz.
+A **Logó** szakaszban a **Használat közben** és a **Készenlétben** kapcsoló csak a logót vezérli.
 
-- **A gyűrűvel együtt** a gyűrű alapszínét és fényerejét követi. A hangerőjelzés és az elhalványulás csak a gyűrűn fut.
-- **Témaszín** a rádió témáját követi a logó saját fényerejével.
-- **Egyedi szín** esetén a logó színét és fényerejét is te adod meg.
-- **Kikapcsolva** esetén a logó az adott állapotban sötét marad.
+A **Szinkron a gyűrűvel** kapcsolót mindkét állapothoz külön állíthatod. Bekapcsolva a logó átveszi a gyűrű színét és fényerejét. A hangerőjelzés csak a gyűrűn látszik.
+Kikapcsolt szinkron mellett a logóhoz saját színt és fényerőt választhatsz.
 
 Ha éjjel csak a logót szeretnéd látni, engedélyezd a készenlétet a **Megjelenés → Készenlét** fülön,
-és válaszd a kikapcsolt kijelzőt. A logó készenléti módja legyen például
-**Egyedi szín**, meleg borostyánszínnel és 5% fényerővel.
+és válaszd a kikapcsolt kijelzőt. A **Készenlétben** kapcsolót a gyűrűnél kapcsold ki, a logónál be.
+A logó szinkronját kapcsold ki, majd válassz például meleg borostyánszínt 5% fényerővel.
 Ébresztéskor visszatér a normál beállítás.
 
 ## Hangerőjelzés
 
-A **Hangerőjelzés** külön bekapcsolható. Hangerőváltozáskor a szalag vagy
-gyűrű kitöltése három másodpercig jelzi a hangerőt, majd az utolsó 300 ms-ban
-finoman visszatér a hangulatfényhez. A kezdő LED és a haladás iránya
-újraindítás nélkül választható. Az 50%-os előnézet segít a beállításban.
-Egyetlen RGB LED esetén a jelzés hangerőarányos fényerővel működik.
-A beállított LED-fényerőt a jelzés sem lépi túl, 0%-nál kialszik,
-induláskor pedig nincs külön hangerőjelzés. VU- és boot-animáció még nincs.
+Engedélyezd a gyűrűt használat közben, majd kapcsold be a **Hangerőjelzés** kapcsolót.
+
+- Ha a **Folyamatos jelzés** ki van kapcsolva, a hangerő állítás után 3 másodpercig látható. Az előnézet 50%-os hangerőt mutat.
+- Bekapcsolva a gyűrű már induláskor az aktuális hangerőt jelzi. Az előnézet is követi az értéket. 12 LED és 50% hangerő mellett például 6 LED világít. Némításkor a gyűrű kialszik. Ébresztés után az aktuális hangerőt mutatja tovább.
+
+Mindkét mód a használat közben beállított színt és fényerőt használja.
+A **Kezdő LED** és a **Fordított irány** újraindítás nélkül állítható. Egyetlen LED-nél a fényerő arányos a hangerővel.
+Készenlétben a gyűrű a saját készenléti beállítását használja. A logó szinkronban is egyenletesen világít.
 
 A GPIO vezérlőjelet ad: a tápellátást a konkrét LED/modul adatlapja szerint
 kell kialakítani, szükség szerinti meghajtóval, ellenállással és

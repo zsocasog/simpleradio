@@ -33,9 +33,11 @@ public:
   AlbumPreparation() = default;
   AlbumPreparation(const AlbumPreparation&) = delete;
   AlbumPreparation& operator=(const AlbumPreparation&) = delete;
-  ~AlbumPreparation() {
+  ~AlbumPreparation() { release(); }
+  void release() {
     if (held_) gate().endAlbumPrepare();
     else if (requested_) gate().cancelAlbumWait();
+    held_ = requested_ = false;
   }
   bool tryAcquire() {
     if (held_) return true;

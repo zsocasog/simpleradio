@@ -23,6 +23,15 @@
       lit: (reverse ? (first + count - physical) % count : (physical + count - first) % count) < filled
     }));
   }
+  // Match the firmware's steady frame, before the ring's temporary volume cue.
+  function lightPreview(enabled, mode, color, brightness, source, blank) {
+    const off = { mode: "off", color: "var(--muted)", brightness: 0 };
+    if (!enabled || mode === "off") return off;
+    if (mode === "sync") return source;
+    if (mode === "display" && (blank || source.mode === "off")) return off;
+    const rgb = mode === "display" ? source.color : mode === "custom" ? color : "var(--led-accent, var(--lcd-accent))";
+    return { mode, color: rgb, brightness: Number(brightness) };
+  }
   function validate(value, hardware) {
     if (!["none", "pwm", "neopixel"].includes(value.frontLedType) || !orders.includes(value.frontLedOrder)) return "invalid";
     if (!Number.isInteger(value.frontLedCount) || value.frontLedCount < 1 || value.frontLedCount > Number(hardware.maxCount || 64)) return "countError";
@@ -40,21 +49,33 @@
     }
     return "";
   }
-  if (typeof module === "object" && module.exports) module.exports = { keys, defaults, normalized, same, validate, preview, ringCount, fromForm };
+  if (typeof module === "object" && module.exports) module.exports = { keys, defaults, normalized, same, validate, preview, lightPreview, ringCount, fromForm };
   if (!root.document) return;
   const $ = id => root.document.getElementById(id);
   const field = key => $(key === "frontLedCount" ? "frontLedRingCount" : key);
   const tr = (key, vars) => root.srT ? root.srT("led." + key, key, vars) : key;
   let cap = {}, saved = normalized(defaults), active = normalized(defaults), dirty = false, saving = false, initialized = false;
   let volumeConfig = {};
+  function continuousVolume() {
+    return cap.continuousVolume && $("frontLedVolumeEnabled").checked && $("frontLedVolumeAlways").checked;
+  }
+  function liveVolume() {
+    const volume = root.SRUI?.lastPlayer?.volume;
+    return continuousVolume() && Number.isFinite(volume) ? Math.min(100, Math.max(0, volume)) : null;
+  }
   function volumePreview() {
     const strip = volumeConfig.frontLedType === "neopixel";
     const count = Math.max(1, Math.min(64, ringCount(saved) || 1));
     const panel = $("frontLedVolumeControls");
-    panel.classList.toggle("hidden", !cap.volumeCue || (cap.runtimeConfig && volumeConfig.frontLedType === "none"));
+    panel.classList.toggle("hidden", !cap.volumeCue || !$("frontLedPower").checked || (cap.runtimeConfig && volumeConfig.frontLedType === "none"));
     const enabled = !!$("frontLedVolumeEnabled").checked;
     root.document.querySelectorAll("[data-led-volume-geometry]").forEach(row => row.classList.toggle("hidden", !strip || !enabled));
-    $("frontLedVolumeHelp").textContent = tr(strip && count > 1 ? "volumeStripHelp" : "volumeSingleHelp");
+    $("frontLedVolumeModeRow").classList.toggle("hidden", !enabled || !cap.continuousVolume);
+    const multiple = strip && count > 1;
+    $("frontLedVolumeHelp").hidden = !enabled;
+    $("frontLedVolumeHelp").textContent = tr(continuousVolume()
+      ? (multiple ? "volumeAlwaysStrip" : "volumeAlwaysSingle")
+      : (multiple ? "volumeStripHelp" : "volumeSingleHelp"));
     const start = $("frontLedStartPixel");
     if (start.options.length !== count) {
       const selected = Math.max(1, Math.min(count, Number(volumeConfig.frontLedStartPixel) || 1));
@@ -63,41 +84,102 @@
       start.value = String(selected);
     }
     const view = $("frontLedVolumePreview"); view.classList.toggle("hidden", !strip || !enabled);
-    $("frontLedVolumePreviewLabel").classList.toggle("hidden", !strip || !enabled);
-    view.replaceChildren();
-    if (strip && enabled) for (const item of preview(count, start.value, $("frontLedReverse").value === "1")) {
-      const dot = root.document.createElement("i"); dot.classList.toggle("is-lit", item.lit); dot.classList.toggle("is-first", item.first); view.append(dot);
+    const label = $("frontLedVolumePreviewLabel");
+    label.classList.toggle("hidden", !strip || !enabled);
+    if (!strip || !enabled) return;
+    const volume = liveVolume();
+    label.textContent = volume === null ? tr("volumePreview") : tr("volumeLive", { volume });
+    if (view.childElementCount !== count) {
+      view.replaceChildren();
+      for (let i = 0; i < count; i++) view.append(root.document.createElement("i"));
+    }
+    preview(count, start.value, $("frontLedReverse").checked, volume ?? 50).forEach((item, i) => {
+      view.children[i].classList.toggle("is-lit", item.lit);
+      view.children[i].classList.toggle("is-first", item.first);
+    });
+  }
+  function ringSample(sample, count) {
+    if (sample.childElementCount === count) return;
+    sample.replaceChildren();
+    sample.style.setProperty("--dot-size", Math.min(5, 96 / count) + "px");
+    for (let i = 0; i < count; i++) {
+      const dot = root.document.createElement("i");
+      dot.style.transform = "rotate(" + (360 * i / count) + "deg) translateY(-18px)";
+      sample.append(dot);
     }
   }
-  function logoControls() {
-    const visible = cap.logoLight && saved.frontLedType === "neopixel" && saved.frontLedLogoCount > 0;
+  function lightControls() {
+    const strip = saved.frontLedType === "neopixel";
+    const logo = cap.logoLight && strip && saved.frontLedLogoCount > 0;
     $("frontLedZones").classList.toggle("hidden", cap.runtimeConfig ? saved.frontLedType === "none" : !cap.available);
-    $("frontLedPanel").classList.toggle("has-logo-light", !!visible);
-    $("frontLedLogoControls").classList.toggle("hidden", !visible);
-    $("frontLedRingInfo").textContent = saved.frontLedType === "neopixel" ? ringCount(saved) + " LED · GPIO " + saved.frontLedDataPin : "";
-    if (!visible) return;
-    $("frontLedLogoInfo").textContent = saved.frontLedLogoCount + " LED · " +
+    $("frontLedPanel").classList.toggle("has-logo-light", !!logo);
+    $("frontLedLogoControls").classList.toggle("hidden", !logo);
+    $("frontLedRingInfo").textContent = strip ? ringCount(saved) + " LED · GPIO " + saved.frontLedDataPin : "";
+    if (logo) $("frontLedLogoInfo").textContent = saved.frontLedLogoCount + " LED · " +
       (saved.frontLedLogoDataPin >= 0 ? "GPIO " + saved.frontLedLogoDataPin : tr("afterRing"));
-    const enabled = $("frontLedEnabled").checked;
+
+    const enabled = $("frontLedEnabled").checked && !$("frontLedEnabled").disabled;
     const blank = $("displayIdleMode").value === "blank";
-    const ringColor = $("frontLedUseTheme").checked ? "var(--lcd-accent)" : $("frontLedColor").value;
-    for (const prefix of ["frontLedLogo", "frontLedLogoStandby"]) {
-      const standby = prefix === "frontLedLogoStandby";
-      const mode = $(prefix + "Mode"), color = $(prefix + "Color"), level = $(prefix + "Brightness");
-      const sync = mode.value === "sync", custom = mode.value === "custom", off = mode.value === "off";
-      mode.disabled = !enabled;
+    const count = strip ? Math.max(1, Math.min(64, ringCount(saved))) : 1;
+    const independent = !!(cap.ringLight && volumeConfig.frontLedStandbyMode);
+    function showSwitch(id, show) {
+      const control = $(id);
+      control.closest("label").hidden = !show;
+      control.disabled = !enabled || !show;
+    }
+    function zone(prefix, source) {
+      const mode = root.frontLedLightMode(prefix);
+      const power = $(prefix + "Power"), color = $(prefix + "Color"), level = $(prefix + "Brightness");
+      const canSwitch = independent || prefix.startsWith("frontLedLogo");
+      power.parentElement.hidden = !canSwitch;
+      power.disabled = !enabled || !canSwitch;
+      if (prefix === "frontLedStandby") {
+        showSwitch("frontLedStandbyDisplay", independent && power.checked);
+        showSwitch("frontLedStandbySeparate", independent && power.checked && mode !== "display");
+      } else if (prefix.startsWith("frontLedLogo")) {
+        showSwitch(prefix + "Sync", power.checked);
+      }
+      const custom = mode === "custom";
+      const ownColor = custom || mode === "theme";
+      const adjustable = ownColor || (mode === "display" && !blank && source.mode !== "off");
+      const palette = $(prefix + "Theme").closest(".led-color-source");
+      palette.hidden = !ownColor;
+      palette.style.setProperty("--led-custom", color.value);
+      $(prefix + "Theme").disabled = $(prefix + "Custom").disabled = !enabled || !ownColor;
       color.disabled = $(prefix + "ColorText").disabled = !enabled || !custom;
       color.parentElement.hidden = !custom;
-      level.disabled = !enabled || sync || off;
-      level.closest("label").hidden = sync || off;
+      level.disabled = !enabled || !adjustable;
+      level.closest("label").hidden = !adjustable;
+      const light = lightPreview(enabled, mode, color.value, level.value, source, blank);
       const sample = $(prefix + "Preview");
-      const ringLevel = standby && blank ? 0 : $(standby ? "frontLedStandbyBrightness" : "frontLedBrightness").value;
-      const brightness = enabled && !off ? Number(sync ? ringLevel : level.value) : 0;
-      sample.style.color = !brightness ? "var(--muted)" : sync ? ringColor : custom ? color.value : "var(--lcd-accent)";
-      sample.style.opacity = brightness ? Math.sqrt(brightness / 255) : 0.22;
+      if (sample.classList.contains("led-ring-sample")) ringSample(sample, count);
+      sample.style.color = light.brightness ? light.color : "var(--muted)";
+      // The logo and standby sync with the ambient light, never with the meter.
+      let levelShown = light.brightness;
+      if (prefix === "frontLed") {
+        const volume = liveVolume();
+        if (count === 1 && volume !== null) levelShown *= volume / 100;
+        const dots = preview(count, $("frontLedStartPixel").value, $("frontLedReverse").checked, volume ?? 100);
+        dots.forEach((dot, i) => sample.children[i].classList.toggle("is-unlit", !!levelShown && !dot.lit));
+      }
+      sample.style.opacity = levelShown ? Math.sqrt(levelShown / 255) : 0.22;
+      sample.classList.toggle("is-off", !levelShown);
+      return light;
     }
-    const note = $("frontLedLogoNote");
-    note.textContent = !$("displayIdleEnabled").checked ? tr("logoNoIdle") : blank ? tr("logoSleep") : "";
+    const active = zone("frontLed");
+    const standby = zone("frontLedStandby", active);
+    if (logo) {
+      zone("frontLedLogo", active);
+      zone("frontLedLogoStandby", standby);
+    }
+    const note = $("frontLedStandbyNote");
+    const mode = root.frontLedLightMode("frontLedStandby");
+    if (!$("displayIdleEnabled").checked) note.textContent = tr("logoNoIdle");
+    else if (mode === "display" && blank) note.textContent = tr("ringSleep");
+    else if (mode === "display" || mode === "sync") {
+      note.textContent = !$("frontLedPower").checked ? tr("ringBaseOff") :
+        tr(mode === "sync" ? "ringSyncHelp" : "ringDim");
+    } else note.textContent = "";
     note.hidden = !note.textContent;
   }
   function values() {
@@ -148,7 +230,7 @@
       $("frontLedHardwareBadge").classList.toggle("is-unavailable", saved.frontLedType === "none");
     }
     volumePreview();
-    logoControls();
+    lightControls();
   }
   async function save() {
     if (saving || !dirty || validate(values(), cap)) return;
@@ -169,14 +251,24 @@
     initialized = true;
     const markDraft = () => { dirty = !same(values(), saved); refresh(); };
     for (const key of keys) field(key).addEventListener("input", markDraft);
-    $("frontLedPanel").addEventListener("input", logoControls);
-    for (const key of ["frontLedVolumeEnabled", "frontLedStartPixel", "frontLedReverse"]) $(key).addEventListener("input", volumePreview);
+    $("frontLedPanel").addEventListener("input", lightControls);
+    for (const key of ["frontLedPower", "frontLedVolumeEnabled", "frontLedVolumeAlways", "frontLedStartPixel", "frontLedReverse"]) $(key).addEventListener("input", volumePreview);
+    $("frontLedZones").addEventListener("change", event => {
+      if (!event.target.matches('.led-logo-state input:is([type="checkbox"], [type="radio"])')) return;
+      syncFrontLedControls();
+      saveConfigNow();
+    });
     $("saveLedHardware").addEventListener("click", save);
     $("cancelLedHardware").addEventListener("click", () => { dirty = false; write(saved); refresh(); });
     $("rebootLedHardware").addEventListener("click", () => requestSystemReboot());
   }
   root.SRLedSettings = {
-    logoControls,
+    lightControls,
+    volumeChanged() {
+      if (!initialized || !continuousVolume()) return;
+      volumePreview();
+      lightControls();
+    },
     hardware(hardware) {
       init(); cap = hardware || {};
       active = normalized({ frontLedType: cap.type, frontLedCount: cap.count, frontLedLogoCount: cap.logoCount, frontLedLogoDataPin: cap.logoDataPin, frontLedDataPin: cap.dataPin, frontLedRedPin: cap.redPin,

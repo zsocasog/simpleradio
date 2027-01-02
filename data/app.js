@@ -299,6 +299,7 @@ function applyThemeAccent(theme) {
   setThemeIconColor(preset.accent);
   root.style.setProperty("--accent-strong", preset.strong);
   root.style.setProperty("--lcd-accent", normalized === "custom" ? customColor : preset.strong);
+  root.style.setProperty("--led-accent", normalized === "red" ? preset.accent : "var(--lcd-accent)");
   root.style.setProperty("--accent-rgb", preset.accentRgb);
   root.style.setProperty("--accent-strong-rgb", preset.strongRgb);
   if ($("themeAccent") && $("themeAccent").value !== normalized) $("themeAccent").value = normalized;
@@ -2029,6 +2030,33 @@ function syncFrontLedColorText() {
   syncFrontLedColorFromText();
 }
 
+// The radio stores a single mode per light. Keep the switches underneath a
+// disabled or linked light intact so unchecking it restores the local choices.
+function frontLedLightMode(prefix) {
+  if (!$(prefix + "Power").checked) return "off";
+  if (prefix === "frontLedStandby") {
+    if ($("frontLedStandbyDisplay").checked) return "display";
+    if (!$("frontLedStandbySeparate").checked) return "sync";
+  }
+  if ($(prefix + "Sync")?.checked) return "sync";
+  return $(prefix + "Custom").checked ? "custom" : "theme";
+}
+
+function setFrontLedLightMode(prefix, mode) {
+  $(prefix + "Power").checked = mode !== "off";
+  if (mode === "off") return;
+  if (prefix === "frontLedStandby") {
+    $("frontLedStandbyDisplay").checked = mode === "display";
+    if (mode === "display") return;
+    $("frontLedStandbySeparate").checked = mode !== "sync";
+  }
+  const sync = $(prefix + "Sync");
+  if (sync) sync.checked = mode === "sync";
+  if (mode === "sync") return;
+  $(prefix + "Theme").checked = mode === "theme";
+  $(prefix + "Custom").checked = mode === "custom";
+}
+
 function syncFrontLedControls() {
   const hardware = hardwareCapabilities.frontRgbLed;
   const available = hardware?.runtimeConfig ? ["pwm", "neopixel"].includes(currentConfig.frontLedType) : !!hardware?.available;
@@ -2038,24 +2066,12 @@ function syncFrontLedControls() {
     if (!available) enabledToggle.checked = false;
   }
   const enabled = available && (enabledToggle?.checked ?? false);
-  const useTheme = $("frontLedUseTheme")?.checked ?? true;
-  const theme = $("frontLedUseTheme");
-  const brightness = $("frontLedBrightness");
-  const standbyBrightness = $("frontLedStandbyBrightness");
-  const color = $("frontLedColor");
-  const colorText = $("frontLedColorText");
-
-  if (theme) theme.disabled = !enabled;
-  if (brightness) brightness.disabled = !enabled;
-  if (standbyBrightness) standbyBrightness.disabled = !enabled;
-  if (color) color.disabled = !enabled || useTheme;
-  if (colorText) colorText.disabled = !enabled || useTheme;
   const volume = $("frontLedVolumeEnabled");
-  if (volume) volume.disabled = !enabled || !hardware?.volumeCue;
-  ["frontLedStartPixel", "frontLedReverse"].forEach(name => {
-    const node = $(name); if (node) node.disabled = !enabled || !volume?.checked;
+  if (volume) volume.disabled = !enabled || !hardware?.volumeCue || !$("frontLedPower").checked;
+  ["frontLedStartPixel", "frontLedReverse", "frontLedVolumeAlways"].forEach(name => {
+    const node = $(name); if (node) node.disabled = volume.disabled || !volume.checked;
   });
-  window.SRLedSettings?.logoControls?.();
+  window.SRLedSettings?.lightControls?.();
 }
 
 function syncIrHardwareControls() {
@@ -2175,19 +2191,27 @@ function collectConfig() {
     autoStart: $("autoStart").checked ? "1" : "0",
     volumeCurve: $("volumeCurve").value,
     frontLedEnabled: $("frontLedEnabled").checked ? "1" : "0",
-    frontLedUseTheme: $("frontLedUseTheme").checked ? "1" : "0",
+    frontLedUseTheme: $("frontLedCustom").checked ? "0" : "1",
     frontLedBrightness: $("frontLedBrightness").value,
     frontLedStandbyBrightness: $("frontLedStandbyBrightness").value,
     frontLedColor: normalizeHexColor($("frontLedColor").value)
   };
+  if (hardwareCapabilities.frontRgbLed?.ringLight && currentConfig.frontLedStandbyMode) Object.assign(data, {
+    frontLedRingEnabled: $("frontLedPower").checked ? "1" : "0",
+    frontLedStandbyMode: frontLedLightMode("frontLedStandby"),
+    frontLedStandbyColor: normalizeHexColor($("frontLedStandbyColor").value, "#dca84f")
+  });
   if (hardwareCapabilities.frontRgbLed?.volumeCue) Object.assign(data, {
     frontLedVolumeEnabled: $("frontLedVolumeEnabled").checked ? "1" : "0",
     frontLedStartPixel: $("frontLedStartPixel").value || "1",
-    frontLedReverse: $("frontLedReverse").value || "0"
+    frontLedReverse: $("frontLedReverse").checked ? "1" : "0"
   });
+  if (hardwareCapabilities.frontRgbLed?.continuousVolume && typeof currentConfig.frontLedVolumeAlways === "boolean") {
+    data.frontLedVolumeAlways = $("frontLedVolumeAlways").checked ? "1" : "0";
+  }
   if (hardwareCapabilities.frontRgbLed?.logoLight && currentConfig.frontLedLogoMode) {
     for (const prefix of ["frontLedLogo", "frontLedLogoStandby"]) {
-      data[prefix + "Mode"] = $(prefix + "Mode").value;
+      data[prefix + "Mode"] = frontLedLightMode(prefix);
       data[prefix + "Brightness"] = $(prefix + "Brightness").value;
       data[prefix + "Color"] = normalizeHexColor($(prefix + "Color").value);
     }
@@ -2421,11 +2445,21 @@ function applyConfigToUI(config) {
   setConfigValue("volumeCurve", config.volumeCurve || "soft");
   $(config.monoOutput ? "monoOutput" : "stereoOutput").checked = true;
   syncVolumeCurve();
-  $("frontLedEnabled").checked = !!config.frontLedEnabled;
-  $("frontLedUseTheme").checked = config.frontLedUseTheme !== false;
-  $("frontLedVolumeEnabled").checked = !!config.frontLedVolumeEnabled;
-  setConfigValue("frontLedStartPixel", config.frontLedStartPixel ?? 1);
-  setConfigValue("frontLedReverse", config.frontLedReverse ? "1" : "0");
+  // An earlier save can finish after the next switch has already been tapped.
+  if (!configSavePending) {
+    $("frontLedEnabled").checked = !!config.frontLedEnabled;
+    $("frontLedPower").checked = config.frontLedRingEnabled !== false;
+    $("frontLedTheme").checked = config.frontLedUseTheme !== false;
+    $("frontLedCustom").checked = config.frontLedUseTheme === false;
+    setFrontLedLightMode("frontLedStandby", config.frontLedStandbyMode || "display");
+    $("frontLedVolumeEnabled").checked = !!config.frontLedVolumeEnabled;
+    $("frontLedVolumeAlways").checked = !!config.frontLedVolumeAlways;
+    setConfigValue("frontLedStartPixel", config.frontLedStartPixel ?? 1);
+    $("frontLedReverse").checked = !!config.frontLedReverse;
+  }
+  const standbyColor = normalizeHexColor(config.frontLedStandbyColor, "#dca84f");
+  setConfigValue("frontLedStandbyColor", standbyColor);
+  setConfigValue("frontLedStandbyColorText", standbyColor);
   setConfigValue("frontLedBrightness", config.frontLedBrightness ?? 128);
   setPercentLabel("frontLedBrightness");
   setConfigValue("frontLedStandbyBrightness", config.frontLedStandbyBrightness ?? 13);
@@ -2435,7 +2469,7 @@ function applyConfigToUI(config) {
   setConfigValue("frontLedColorText", ledColor);
   if (config.frontLedLogoMode) {
     for (const prefix of ["frontLedLogo", "frontLedLogoStandby"]) {
-      setConfigValue(prefix + "Mode", config[prefix + "Mode"]);
+      if (!configSavePending) setFrontLedLightMode(prefix, config[prefix + "Mode"]);
       setConfigValue(prefix + "Brightness", config[prefix + "Brightness"]);
       setPercentLabel(prefix + "Brightness");
       const color = normalizeHexColor(config[prefix + "Color"], "#dca84f");

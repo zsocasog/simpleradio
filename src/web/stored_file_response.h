@@ -31,6 +31,8 @@ public:
   void setType(const char* type) { _contentType = type; }
   bool _sourceValid() const override { return true; }
   String entityTag() const { return tag_; }
+  const uint8_t* bytes() const { return bytes_; }
+  size_t byteCount() const { return _contentLength; }
   void notModified() {
     _code = 304; _contentLength = 0; _sendContentLength = false;
     free(bytes_); bytes_ = nullptr;

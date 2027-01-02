@@ -6,6 +6,7 @@
 #include <mdns.h>
 #include <esp_mac.h>
 #include "discovery_link.h"
+#include "discovery_groups.h"
 #include <LittleFS.h>
 #include <WiFi.h>
 #include <atomic>
@@ -109,6 +110,7 @@ static void rememberHostname(const String& name) {
 }
 
 static void stopDiscovery() {
+  DiscoveryGroups::reset(millis());
   if (mdnsStarted.exchange(false)) MDNS.end();
   discoveryAddress = 0;
   lastMdnsAttempt = 0;
@@ -118,6 +120,7 @@ static void startDiscovery() {
   const uint32_t address = uint32_t(WiFi.localIP());
   if (!WiFi.isConnected() || !address) return;
   lastMdnsAttempt = millis();
+  DiscoveryGroups::reset(lastMdnsAttempt);
   DiscoveryLink::prepare();
   const String name = WifiManager::instance().hostname();
   mdnsStarted = MDNS.begin(name) && MDNS.addService("http", "tcp", 80);
@@ -481,6 +484,7 @@ bool WifiManager::loop() {
   const bool newLease = discoveryAddressChanged.exchange(false);
   if (lost || (newLease && discoveryAddress != uint32_t(WiFi.localIP()))) stopDiscovery();
   if (connected && !mdnsStarted && (!lastMdnsAttempt || millis() - lastMdnsAttempt >= 30000)) startDiscovery();
+  if (connected && mdnsStarted) DiscoveryGroups::poll(millis());
   if (!connected) {
     if (mdnsStarted) stopDiscovery();
     handleReconnect();

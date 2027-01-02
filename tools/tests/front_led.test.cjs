@@ -11,7 +11,7 @@ function body(marker, source = driver) {
 }
 function harness(type = 'neopixel', count = 16, separateLogoCount = 0) {
   const writes = [], context = vm.createContext({ Type: { NeoPixel: 'neopixel', Pwm: 'pwm' },
-    configured: true, displayOff: false,
+    configured: true, displayOff: false, displayStandby: false,
     config: { frontLedEnabled: true, frontLedVolumeEnabled: false, frontLedStartPixel: 1, frontLedReverse: false },
     requestedFrame: { color: [0, 0, 0], volume: 0, weight: 0, startPixel: 1, reverse: false },
     volumeCue: { volume: 0, value: 0, cancel() { this.value = 0; }, weight() { return this.value; } },
@@ -47,7 +47,7 @@ function harness(type = 'neopixel', count = 16, separateLogoCount = 0) {
     .replace('for (int bit', 'for (let bit').replace(/auto& (symbol|latch)/g, 'const $1').replace(/\b1U\b/g, '1')
     .replace('output.sentFrame = frame;', 'output.sentFrame = structuredClone(frame);');
   vm.runInContext('function flushOutput(output,pin,count,frame)'+send,context);
-  const prepare = body('void StatusLed::prepareFrame()').replace('const auto& config = AppConfig::instance();', 'const config = AppConfig.instance();').replace(/FrontLedPolicy::/g, '');
+  const prepare = body('void StatusLed::prepareFrame()').replace('const auto& config = AppConfig::instance();', 'const config = AppConfig.instance();').replaceAll('const bool ', 'const ');
   const same = body('constexpr bool sameFrame(', nativePolicy);
   const logical = body('constexpr unsigned logicalPixel(', nativePolicy).replace('const unsigned', 'const');
   const filled = body('constexpr unsigned filledPixels(', nativePolicy).replace('return (', 'return Math.trunc((').replace('/ 100;', '/ 100);');
@@ -273,20 +273,21 @@ test('LCD sleep, wake, independent colors and master switch use the same main-lo
   const red = {r:255,g:0,b:0}, blue = {r:0,g:0,b:255}, green = {r:0,g:255,b:0};
   c.activeHardware.logoCount = 3;
   Object.assign(c.config, { revision:()=>1, frontLedUseTheme:true, theme:red, frontLedColor:green,
-    frontLedBrightness:80, frontLedStandbyBrightness:10,
+    frontLedRingEnabled:true, frontLedBrightness:80, frontLedStandby:{mode:'display',color:green,brightness:10},
     frontLedLogo:{mode:'sync',color:blue,brightness:100},
     frontLedLogoStandby:{mode:'custom',color:blue,brightness:12} });
   Object.assign(c, { displayStandby:false, lastVolumeCheckMs:0, requestedDisplay:{value:'active',
     load(){return this.value;},store(v){this.value=v;}}, DisplayMode:{Active:'active',Standby:'standby',Off:'off'},
-    LogoMode:{Sync:'sync',Theme:'theme',Custom:'custom'}, scaled:(v,b)=>Math.trunc(v*b/255),
+    LightMode:{Sync:'sync',Theme:'theme',Custom:'custom',Display:'display'}, scaled:(v,b)=>Math.trunc(v*b/255),
     parseHexColor:v=>v, configThemeRgb:cfg=>cfg.theme, writeFrontLed:c.request });
-  const logo = body('constexpr Color logoLight(', nativePolicy).replaceAll('LogoMode::','LogoMode.')
+  const logo = body('constexpr Color lightColor(', nativePolicy).replaceAll('LightMode::','LightMode.')
     .replaceAll('return {};','return [0,0,0];').replace('const Color rgb','const rgb')
     .replace('return {scaled','return [scaled').replace('brightness)};', 'brightness)];');
   const apply = body('void StatusLed::applyConfig()').replace('AppConfig& config = AppConfig::instance()', 'const config = AppConfig.instance()')
     .replaceAll('const LedRgb ','const ').replace('uint8_t brightness','let brightness').replace('using FrontLedPolicy::scaled;', '')
-    .replace('const FrontLedPolicy::Color base{','const base = [').replace('brightness)};', 'brightness)];')
-    .replaceAll('FrontLedPolicy::','').replace('Type::','Type.').replace('const auto& light','const light')
+    .replace('FrontLedPolicy::Color base{','let base = [').replace('brightness)};', 'brightness)];')
+    .replaceAll('const bool ','const ').replaceAll('const auto& ','const ')
+    .replaceAll('FrontLedPolicy::','').replace('Type::','Type.').replace('LightMode::','LightMode.')
     .replace(/\{(theme|custom)\.r, \1\.g, \1\.b\}/g,'[$1.r,$1.g,$1.b]');
   const modeCode = source => source.replaceAll('DisplayMode::','DisplayMode.').replace(/,?\s*std::memory_order_relaxed/g,'');
   const update = modeCode(body('void StatusLed::setDisplayBacklight('));
@@ -294,7 +295,7 @@ test('LCD sleep, wake, independent colors and master switch use the same main-lo
     .replace('const uint32_t now','const now').replace('uint32_t(now - lastVolumeCheckMs)','(now - lastVolumeCheckMs)')
     .replace('const auto& config = AppConfig::instance()', 'const config = AppConfig.instance()')
     .replace('uint8_t volume','let volume').replace('PlayerState::','PlayerState.');
-  vm.runInContext('function logoLight(enabled,mode,ringBase,theme,custom,brightness)'+logo+
+  vm.runInContext('function lightColor(enabled,mode,ringBase,theme,custom,brightness)'+logo+
     '\nfunction applyConfig()'+apply+'\nfunction update(standby,screenOff)'+update+'\nfunction loop()'+loop,c);
   const check = (ring, light) => {
     c.completed=true; c.now+=30; c.loop();
@@ -307,11 +308,60 @@ test('LCD sleep, wake, independent colors and master switch use the same main-lo
   check([0,10,0],[0,0,12]);
   c.update(false,true); check([0,0,0],[0,0,12]);
   c.config.frontLedLogoStandby.mode='sync'; c.applyConfig(); check([0,0,0],[0,0,0]);
+  // Blank display, then standby clock. Only "display" depends on that distinction.
+  for (const [mode,ring] of [['custom',[10,0,0]], ['theme',[0,10,0]], ['sync',[0,80,0]], ['off',[0,0,0]]]) {
+    c.config.frontLedStandby.mode=mode; c.applyConfig(); check(ring,ring);
+    c.update(true,false); check(ring,ring);
+    c.update(false,true); check(ring,ring);
+  }
+  c.config.frontLedStandby.mode='custom'; c.config.frontLedRingEnabled=false;
+  c.config.frontLedLogoStandby.mode='custom'; c.applyConfig(); check([10,0,0],[0,0,12]);
+  c.config.frontLedEnabled=false; c.applyConfig(); check([0,0,0],[0,0,0]);
+  c.config.frontLedEnabled=true; c.update(false,false); check([0,0,0],[0,0,0]);
+  c.config.frontLedRingEnabled=true; c.applyConfig();
   c.update(false,false); check([0,80,0],[0,80,0]);
   c.config.frontLedUseTheme=false; c.applyConfig(); check([80,0,0],[80,0,0]);
   c.config.frontLedLogo.mode='theme'; c.applyConfig(); check([80,0,0],[0,100,0]);
   c.config.theme=blue; c.applyConfig(); check([80,0,0],[0,0,100]);
   c.config.frontLedEnabled=false; c.applyConfig(); check([0,0,0],[0,0,0]);
+});
+test('standby previews follow the steady ring and retain a separate custom logo', () => {
+  const active = policy.lightPreview(true,'custom','#102030',80);
+  const off = policy.lightPreview(true,'display','',20,active,true);
+  assert.equal(off.brightness,0);
+  assert.equal(policy.lightPreview(true,'sync','',30,off,true).brightness,0);
+  assert.equal(policy.lightPreview(true,'sync','',0,active,true),active);
+  const dim = policy.lightPreview(true,'display','',20,active,false);
+  assert.equal(dim.color,active.color); assert.equal(dim.brightness,20);
+  const custom = policy.lightPreview(true,'custom','#789abc',18,off,true);
+  assert.equal(custom.color,'#789abc'); assert.equal(custom.brightness,18);
+  assert.equal(policy.lightPreview(true,'sync','',3,custom,true),custom);
+  assert.equal(policy.lightPreview(false,'custom','#789abc',18,active,true).brightness,0);
+  assert.equal(policy.lightPreview(true,'off','',12,active,false).brightness,0);
+});
+test('continuous volume tracks the first sample, stays lit, respects mute and releases the ring in standby', () => {
+  const h=harness('neopixel',13), c=h.context;
+  Object.assign(c.config,{frontLedVolumeEnabled:true,frontLedVolumeAlways:true,frontLedStartPixel:2,frontLedReverse:true});
+  Object.assign(c.requestedFrame,{logoCount:1,logoColor:[9,17,30]});
+  const frame=(lit,volume,known=true)=>{
+    Object.assign(c.volumeCue,{volume,known});
+    c.now+=6000;c.completed=true;h.request(20,50,80);h.flush();
+    const data=decodedPixels(h.writes.at(-1).data,13);
+    assert.deepEqual(data.pop(),[17,9,30]);
+    assert.equal(data.filter(p=>p[0]!==0).length,lit);
+    return data;
+  };
+  frame(0,100,false);
+  const half=frame(6,50);
+  assert.deepEqual(half.map(p=>!!p[0]),policy.preview(12,2,true,50).map(p=>p.lit));
+  const writes=h.writes.length;
+  frame(6,50);assert.equal(h.writes.length,writes);
+  frame(12,100);frame(0,0);
+  c.displayStandby=true;frame(12,25);
+  c.displayStandby=false;c.displayOff=true;frame(12,25);
+  c.displayOff=false;frame(3,25);
+  c.config.frontLedVolumeAlways=false;frame(12,25);
+  c.config.frontLedVolumeAlways=true;c.config.frontLedVolumeEnabled=false;frame(12,25);
 });
 test('single LED volume is proportional; off and disabled feedback cancel the cue', () => {
   const h = harness('pwm'), c = h.context;

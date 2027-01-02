@@ -107,18 +107,20 @@ constexpr bool logoZones() {
   if (symbols(hw.ringCount()) + symbols(hw.logoCount) != symbols(hw.count) + 1) return false;
   hw.logoCount = 0;
   if (valid(hw)) return false;
-  for (auto mode : {LogoMode::Sync, LogoMode::Off, LogoMode::Theme, LogoMode::Custom}) {
-    if (parseLogoMode(name(mode)) != mode) return false;
-    if (logoLight(false, mode, {255,255,255}, {255,255,255}, {255,255,255}, 255)[0]) return false;
+  for (auto mode : {LightMode::Sync, LightMode::Off, LightMode::Theme, LightMode::Custom}) {
+    if (parseLightMode(name(mode)) != mode) return false;
+    if (lightColor(false, mode, {255,255,255}, {255,255,255}, {255,255,255}, 255)[0]) return false;
   }
-  if (parseLogoMode("blink") != LogoMode::Invalid) return false;
+  if (parseLightMode("blink") != LightMode::Invalid) return false;
+  if (parseLightMode("display") != LightMode::Invalid ||
+      parseLightMode(name(LightMode::Display), true) != LightMode::Display) return false;
   const Color ring = {35,45,55}, theme = {255,0,0}, custom = {0,255,0};
-  if (logoLight(true, LogoMode::Sync, ring, theme, custom, 0)[2] != 55 ||
-      logoLight(true, LogoMode::Theme, ring, theme, custom, 77)[0] != 77 ||
-      logoLight(true, LogoMode::Off, ring, theme, custom, 128)[1] != 0) return false;
+  if (lightColor(true, LightMode::Sync, ring, theme, custom, 0)[2] != 55 ||
+      lightColor(true, LightMode::Theme, ring, theme, custom, 77)[0] != 77 ||
+      lightColor(true, LightMode::Off, ring, theme, custom, 128)[1] != 0) return false;
   // Blank panel, independently lit logo. The ring must remain black.
   Frame f{}; f.logoCount = 3;
-  f.logoColor = logoLight(true, LogoMode::Custom, {}, theme, custom, 13);
+  f.logoColor = lightColor(true, LightMode::Custom, {}, theme, custom, 13);
   if (pixel(f, 11, 15)[1] || pixel(f, 12, 15)[1] != 13 || pixel(f, 14, 15)[1] != 13) return false;
   Frame prior = f; f.logoColor = {};
   if (sameFrame(f, prior)) return false;

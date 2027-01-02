@@ -14,7 +14,7 @@ const names=['setValue','setText','sliderIsProtected','setConfigValue','beginSli
  'clampNumber','percentFrom255','balanceLabel','dbLabel','setPercentLabel','setRawPercentLabel',
  'syncEncoderSensitivity','syncIrSensitivity','syncTouchTiming','syncEqLabels','validHexColor','normalizeHexColor',
  'syncThemeCustomColorFromPicker','syncThemeCustomColorFromText','syncFrontLedColorFromPicker','syncFrontLedColorFromText',
- 'collectConfig','postConfig','queueConfigSave','saveConfigNow',
+ 'frontLedLightMode','setFrontLedLightMode','collectConfig','postConfig','queueConfigSave','saveConfigNow',
  'applyConfigToUI','updateUI','timeToMinutes','minutesToTime'];
 const functions=names.map(name=>{
  const found=app.match(new RegExp('(?:async )?function '+name+'\\([^]*?\\n\\}'));
@@ -57,11 +57,12 @@ function harness({live=true,hold=false}={}){
   'let configSaveDeferred=false,sliderRevision=0,playerPreviewTimer=null,playerPreviewPending={},sliderEditAnnounced=false;',
   'const sliderGestures=new Map(),sliderDirty=new Map();',fields,
   'let currentConfig={},configLoaded=false,irPollTimer,selectedIrAction="",playing=false,currentStationId=-1;',
-  'let hardwareCapabilities={transientPlayerControls:'+live+',encoder2:{available:false},frontRgbLed:{logoLight:true}};',
+  'let hardwareCapabilities={transientPlayerControls:'+live+',encoder2:{available:false},frontRgbLed:{logoLight:true,ringLight:true,continuousVolume:true}};',
   'const $=id=>document.getElementById(id);',functions,'initSliderControls();'
  ].join('\n'),context);
  const defaults={brightness:128,dayBrightness:255,nightBrightness:16,displayIdleBrightness:16,touchDoubleTapMs:240,
   encoderSensitivity:8,irSensitivity:40,frontLedBrightness:128,frontLedStandbyBrightness:13,
+  frontLedRingEnabled:true,frontLedStandbyMode:'display',frontLedStandbyColor:'#dca84f',frontLedVolumeAlways:false,
   frontLedLogoMode:'sync',frontLedLogoBrightness:128,frontLedLogoColor:'#dca84f',
   frontLedLogoStandbyMode:'sync',frontLedLogoStandbyBrightness:13,frontLedLogoStandbyColor:'#dca84f',
   themeCustomColor:'#a9f7bf',frontLedColor:'#a9f7bf',themeAccent:'custom'};
@@ -82,9 +83,69 @@ function harness({live=true,hold=false}={}){
 }
 const finalValue=s=>s.type==='color'?'#123456':s.min==='-12'?3:s.id==='soundBalance'?45:s.id==='encoderSensitivity'?5:s.id==='irSensitivity'?55:s.id==='touchDoubleTapMs'?330:75;
 test('every range and native color control uses shared release handlers without input autosave',()=>{
- assert.equal(sliders.length,20);assert.equal(sliders.filter(s=>s.type==='range').length,16);
+ assert.equal(sliders.length,21);assert.equal(sliders.filter(s=>s.type==='range').length,16);
  for(const s of sliders){assert.doesNotMatch(s.oninput,/queueConfigSave|saveConfigNow/);assert.equal(s.onchange,undefined);assert.equal(s.onblur,undefined);}
  assert.match(app,/initSliderControls\(\);/);
+});
+test('ring modes save independently of the logo and keep legacy standby brightness',()=>{
+ const h=harness();
+ h.nodes.get('frontLedPower').checked=false;
+ h.nodes.get('frontLedStandbyDisplay').checked=false;
+ h.nodes.get('frontLedStandbySeparate').checked=true;
+ h.nodes.get('frontLedStandbyCustom').checked=true;
+ const data=h.context.collectConfig();
+ assert.equal(data.frontLedRingEnabled,'0');
+ assert.equal(data.frontLedStandbyMode,'custom');
+ assert.equal(data.frontLedStandbyBrightness,'13');
+ assert.equal(data.frontLedStandbyColor,'#dca84f');
+ assert.equal(data.frontLedLogoMode,'sync');
+ h.run('hardwareCapabilities.frontRgbLed.ringLight=false');
+ const legacy=h.context.collectConfig();
+ for(const name of ['frontLedRingEnabled','frontLedStandbyMode','frontLedStandbyColor']) assert.equal(name in legacy,false);
+ assert.equal(legacy.frontLedStandbyBrightness,'13');
+});
+test('light switches round-trip all saved modes and preserve nested choices until reloaded',()=>{
+ const h=harness();
+ for(const [prefix,modes] of [
+  ['frontLedStandby',['display','sync','theme','custom','off']],
+  ['frontLedLogo',['sync','theme','custom','off']],
+  ['frontLedLogoStandby',['sync','theme','custom','off']]
+ ]){
+  for(const mode of modes){
+   h.context.setFrontLedLightMode(prefix,mode);
+   assert.equal(h.context.collectConfig()[prefix+'Mode'],mode);
+  }
+  h.nodes.get(prefix+'Power').checked=true;
+  assert.equal(h.context.collectConfig()[prefix+'Mode'],'custom');
+  const link=h.nodes.get(prefix+(prefix==='frontLedStandby'?'Display':'Sync'));
+  link.checked=true;
+  assert.equal(h.context.collectConfig()[prefix+'Mode'],prefix==='frontLedStandby'?'display':'sync');
+  link.checked=false;
+  assert.equal(h.context.collectConfig()[prefix+'Mode'],'custom');
+ }
+});
+test('a late settings response does not undo a second LED switch change',()=>{
+ const h=harness();
+ h.run('hardwareCapabilities.frontRgbLed.volumeCue=true');
+ const config=h.run('currentConfig');
+ h.nodes.get('frontLedStandbyDisplay').checked=false;
+ h.nodes.get('frontLedStandbySeparate').checked=true;
+ h.nodes.get('frontLedLogoPower').checked=false;
+ h.nodes.get('frontLedReverse').checked=true;
+ h.run('configSavePending=true');
+ h.context.applyConfigToUI(config);
+ const data=h.context.collectConfig();
+ assert.equal(data.frontLedStandbyMode,'theme');
+ assert.equal(data.frontLedLogoMode,'off');
+ assert.equal(data.frontLedReverse,'1');
+});
+test('continuous indication is opt-in and omitted when older firmware lacks it',()=>{
+ const h=harness();
+ assert.equal(h.context.collectConfig().frontLedVolumeAlways,'0');
+ h.nodes.get('frontLedVolumeAlways').checked=true;
+ assert.equal(h.context.collectConfig().frontLedVolumeAlways,'1');
+ h.run('hardwareCapabilities.frontRgbLed.continuousVolume=false');
+ assert.equal('frontLedVolumeAlways' in h.context.collectConfig(),false);
 });
 test('logo fields require compatible firmware and never submit a wiring draft',()=>{
  const h=harness();

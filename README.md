@@ -72,7 +72,7 @@ Choose one of eight factory presets or use **Save as** to store up to ten of you
 
 The **LED** tab controls front light color, brightness and volume feedback. **LED type and wiring** opens automatically when no LED is configured. Save wiring changes separately and restart the radio to apply them.
 
-For WS2812 lighting, enter separate LED counts for the **Volume knob** and **Logo and lettering**. The logo can take its data signal from the ring’s DOUT or a separate GPIO. Set the logo count to 0 for a ring alone. By default the logo follows the ring color and brightness and stays steady during volume changes. You can set a separate standby color and brightness, even with the screen off.
+For WS2812 lighting, enter separate LED counts for the **LED ring** and **Logo**. The logo can take its data signal from the ring’s DOUT or a separate GPIO. Set the logo count to 0 for a ring alone. By default the logo follows the ring color and brightness and stays steady during volume changes. The ring can show volume for three seconds after a change or continuously. The ring and logo each have a preview. Set their colors and brightness separately for normal use and standby, even with the display off.
 
 LittleFS updates through the web interface preserve settings, stations and saved station logos.
 

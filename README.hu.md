@@ -72,7 +72,7 @@ Válassz a nyolc gyári hangzás közül, vagy a **Mentés másként** gombbal m
 
 A **LED** fülön állíthatod az előlapi fény színét, fényerejét és a hangerőjelzést. Ha még nincs beállított LED, a **LED típusa és bekötése** rész nyitva vár. A bekötés módosítását külön kell menteni, és újraindítás után lép életbe.
 
-A WS2812-es világításnál külön add meg a **Forgatógomb** és a **Logó és felirat** LED-jeinek számát. A logó adatjele jöhet a gyűrű DOUT kimenetéről vagy külön GPIO-ról. Ha csak a gyűrűt használod, a logóhoz adj meg 0-t. A logó alapból a gyűrű színét és fényerejét követi, hangerőállításkor is egyenletesen világít. Készenlétre saját színt és fényerőt választhatsz, akár kikapcsolt kijelző mellett is.
+A WS2812-es világításnál a **LED-gyűrű** és a **Logó** részen külön add meg a LED-ek számát. A logó adatjele jöhet a gyűrű DOUT kimenetéről vagy külön GPIO-ról. Ha csak a gyűrűt használod, a logóhoz adj meg 0-t. A logó alapból a gyűrű színét és fényerejét követi, hangerőállításkor is egyenletesen világít. A gyűrű a hangerőt három másodpercig vagy folyamatosan jelezheti. A gyűrűhöz és a logóhoz külön előnézet tartozik. Mindkettőnek saját színt és fényerőt állíthatsz be használat közben és készenlétben, akár kikapcsolt kijelző mellett is.
 
 A webfelületen indított LittleFS-frissítés megőrzi a beállításokat, az állomáslistát és a mentett állomáslogókat.
 

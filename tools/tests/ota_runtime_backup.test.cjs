@@ -159,6 +159,7 @@ function otaSession(){
   String,now:0,millis:()=>c.now,vTaskDelay:()=>{c.now+=10;},
   staticFileClients:0,bulkLogoFile:false,browserArtworkFile:false,stationStorageBusy:()=>false,settingsSavePending:()=>false,
   storedReadInProgress:{load:()=>false},otaUploadGeneration:0,otaUploadLastMs:0,otaUploadActive:false,otaRuntimeBackupReady:false,
+  webAssetCacheDisabled:{store(value){c.cacheDisabled=value;}},
   otaFilesystemUnmounted:false,otaUploadedBytes:0,OTA_UPLOAD_STALE_MS:30000,rebootPending:false,otaUploadOk:false,
   OtaAccess:{pause(){c.paused=true;events.push('pause');},resume(){c.paused=false;events.push('resume');},
     drained:()=>c.now>=c.readUntil,paused:()=>c.paused},
@@ -205,6 +206,7 @@ function otaSession(){
 test('filesystem OTA waits for readers through restore, then a late disconnect is harmless',()=>{
  const {c,events,start}=otaSession();
  const req=start();assert.ok(req.admitted);assert.equal(c.now,30);
+ assert.equal(c.cacheDisabled,true);
  assert.deepEqual(events,['pause','backup','allocate','stop','unmount']);
  assert.equal(start().error,'busy');
  c.finishOtaUpload(req);req.disconnect();
@@ -219,6 +221,7 @@ test('wrong size, open files, busy readers and allocation failure leave flash an
  ]){
   const {c,events,start}=otaSession();Object.assign(c,changes);
   const req=start(size);assert.equal(req.error,expected);assert.ok(!req.admitted);assert.ok(!c.otaUploadActive);
+  assert.ok(!c.cacheDisabled);
   assert.ok(!events.some(step=>['stop','restore','unmount','end'].includes(step)));
   if(events.includes('pause'))assert.equal(events.at(-1),'resume');
   if(changes.readUntil)assert.equal(c.now,3000);

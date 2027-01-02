@@ -137,9 +137,13 @@ void StatusLed::writeFrontLed(uint8_t r, uint8_t g, uint8_t b) {
 
 void StatusLed::prepareFrame() {
   const auto& config = AppConfig::instance();
-  if (!config.frontLedEnabled || !config.frontLedVolumeEnabled || displayOff) volumeCue.cancel();
-  requestedFrame.volume = volumeCue.volume;
-  requestedFrame.weight = (requestedFrame.color[0] | requestedFrame.color[1] | requestedFrame.color[2]) ? volumeCue.weight(millis()) : 0;
+  const bool active = config.frontLedEnabled && config.frontLedVolumeEnabled && !displayStandby && !displayOff;
+  const bool continuous = active && config.frontLedVolumeAlways;
+  if (!active || continuous) volumeCue.cancel();
+  // Until the first nonblocking volume read, keep a continuous ring dark.
+  requestedFrame.volume = continuous && !volumeCue.known ? 0 : volumeCue.volume;
+  const bool lit = requestedFrame.color[0] || requestedFrame.color[1] || requestedFrame.color[2];
+  requestedFrame.weight = lit ? (continuous ? 255 : volumeCue.weight(millis())) : 0;
   requestedFrame.startPixel = config.frontLedStartPixel;
   requestedFrame.reverse = config.frontLedReverse;
 }
@@ -203,20 +207,31 @@ void StatusLed::applyConfig() {
   AppConfig& config = AppConfig::instance();
   const LedRgb theme = configThemeRgb(config);
   const LedRgb rgb = config.frontLedUseTheme ? theme : parseHexColor(config.frontLedColor);
+  const bool idle = displayStandby || displayOff;
+  const auto& standby = config.frontLedStandby;
+  const bool followDisplay = standby.mode == FrontLedPolicy::LightMode::Display;
   uint8_t brightness = 0;
-  if (config.frontLedEnabled) {
-    brightness = displayOff ? 0 : (displayStandby ? config.frontLedStandbyBrightness : config.frontLedBrightness);
+  if (config.frontLedEnabled && config.frontLedRingEnabled) {
+    brightness = config.frontLedBrightness;
+    if (idle && followDisplay) brightness = displayOff ? 0 : standby.brightness;
   }
 
   using FrontLedPolicy::scaled;
-  const FrontLedPolicy::Color base{scaled(rgb.r, brightness), scaled(rgb.g, brightness), scaled(rgb.b, brightness)};
+  FrontLedPolicy::Color base{scaled(rgb.r, brightness), scaled(rgb.g, brightness), scaled(rgb.b, brightness)};
+  if (idle && !followDisplay) {
+    // Sync copies the normal base. Independent standby also works with a
+    // dark active ring. Neither zone ever samples the animated volume frame.
+    const LedRgb custom = parseHexColor(standby.color);
+    base = FrontLedPolicy::lightColor(config.frontLedEnabled, standby.mode, base,
+      {theme.r, theme.g, theme.b}, {custom.r, custom.g, custom.b}, standby.brightness);
+  }
   // Use only boot-time geometry until the new RMT buffer is allocated on restart.
   requestedFrame.logoCount = activeHardware.type == FrontLedPolicy::Type::NeoPixel ? activeHardware.logoCount : 0;
   if (requestedFrame.logoCount) {
     // Both the standby clock and a sleeping LCD use the standby light setting.
-    const auto& light = (displayStandby || displayOff) ? config.frontLedLogoStandby : config.frontLedLogo;
+    const auto& light = idle ? config.frontLedLogoStandby : config.frontLedLogo;
     const LedRgb custom = parseHexColor(light.color);
-    requestedFrame.logoColor = FrontLedPolicy::logoLight(config.frontLedEnabled, light.mode, base,
+    requestedFrame.logoColor = FrontLedPolicy::lightColor(config.frontLedEnabled, light.mode, base,
       {theme.r, theme.g, theme.b}, {custom.r, custom.g, custom.b}, light.brightness);
   }
   writeFrontLed(base[0], base[1], base[2]);
@@ -245,11 +260,11 @@ void StatusLed::loop() {
     const auto& config = AppConfig::instance();
     if (config.revision() != lastConfigRevision) applyConfig();
     uint8_t volume = 0;
-    if (config.frontLedVolumeEnabled && config.frontLedEnabled && !displayOff) {
-      if (PlayerState::instance().tryVolume(volume)) volumeCue.observe(volume, true, now);
+    if (config.frontLedVolumeEnabled && config.frontLedEnabled && !displayStandby && !displayOff) {
+      if (PlayerState::instance().tryVolume(volume)) volumeCue.observe(volume, !config.frontLedVolumeAlways, now);
     } else {
       volumeCue.cancel();
-      if (!config.frontLedVolumeEnabled || !config.frontLedEnabled) volumeCue.known = false;
+      volumeCue.known = false;
     }
     prepareFrame();
   }

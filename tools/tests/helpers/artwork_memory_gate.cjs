@@ -30,6 +30,7 @@ const leaseBody = name => method(name).replace(/\b(held_|requested_)\b/g, 'this.
 const Lease = new Function('gate', `return class {
   constructor() { this.held_ = false; this.requested_ = false; }
   tryAcquire() ${leaseBody('tryAcquire')}
-  dispose() ${leaseBody('~AlbumPreparation')}
+  release() ${leaseBody('release')}
+  dispose() ${leaseBody('~AlbumPreparation').replace('release()', 'this.release()')}
 };`);
 module.exports = { Gate, source, createAlbumLease: gate => new (Lease(() => gate))() };

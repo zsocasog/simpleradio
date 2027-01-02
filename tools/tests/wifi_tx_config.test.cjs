@@ -16,6 +16,7 @@ test('Wi-Fi TX bounds preserve RX/AMPDU, caller ownership and native errors',()=
  let called=false;new Function('config','__real_esp_wifi_init',code)(null,p=>{assert.equal(p,null);called=true;});assert.ok(called);
 });
 test('normal builds link the wrapper explicitly without editing framework or Wi-Fi binaries',()=>{
- assert.match(fs.readFileSync(path.join(root,'platformio.ini'),'utf8'),/post:tools\/configure_wifi_tx.py/);
+ // Register the per-file mDNS middleware before PlatformIO creates project objects.
+ assert.match(fs.readFileSync(path.join(root,'platformio.ini'),'utf8'),/pre:tools\/configure_wifi_tx\.py/);
  assert.match(fs.readFileSync(path.join(root,'tools/configure_wifi_tx.py'),'utf8'),/--wrap=esp_wifi_init/);
 });

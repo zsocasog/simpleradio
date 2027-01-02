@@ -136,10 +136,10 @@ test('JPEG accepts the constrained-memory case while retaining PNG and contiguou
 });
 test('temporary slot or internal-memory contention retries existing bytes only, within the image deadline',()=>{
   const p=body(cache,'bool ArtworkCache::prepareAlbumMemory(');
-  assert.match(p,/AlbumArtPolicy::ramRetryRemaining\(retryStartedMs, millis\(\), deadlineMs\)/);
+  assert.match(p,/AlbumArtPolicy::ramRetryRemaining\(retryStartedMs, millis\(\), deadlineMs, jpegPressure\)/);
   assert.match(p,/failure != AlbumArtStore::ReserveFailure::SlotsBusy/);
   assert.match(p,/failure != AlbumArtStore::ReserveFailure::InternalLow/);
-  assert.match(p,/RAM reserve failed: %s; internal=%u largest=%u need=%u; PSRAM=%u largest=%u; slots=%ld,%ld published=%d/);
+  assert.match(p,/RAM reserve failed: %s; internal=%u largest=%u need=%u blockNeed=%u; PSRAM=%u largest=%u; slots=%ld,%ld published=%d/);
   assert.doesNotMatch(p,/LittleFS|download\(/);
 });
 test('Deezer stops repeated album connections after a transport failure but not a missing album',()=>{

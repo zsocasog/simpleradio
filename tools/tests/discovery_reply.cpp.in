@@ -1,0 +1,73 @@
+#include <atomic>
+#include <cassert>
+#include <cstring>
+#include <cstddef>
+#include "src/wifi/discovery_reply.h"
+
+#define SIMPLE_RADIO_MDNS_1151 1
+constexpr unsigned MDNS_TYPE_A=1, MDNS_TYPE_AAAA=28;
+enum mdns_ip_protocol_t { MDNS_IP_PROTOCOL_V4, MDNS_IP_PROTOCOL_V6 };
+struct esp_ip_addr_t { uint32_t words[6]; };
+static int64_t nowUs = 0;
+int64_t esp_timer_get_time() { return nowUs; }
+
+// LINK_POLICY
+
+static char host[] = "simpleRadio", local[] = "LOCAL", other[] = "second";
+static const char* owner = "SIMPLERADIO";
+static bool fail = false, immediate = false;
+static int calls;
+extern "C" const char* mdns_priv_get_global_hostname() { return owner; }
+extern "C" size_t __real_mdns_priv_if_write(size_t, mdns_ip_protocol_t, const esp_ip_addr_t*,
+                                             uint16_t, uint8_t*, size_t len) {
+  return fail ? 0 : len;
+}
+extern "C" void __real_mdns_priv_create_answer_from_parsed_packet(Packet* p) {
+  ++calls;
+  immediate = p->probe;
+  if (immediate) __wrap_mdns_priv_if_write(p->interface, p->protocol, &p->source, p->port, nullptr, 64);
+}
+
+int main() {
+  Question q{nullptr,MDNS_TYPE_A,false,false,host,nullptr,nullptr,local};
+  Packet p{};
+  p.multicast=1; p.port=5353; p.questions=&q;
+  auto send=[&](bool fast, bool suppress=false) {
+    auto before=calls;
+    immediate=false;
+    __wrap_mdns_priv_create_answer_from_parsed_packet(&p);
+    assert(immediate==fast && calls-before==!suppress && !p.probe);
+  };
+  send(true);
+  q.type=MDNS_TYPE_AAAA; nowUs=999999; send(false,true);
+  q.unicast=true; send(true);
+  q.unicast=false; p.port=50700; send(true);
+  p.port=5353; p.protocol=MDNS_IP_PROTOCOL_V6; send(true);
+  p.protocol=MDNS_IP_PROTOCOL_V4; nowUs=1000000; send(true);
+  assert(DiscoveryReply::counts(false).groupQuestions==5 && DiscoveryReply::counts(false).fastAnswers==4);
+  assert(DiscoveryReply::counts(true).groupQuestions==1 && DiscoveryReply::counts(true).fastAnswers==1);
+  p.interface=1; send(true);
+  owner=q.host=other; send(true);
+  nowUs+=1000000;
+  fail=true; send(true); fail=false; send(true);
+  assert(DiscoveryReply::counts(false).fastAnswers==7);
+  p.port=60000; p.multicast=0;
+  Question extra=q;
+  extra.type=MDNS_TYPE_A;
+  q.next=&extra; send(true);
+  extra.unicast=true; send(false);
+  extra.unicast=false; extra.type=12; send(false);
+  q.next=nullptr;
+  q.type=255; send(false);
+  q.type=MDNS_TYPE_A; q.service=host; send(false); q.service=nullptr;
+  q.sub=true; send(false); q.sub=false;
+  q.domain=other; send(false); q.domain=local;
+  q.host=host; send(false); q.host=other;
+  p.distributed=1; send(false); p.distributed=0;
+  p.discovery=1; send(false); p.discovery=0;
+  p.authoritative=1; send(false); p.authoritative=0;
+  p.records=&p; send(false); p.records=nullptr;
+  owner=nullptr; send(false);
+  p.questions=nullptr; send(false);
+  assert(DiscoveryReply::counts(false).fastAnswers==8);
+}

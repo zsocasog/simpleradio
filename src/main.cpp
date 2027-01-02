@@ -66,12 +66,12 @@ void setup() {
   Serial.println("RESET REASON:");
   Serial.println(esp_reset_reason());
 
-#if CONFIG_SPIRAM_USE_MALLOC && CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL > 512
-  // The S3 framework prefers internal RAM for ordinary allocations up to
-  // 4096 bytes. Route medium buffers to PSRAM first so TLS and the image
-  // decoder can still obtain contiguous internal blocks during playback.
-  // Explicit DMA/internal allocations and the album safety limits stay intact.
-  if (psramFound()) heap_caps_malloc_extmem_enable(512);
+#if CONFIG_SPIRAM_USE_MALLOC && CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL > 128
+  // A cold WebUI load creates many simultaneous sub-512-byte allocations.
+  // Prefer PSRAM for those too, before Wi-Fi, HTTP and playback start. Tiny
+  // objects keep the fast heap, and explicitly internal/DMA buffers (including
+  // the hardware TLS path) keep their original capabilities.
+  if (psramFound()) heap_caps_malloc_extmem_enable(128);
 #endif
   configureTlsMemory();
 

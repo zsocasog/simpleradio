@@ -9,14 +9,15 @@ namespace FrontLedPolicy {
 constexpr uint8_t MAX_PIXELS = 64;
 enum class Type : uint8_t { None, Pwm, NeoPixel, Invalid };
 enum class Order : uint8_t { RGB, RBG, GRB, GBR, BRG, BGR, Invalid };
-enum class LogoMode : uint8_t { Sync, Theme, Custom, Off, Invalid };
-constexpr LogoMode parseLogoMode(std::string_view value) {
-  return value == "sync" ? LogoMode::Sync : value == "theme" ? LogoMode::Theme :
-         value == "custom" ? LogoMode::Custom : value == "off" ? LogoMode::Off : LogoMode::Invalid;
+enum class LightMode : uint8_t { Sync, Theme, Custom, Off, Display, Invalid };
+constexpr LightMode parseLightMode(std::string_view value, bool allowDisplay = false) {
+  if (allowDisplay && value == "display") return LightMode::Display;
+  return value == "sync" ? LightMode::Sync : value == "theme" ? LightMode::Theme :
+         value == "custom" ? LightMode::Custom : value == "off" ? LightMode::Off : LightMode::Invalid;
 }
-constexpr const char* name(LogoMode mode) {
-  return mode == LogoMode::Sync ? "sync" : mode == LogoMode::Theme ? "theme" :
-         mode == LogoMode::Custom ? "custom" : "off";
+constexpr const char* name(LightMode mode) {
+  return mode == LightMode::Sync ? "sync" : mode == LightMode::Theme ? "theme" :
+         mode == LightMode::Custom ? "custom" : mode == LightMode::Display ? "display" : "off";
 }
 constexpr Type parseType(std::string_view value) {
   return value == "none" ? Type::None : value == "pwm" ? Type::Pwm :
@@ -100,11 +101,11 @@ constexpr std::array<uint8_t, 3> ordered(Order order, uint8_t r, uint8_t g, uint
 }
 constexpr uint8_t scaled(uint8_t color, uint8_t brightness) { return uint16_t(color) * brightness / 255; }
 using Color = std::array<uint8_t, 3>;
-constexpr Color logoLight(bool enabled, LogoMode mode, Color ringBase, Color theme, Color custom, uint8_t brightness) {
+constexpr Color lightColor(bool enabled, LightMode mode, Color ringBase, Color theme, Color custom, uint8_t brightness) {
   if (!enabled) return {};
-  if (mode == LogoMode::Sync) return ringBase;
-  if (mode != LogoMode::Theme && mode != LogoMode::Custom) return {};
-  const Color rgb = mode == LogoMode::Theme ? theme : custom;
+  if (mode == LightMode::Sync) return ringBase;
+  if (mode != LightMode::Theme && mode != LightMode::Custom) return {};
+  const Color rgb = mode == LightMode::Theme ? theme : custom;
   return {scaled(rgb[0], brightness), scaled(rgb[1], brightness), scaled(rgb[2], brightness)};
 }
 constexpr uint8_t pwm(uint8_t value, bool inverted) { return inverted ? 255 - value : value; }

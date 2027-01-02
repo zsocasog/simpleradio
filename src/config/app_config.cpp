@@ -189,15 +189,16 @@ static String normalizeHexColor(String value) {
   return value;
 }
 
-struct LogoKeys { const char *mode, *color, *brightness; };
-static constexpr LogoKeys logoKeys{"frontLedLogoMode", "frontLedLogoColor", "frontLedLogoBrightness"};
-static constexpr LogoKeys standbyLogoKeys{"frontLedLogoStandbyMode", "frontLedLogoStandbyColor", "frontLedLogoStandbyBrightness"};
+struct LightKeys { const char *mode, *color, *brightness; bool allowDisplay = false; };
+static constexpr LightKeys ringStandbyKeys{"frontLedStandbyMode", "frontLedStandbyColor", "frontLedStandbyBrightness", true};
+static constexpr LightKeys logoKeys{"frontLedLogoMode", "frontLedLogoColor", "frontLedLogoBrightness"};
+static constexpr LightKeys logoStandbyKeys{"frontLedLogoStandbyMode", "frontLedLogoStandbyColor", "frontLedLogoStandbyBrightness"};
 
-static bool readLogoLight(const JsonDocument& doc, const LogoKeys& keys, AppConfig::LogoLight& light) {
+static bool readZoneLight(const JsonDocument& doc, const LightKeys& keys, AppConfig::ZoneLight& light) {
   if (!doc[keys.mode].isUnbound()) {
     if (!doc[keys.mode].is<const char*>()) return false;
-    light.mode = FrontLedPolicy::parseLogoMode(doc[keys.mode].as<const char*>());
-    if (light.mode == FrontLedPolicy::LogoMode::Invalid) return false;
+    light.mode = FrontLedPolicy::parseLightMode(doc[keys.mode].as<const char*>(), keys.allowDisplay);
+    if (light.mode == FrontLedPolicy::LightMode::Invalid) return false;
   }
   if (!doc[keys.color].isUnbound()) {
     if (!doc[keys.color].is<const char*>()) return false;
@@ -213,16 +214,18 @@ static bool readLogoLight(const JsonDocument& doc, const LogoKeys& keys, AppConf
   return true;
 }
 
-void AppConfig::writeLogoSettings(JsonDocument& doc) const {
+void AppConfig::writeLightSettings(JsonDocument& doc) const {
+  doc["frontLedRingEnabled"] = frontLedRingEnabled;
   doc["frontLedLogoCount"] = frontLedLogoCount;
   doc["frontLedLogoDataPin"] = frontLedLogoDataPin;
-  auto write = [&](const LogoKeys& keys, const LogoLight& light) {
+  auto write = [&](const LightKeys& keys, const ZoneLight& light) {
     doc[keys.mode] = FrontLedPolicy::name(light.mode);
     doc[keys.color] = light.color;
     doc[keys.brightness] = light.brightness;
   };
+  write(ringStandbyKeys, frontLedStandby);
   write(logoKeys, frontLedLogo);
-  write(standbyLogoKeys, frontLedLogoStandby);
+  write(logoStandbyKeys, frontLedLogoStandby);
 }
 
 AppConfig& AppConfig::instance() {
@@ -288,9 +291,10 @@ void AppConfig::load() {
     doc.remove("frontLedLogoCount");
     validLed = readFrontLedHardware(doc, savedLed);
   }
-  for (const auto& keys : {logoKeys, standbyLogoKeys}) {
-    LogoLight light{0};
-    if (!readLogoLight(doc, keys, light)) {
+  if (!doc["frontLedRingEnabled"].is<bool>()) doc.remove("frontLedRingEnabled");
+  for (const auto& keys : {ringStandbyKeys, logoKeys, logoStandbyKeys}) {
+    ZoneLight light{0};
+    if (!readZoneLight(doc, keys, light)) {
       doc.remove(keys.mode); doc.remove(keys.color); doc.remove(keys.brightness);
     }
   }
@@ -302,6 +306,7 @@ void AppConfig::load() {
     doc["frontLedEnabled"] = false;
     Serial.println("[led] saved hardware invalid; LED disabled, other settings preserved");
   }
+  if (!doc["frontLedVolumeAlways"].is<bool>()) doc.remove("frontLedVolumeAlways");
   if (!validFrontLedVolume(doc)) {
     frontLedVolumeEnabled = false; frontLedStartPixel = 1; frontLedReverse = false;
     doc.remove("frontLedVolumeEnabled"); doc.remove("frontLedStartPixel"); doc.remove("frontLedReverse");
@@ -416,7 +421,6 @@ bool AppConfig::save() {
   doc["frontLedEnabled"] = frontLedEnabled;
   doc["frontLedUseTheme"] = frontLedUseTheme;
   doc["frontLedBrightness"] = frontLedBrightness;
-  doc["frontLedStandbyBrightness"] = frontLedStandbyBrightness;
   doc["frontLedColor"] = frontLedColor;
   doc["frontLedType"] = frontLedType;
   doc["frontLedCount"] = frontLedCount;
@@ -427,9 +431,10 @@ bool AppConfig::save() {
   doc["frontLedInverted"] = frontLedInverted;
   doc["frontLedOrder"] = frontLedOrder;
   doc["frontLedVolumeEnabled"] = frontLedVolumeEnabled;
+  doc["frontLedVolumeAlways"] = frontLedVolumeAlways;
   doc["frontLedStartPixel"] = frontLedStartPixel;
   doc["frontLedReverse"] = frontLedReverse;
-  writeLogoSettings(doc);
+  writeLightSettings(doc);
 
   if (doc.overflowed()) return false; // Never replace settings with a partial document.
   if (!writeJsonAtomic(CONFIG_FILE, doc, true)) return false;
@@ -545,7 +550,6 @@ String AppConfig::toJson() const {
   doc["frontLedEnabled"] = frontLedEnabled;
   doc["frontLedUseTheme"] = frontLedUseTheme;
   doc["frontLedBrightness"] = frontLedBrightness;
-  doc["frontLedStandbyBrightness"] = frontLedStandbyBrightness;
   doc["frontLedColor"] = frontLedColor;
   doc["frontLedType"] = frontLedType;
   doc["frontLedCount"] = frontLedCount;
@@ -556,9 +560,10 @@ String AppConfig::toJson() const {
   doc["frontLedInverted"] = frontLedInverted;
   doc["frontLedOrder"] = frontLedOrder;
   doc["frontLedVolumeEnabled"] = frontLedVolumeEnabled;
+  doc["frontLedVolumeAlways"] = frontLedVolumeAlways;
   doc["frontLedStartPixel"] = frontLedStartPixel;
   doc["frontLedReverse"] = frontLedReverse;
-  writeLogoSettings(doc);
+  writeLightSettings(doc);
 
   String out;
   serializeJson(doc, out);
@@ -602,7 +607,7 @@ bool AppConfig::readFrontLedHardware(const JsonDocument& doc, FrontLedPolicy::Ha
 }
 
 bool AppConfig::validFrontLedVolume(const JsonDocument& doc) const {
-  for (const char* key : {"frontLedVolumeEnabled", "frontLedReverse"}) {
+  for (const char* key : {"frontLedVolumeEnabled", "frontLedVolumeAlways", "frontLedReverse"}) {
     if (!doc[key].isUnbound() && !doc[key].is<bool>()) return false;
   }
   return doc["frontLedStartPixel"].isUnbound() ||
@@ -615,8 +620,10 @@ bool AppConfig::applyJson(const JsonDocument& doc) {
   const I18n::Pack* language = I18n::find(doc["language"].as<const char*>());
   if (!doc["language"].isUnbound() && !language) return false;
   if (!validFrontLedVolume(doc)) return false;
-  LogoLight logo = frontLedLogo, standbyLogo = frontLedLogoStandby;
-  if (!readLogoLight(doc, logoKeys, logo) || !readLogoLight(doc, standbyLogoKeys, standbyLogo)) return false;
+  if (!doc["frontLedRingEnabled"].isUnbound() && !doc["frontLedRingEnabled"].is<bool>()) return false;
+  ZoneLight standby = frontLedStandby, logo = frontLedLogo, standbyLogo = frontLedLogoStandby;
+  if (!readZoneLight(doc, ringStandbyKeys, standby) || !readZoneLight(doc, logoKeys, logo) ||
+      !readZoneLight(doc, logoStandbyKeys, standbyLogo)) return false;
   FrontLedPolicy::Hardware ledHardware;
   if (!readFrontLedHardware(doc, ledHardware)) return false;
   IrLayoutAllocator codeAllocator;
@@ -782,7 +789,8 @@ bool AppConfig::applyJson(const JsonDocument& doc) {
   if (doc["frontLedEnabled"].is<bool>()) frontLedEnabled = doc["frontLedEnabled"];
   if (doc["frontLedUseTheme"].is<bool>()) frontLedUseTheme = doc["frontLedUseTheme"];
   if (doc["frontLedBrightness"].is<int>()) frontLedBrightness = constrain(doc["frontLedBrightness"].as<int>(), 0, 255);
-  if (doc["frontLedStandbyBrightness"].is<int>()) frontLedStandbyBrightness = constrain(doc["frontLedStandbyBrightness"].as<int>(), 0, 255);
+  if (doc["frontLedRingEnabled"].is<bool>()) frontLedRingEnabled = doc["frontLedRingEnabled"];
+  frontLedStandby = standby;
   if (doc["frontLedColor"].is<const char*>()) frontLedColor = normalizeHexColor(doc["frontLedColor"].as<String>());
 
   // Runtime preferences can only enable hardware that exists in this build.
@@ -805,6 +813,7 @@ bool AppConfig::applyJson(const JsonDocument& doc) {
   frontLedGreenPin = ledHardware.greenPin; frontLedBluePin = ledHardware.bluePin;
   frontLedInverted = ledHardware.inverted; frontLedOrder = FrontLedPolicy::name(ledHardware.order);
   if (doc["frontLedVolumeEnabled"].is<bool>()) frontLedVolumeEnabled = doc["frontLedVolumeEnabled"];
+  if (doc["frontLedVolumeAlways"].is<bool>()) frontLedVolumeAlways = doc["frontLedVolumeAlways"];
   if (doc["frontLedReverse"].is<bool>()) frontLedReverse = doc["frontLedReverse"];
   if (doc["frontLedStartPixel"].is<int>()) frontLedStartPixel = doc["frontLedStartPixel"].as<int>();
   if (ledHardware.type == FrontLedPolicy::Type::NeoPixel) frontLedStartPixel = min(int(frontLedStartPixel), ledHardware.ringCount());
